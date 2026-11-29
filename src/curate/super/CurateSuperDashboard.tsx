@@ -202,6 +202,34 @@ export default function CurateSuperDashboard({
     }
   };
 
+  const handlePurgeGhostRows = async () => {
+    const token = sessionStorage.getItem("curator_token") || sessionStorage.getItem("admin_token") || "";
+    if (!window.confirm("Machine 7 (Recycling Furnace): Permanently purge all ghost rows whose physical image file is missing from R2? This will remove broken records and synchronize D1 with R2.")) {
+      return;
+    }
+    setDraftActionLoading(true);
+    setDraftActionNotice("Machine 7 Furnace: Reconciling R2 bucket and purging ghost rows...");
+    try {
+      const res = await fetch("/api/admin/corpus/reconcile-r2", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        }
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Failed purging ghost rows.");
+      }
+      setDraftActionNotice(`Machine 7 Furnace complete! Vanished ${data.purged_count} ghost rows. Clean Total Corpus: ${data.after_summary.total}.`);
+      await loadData();
+    } catch (err: any) {
+      setDraftActionNotice(err?.message || "Error running ghost purge.");
+    } finally {
+      setDraftActionLoading(false);
+    }
+  };
+
   return (
     <div className="curate-root" style={{ minHeight: "100vh", display: "flex", flexDirection: "column" }}>
       {/* Top Header */}
@@ -522,6 +550,23 @@ export default function CurateSuperDashboard({
                   title="Classify legacy draft memes into active, archive, conflict, and excluded"
                 >
                   🚀 CLASSIFY LEGACY CORPUS
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePurgeGhostRows}
+                  disabled={draftActionLoading}
+                  style={{
+                    background: "#dc2626",
+                    color: "#fff",
+                    border: "1px solid #f87171",
+                    padding: "8px 14px",
+                    fontSize: "12px",
+                    fontFamily: "Anton",
+                    cursor: draftActionLoading ? "not-allowed" : "pointer"
+                  }}
+                  title="Machine 7: Purge all ghost rows whose physical image file is missing from R2"
+                >
+                  🔥 PURGE GHOST ROWS
                 </button>
               </div>
             )}

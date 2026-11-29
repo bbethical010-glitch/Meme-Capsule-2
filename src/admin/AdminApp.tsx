@@ -110,18 +110,39 @@ const MemeRow = React.memo(function MemeRow({
         {meme.media_type === "video" ? (
           <video src={meme.url} muted preload="metadata" />
         ) : (
-          <img src={meme.url} alt={meme.title || "Meme preview"} loading="lazy" />
+          <img
+            src={meme.url}
+            alt={meme.title || "Meme preview"}
+            loading="lazy"
+            decoding="async"
+            onError={(e) => {
+              const target = e.currentTarget;
+              target.style.display = "none";
+              const parent = target.parentElement;
+              if (parent && !parent.querySelector(".img-fallback")) {
+                const fb = document.createElement("div");
+                fb.className = "img-fallback";
+                fb.style.cssText = "display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;width:100%;color:#ff3b30;font-size:10px;text-align:center;padding:4px;";
+                fb.innerHTML = `<span class="material-symbols-outlined" style="font-size:22px;">broken_image</span><span>Missing</span>`;
+                parent.appendChild(fb);
+              }
+            }}
+          />
         )}
         <div className="overlay"></div>
         {!meme.url && <span className="material-symbols-outlined" style={{ zIndex: 2 }}>image</span>}
       </div>
 
       <div className="collection-meta">
-        <h4 style={{ textDecoration: meme.status === "archived" || isExcluded ? "line-through" : "none" }}>
+        <h4 style={{ textDecoration: meme.corpus_status === "excluded" || meme.status === "archived" || isExcluded ? "line-through" : "none" }}>
           {meme.title || "Untitled Meme"}
         </h4>
         <div className="badge-row">
-          {isExcluded ? (
+          {meme.corpus_status ? (
+            <span className={`badge brutalist-border-sm ${meme.corpus_status}`}>
+              {meme.corpus_status.toUpperCase()}
+            </span>
+          ) : isExcluded ? (
             <span className="badge brutalist-border-sm excluded">EXCLUDED</span>
           ) : (
             <span className={`badge brutalist-border-sm ${meme.status}`}>{meme.status}</span>
@@ -562,8 +583,8 @@ export default function AdminApp() {
     try {
       window.sessionStorage.setItem(ADMIN_TOKEN_KEY, adminToken);
 
-      const statusParam = (statusFilter === "all" || statusFilter === "excluded") ? undefined : (statusFilter === "archive" ? "archived" : statusFilter);
-      const curationParam = statusFilter === "excluded" ? "excluded" : (statusFilter === "conflict" ? "conflict" : undefined);
+      const statusParam = statusFilter === "all" ? undefined : statusFilter;
+      const curationParam = undefined;
 
       const data = await fetchVaultMemes(adminToken, {
         batch_id: vaultBatchId || undefined,
@@ -754,6 +775,39 @@ export default function AdminApp() {
       refreshCorpusSummary();
     } catch (err: any) {
       setNotice(err?.message || "Error running legacy migration.");
+    } finally {
+      setIsExecutingDraftAction(false);
+    }
+  };
+
+  const handlePurgeGhostRows = async () => {
+    if (!adminToken) {
+      setNotice("Admin API token is required to purge ghost rows.");
+      return;
+    }
+    if (!window.confirm("Machine 7 (Recycling Furnace): Permanently purge all ghost rows whose physical file is missing from R2? This will remove broken records and synchronize D1 with the physical R2 bucket.")) {
+      return;
+    }
+    setIsExecutingDraftAction(true);
+    setNotice("Machine 7 Furnace: Reconciling R2 bucket and purging ghost rows...");
+    try {
+      const res = await fetch("/api/admin/corpus/reconcile-r2", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminToken}`,
+          "X-Admin-Token": adminToken
+        }
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Failed purging ghost rows.");
+      }
+      setNotice(`Machine 7 Furnace complete! Vanished ${data.purged_count} ghost rows. Clean Total Corpus: ${data.after_summary.total}.`);
+      await loadBackend();
+      refreshCorpusSummary();
+    } catch (err: any) {
+      setNotice(err?.message || "Error running ghost purge.");
     } finally {
       setIsExecutingDraftAction(false);
     }
@@ -1319,6 +1373,24 @@ export default function AdminApp() {
                             title="Classify legacy draft memes into active, archive, conflict, and excluded"
                           >
                             🚀 CLASSIFY LEGACY CORPUS
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handlePurgeGhostRows}
+                            disabled={isExecutingDraftAction}
+                            className="brutalist-border-sm"
+                            style={{
+                              padding: "4px 10px",
+                              fontSize: "11px",
+                              fontWeight: 700,
+                              background: "#dc2626",
+                              color: "#fff",
+                              border: "1px solid #f87171",
+                              cursor: isExecutingDraftAction ? "not-allowed" : "pointer"
+                            }}
+                            title="Machine 7: Purge all ghost rows whose physical image file is missing from R2"
+                          >
+                            🔥 PURGE GHOST ROWS
                           </button>
                         </div>
                       )}

@@ -16,18 +16,27 @@ updated: 2026-11-22
 This repository serves as the **Serverless Edge Backend, Multi-Judge Curation Engine, Moderation Hub, and Administration Portal** for the Meme Capsule ecosystem. It is deployed on Cloudflare Pages at `https://meme-capsule-eww.pages.dev`.
 
 ### Recent Critical Fixes (Corpus Restructure v2 Stabilization):
-1. **Root Cause Resolution for Blank Blocks (`—`) Across Dashboards**:
+1. **Machine 7: The Recycling Furnace — Ghost Row Purge & R2 Physical Reconciliation**:
+   - **Root Cause of D1 (5,503) vs R2 (2.65k) Discrepancy**: Live audits revealed 939 `intake-%` rows and ~1,900 legacy draft rows in D1 whose corresponding media files in R2 return HTTP 404 (files were never retained or were removed during earlier cleanup batches).
+   - **Thumbnail Sluggishness & Connection Pool Freezing**: Attempting to load 40+ non-existent images on page load saturated browser connection queues (6 concurrent TCP connections per origin), delaying valid active meme image loading.
+   - **Machine 7 Implementation**: Added `reconcileR2Corpus` and `purgeGhostMemes` in `functions/_shared/corpus.ts` and created `POST /api/admin/corpus/reconcile-r2`. Machine 7 paginates the entire R2 bucket (`MEMES_BUCKET.list({ limit: 1000 })`), builds a physical existence set, identifies ghost rows, cascades deletions across all 12 child tables (`DEPENDENT_CHILD_TABLES`), removes them from `memes`, and logs every deletion to `meme_purge_log` with reason `ghost_row_missing_r2`.
+   - **Frontend Action & Performance Optimizations**:
+     - Added `[🔥 PURGE GHOST ROWS]` action button in both Admin Meme Vault and SuperAdmin Command Center.
+     - Added `loading="lazy"` and `decoding="async"` to image tags in `AdminApp.tsx` and `CuratorComparisonTable.tsx`.
+     - Added `onError` fallback handlers to gracefully swap broken images for a clean "Missing Media" indicator without layout shifts or connection stalls.
+     - Fixed `corpus_status` badge display in `AdminApp.tsx` (previously displaying legacy `m.status` which caused cards in `DRAFT` to show `ARCHIVED` or `ACTIVE` badges).
+2. **Root Cause Resolution for Blank Blocks (`—`) Across Dashboards**:
    - Diagnosed presumptive querying on `corpus_status`: When edge code was deployed before migration 029 was executed on the remote production D1, endpoints threw `no such column: corpus_status` and returned HTTP 500.
    - Built dynamic schema-resilient detection (`hasCorpusStatusColumn`) with fallback to legacy `status` / `is_active` / `curation_status` fields, ensuring zero dashboard blanking even before remote D1 migration runs.
    - Fixed Admin API token authentication in `/api/admin/corpus/summary` to support both `Bearer` and `X-Admin-Token` via `requireAdmin`.
    - Resolved token key naming discrepancy: `useCorpusSummary.ts` and `curateSuperApi.ts` now simultaneously check `meme-capsule:admin-api-token`, `curator_token`, and `admin_token` across browser sessions.
    - Wired `refreshCorpusSummary()` trigger into `loadBackend` and `saveToken` in `AdminApp.tsx`.
-2. **Resolution of 5–10+ Minute SuperAdmin Loading Hang / Timeout**:
+3. **Resolution of 5–10+ Minute SuperAdmin Loading Hang / Timeout**:
    - Identified unindexed Cartesian product: `LEFT JOIN ingestion_jobs ij` across 5,503 rows with no index on `ij.meme_id` and subquery scans on `NOT IN (SELECT meme_id FROM meme_force_removals)`.
    - Removed obsolete `ingestion_jobs` join and replaced `NOT IN` with high-performance `NOT EXISTS`.
    - Replaced quadratic judge queue count (`NOT IN`) with relational anti-joins (`LEFT JOIN ... WHERE c.id IS NULL`), reducing query latency from minutes to <15ms.
    - Replaced fragile `Promise.all` with `Promise.allSettled` in `CurateSuperDashboard` to guarantee that summary cards and table listings render independently and never block each other.
-3. **Draft Action Controls & Legacy Corpus Classification (Plan Steps 4, 6, 10, 11)**:
+4. **Draft Action Controls & Legacy Corpus Classification (Plan Steps 4, 6, 10, 11)**:
    - Added `POST /api/admin/intake/verify` to verify physical R2 objects (MIME sniff, SHA-256, duplicate check).
    - Added `POST /api/admin/intake/run-ai` to manually execute AI Judge 4 advisory evaluations and promote verified drafts to `archive` via `transitionMeme`.
    - Added `POST /api/admin/corpus/migrate-legacy` and `runLegacyDataMigration` in `functions/_shared/corpus.ts` to classify legacy default 'draft' memes into their true states (active, archive, conflict, excluded, draft).

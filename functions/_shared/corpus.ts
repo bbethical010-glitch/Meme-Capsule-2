@@ -671,6 +671,254 @@ export async function getCorpusSummary(env: Env): Promise<CorpusSummaryData> {
   };
 }
 
+export interface R2ReconcileReport {
+  r2_object_count: number;
+  d1_meme_count: number;
+  valid_matched_count: number;
+  ghost_count: number;
+  ghost_by_status: Record<CorpusState, number>;
+  unindexed_r2_count: number;
+  samples: {
+    ghosts: Array<{ id: string; title: string; storage_path: string | null; corpus_status: string }>;
+    unindexed: string[];
+  };
+}
+
+/**
+ * Machine 7: Reconcile physical R2 bucket objects with D1 memes table.
+ * Identifies ghost rows (database records whose physical file is missing from R2).
+ */
+export async function reconcileR2Corpus(env: Env): Promise<R2ReconcileReport> {
+  const r2KeySet = new Set<string>();
+  let cursor: string | undefined = undefined;
+
+  // 1. Paginate all objects from R2 bucket
+  while (true) {
+    const listRes = await env.MEMES_BUCKET.list({ limit: 1000, cursor });
+    for (const obj of listRes.objects) {
+      r2KeySet.add(obj.key.replace(/^\/+/, ""));
+    }
+    if (!listRes.truncated || !listRes.cursor) break;
+    cursor = listRes.cursor;
+  }
+
+  // 2. Fetch all memes from D1
+  const { results: allMemes } = await env.DB.prepare(
+    "SELECT id, title, storage_path, image_url, corpus_status FROM memes"
+  ).all<{ id: string; title: string | null; storage_path: string | null; image_url: string | null; corpus_status: string }>();
+
+  const ghostByStatus: Record<CorpusState, number> = {
+    draft: 0,
+    archive: 0,
+    active: 0,
+    conflict: 0,
+    excluded: 0
+  };
+
+  const ghostSamples: Array<{ id: string; title: string; storage_path: string | null; corpus_status: string }> = [];
+  const matchedMemeKeys = new Set<string>();
+  let validMatchedCount = 0;
+  let ghostCount = 0;
+
+  for (const m of allMemes || []) {
+    let key = m.storage_path ? m.storage_path.replace(/^\/+/, "") : null;
+    if (!key && m.image_url) {
+      try {
+        const u = new URL(m.image_url);
+        key = u.pathname.replace(/^\/+/, "");
+      } catch {}
+    }
+
+    if (key && r2KeySet.has(key)) {
+      validMatchedCount++;
+      matchedMemeKeys.add(key);
+    } else {
+      ghostCount++;
+      const st = (m.corpus_status || "draft") as CorpusState;
+      if (st in ghostByStatus) {
+        ghostByStatus[st]++;
+      }
+      if (ghostSamples.length < 20) {
+        ghostSamples.push({
+          id: m.id,
+          title: m.title || m.id,
+          storage_path: m.storage_path,
+          corpus_status: m.corpus_status
+        });
+      }
+    }
+  }
+
+  const unindexedKeys: string[] = [];
+  for (const key of r2KeySet) {
+    if (!matchedMemeKeys.has(key)) {
+      if (unindexedKeys.length < 20) {
+        unindexedKeys.push(key);
+      }
+    }
+  }
+  const unindexedCount = r2KeySet.size - matchedMemeKeys.size;
+
+  return {
+    r2_object_count: r2KeySet.size,
+    d1_meme_count: allMemes?.length || 0,
+    valid_matched_count: validMatchedCount,
+    ghost_count: ghostCount,
+    ghost_by_status: ghostByStatus,
+    unindexed_r2_count: Math.max(0, unindexedCount),
+    samples: {
+      ghosts: ghostSamples,
+      unindexed: unindexedKeys
+    }
+  };
+}
+
+/**
+ * Machine 7: The Recycling Furnace — Ghost Row Vanish Engine.
+ * Permanently purges all ghost rows whose physical R2 objects do not exist.
+ * Cascades through all 12 dependent child tables, root memes row, and logs to meme_purge_log.
+ */
+export async function purgeGhostMemes(
+  env: Env,
+  options: { actor: string; limit?: number } = { actor: "recycling_furnace" }
+): Promise<{
+  purged_count: number;
+  remaining_ghosts: number;
+  before_summary: CorpusSummaryData;
+  after_summary: CorpusSummaryData;
+}> {
+  const beforeSummary = await getCorpusSummary(env);
+
+  // 1. Collect all valid R2 keys
+  const r2KeySet = new Set<string>();
+  let cursor: string | undefined = undefined;
+  while (true) {
+    const listRes = await env.MEMES_BUCKET.list({ limit: 1000, cursor });
+    for (const obj of listRes.objects) {
+      r2KeySet.add(obj.key.replace(/^\/+/, ""));
+    }
+    if (!listRes.truncated || !listRes.cursor) break;
+    cursor = listRes.cursor;
+  }
+
+  // 2. Identify ghost rows in D1
+  const { results: allMemes } = await env.DB.prepare(
+    "SELECT id, storage_path, image_url, content_hash FROM memes"
+  ).all<{ id: string; storage_path: string | null; image_url: string | null; content_hash: string | null }>();
+
+  const ghostIds: string[] = [];
+  for (const m of allMemes || []) {
+    let key = m.storage_path ? m.storage_path.replace(/^\/+/, "") : null;
+    if (!key && m.image_url) {
+      try {
+        const u = new URL(m.image_url);
+        key = u.pathname.replace(/^\/+/, "");
+      } catch {}
+    }
+    if (!key || !r2KeySet.has(key)) {
+      ghostIds.push(m.id);
+    }
+  }
+
+  const limit = options.limit || ghostIds.length;
+  const targetIds = ghostIds.slice(0, limit);
+
+  // 3. Purge ghost rows in chunks of 50
+  const BATCH_SIZE = 50;
+  let purgedCount = 0;
+
+  for (let i = 0; i < targetIds.length; i += BATCH_SIZE) {
+    const chunk = targetIds.slice(i, i + BATCH_SIZE);
+    const placeholders = chunk.map(() => "?").join(",");
+
+    const stmts: D1PreparedStatement[] = [];
+
+    // Delete from all 12 child tables
+    for (const table of DEPENDENT_CHILD_TABLES) {
+      stmts.push(
+        env.DB.prepare(`DELETE FROM ${table} WHERE meme_id IN (${placeholders})`).bind(...chunk)
+      );
+    }
+
+    // Insert into meme_purge_log for audit trail
+    for (const id of chunk) {
+      stmts.push(
+        env.DB.prepare(`
+          INSERT INTO meme_purge_log (meme_id, reason, actor, r2_deleted, detail, purged_at)
+          VALUES (?, 'ghost_row_missing_r2', ?, 0, 'Purged non-existent R2 object', strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        `).bind(id, options.actor)
+      );
+    }
+
+    // Delete root memes row
+    stmts.push(
+      env.DB.prepare(`DELETE FROM memes WHERE id IN (${placeholders})`).bind(...chunk)
+    );
+
+    await env.DB.batch(stmts);
+    purgedCount += chunk.length;
+  }
+
+  // Clean up orphan ingestion_jobs and ingestion_batches
+  try {
+    await env.DB.prepare(`
+      DELETE FROM ingestion_jobs
+      WHERE meme_id NOT IN (SELECT id FROM memes)
+         OR (storage_path IS NOT NULL AND meme_id IS NULL)
+    `).run();
+  } catch {}
+
+  const afterSummary = await getCorpusSummary(env);
+
+  // Record maintenance run
+  try {
+    await env.DB.prepare(`
+      INSERT INTO corpus_maintenance_runs (kind, started_at, finished_at, ok, summary_json)
+      VALUES ('ghost_purge', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 1, ?)
+    `).bind(JSON.stringify({
+      actor: options.actor,
+      purged_count: purgedCount,
+      total_ghosts_found: ghostIds.length,
+      before: beforeSummary,
+      after: afterSummary
+    })).run();
+  } catch {}
+
+  return {
+    purged_count: purgedCount,
+    remaining_ghosts: ghostIds.length - purgedCount,
+    before_summary: beforeSummary,
+    after_summary: afterSummary
+  };
+}
+
+/**
+ * Machine 7: Purge expired excluded memes whose 7-day quarantine timer has lapsed.
+ */
+export async function purgeExpiredExcludedMemes(
+  env: Env,
+  actor: string = "recycling_furnace"
+): Promise<{ purged_count: number }> {
+  const { results: expired } = await env.DB.prepare(`
+    SELECT id FROM memes
+    WHERE corpus_status = 'excluded'
+      AND purge_at IS NOT NULL
+      AND purge_at <= CURRENT_TIMESTAMP
+    LIMIT 100
+  `).all<{ id: string }>();
+
+  let purgedCount = 0;
+  for (const m of expired || []) {
+    await purgeMeme(env, m.id, {
+      actor,
+      reason: "7day_expired",
+      detail: "7-day quarantine timer expired"
+    });
+    purgedCount++;
+  }
+  return { purged_count: purgedCount };
+}
+
 /**
  * Execute Legacy Data Migration (Step 11).
  * Translates legacy memes (which currently have default 'draft') into their

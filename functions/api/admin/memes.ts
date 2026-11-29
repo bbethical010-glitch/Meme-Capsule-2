@@ -137,10 +137,10 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
 
   if (statusFilter && statusFilter !== "all") {
     if (["draft", "archive", "active", "conflict", "excluded"].includes(statusFilter)) {
-      conditions.push("(m.corpus_status = ? OR m.status = ?)");
-      params.push(statusFilter, statusFilter);
+      conditions.push("m.corpus_status = ?");
+      params.push(statusFilter);
     } else if (statusFilter === "archived") {
-      conditions.push("(m.corpus_status = 'archive' OR m.status = 'archived')");
+      conditions.push("m.corpus_status = 'archive'");
     }
   }
 
@@ -222,6 +222,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
 
   const memes = (results || []).map((row) => ({
     ...normalizeRow(env, row),
+    corpus_status: (row as any).corpus_status || row.status || "draft",
     final_status: row.final_status || null,
     curation_status: row.curation_status || row.final_status || null,
     is_finalized_keep: row.final_status === "keep",

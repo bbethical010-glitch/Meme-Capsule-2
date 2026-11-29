@@ -110,11 +110,12 @@ const toPublicUrl = (env: Env, storagePath: string) => {
   return base ? `${base}/${trimmedPath}` : "";
 };
 
-export const normalizeRow = (env: Env, row: D1MemeRow): Meme => ({
+export const normalizeRow = (env: Env, row: D1MemeRow): Meme & { corpus_status?: string } => ({
   id: row.id,
   title: row.title || undefined,
   url: row.image_url || (row.storage_path ? toPublicUrl(env, row.storage_path) : ""),
   storage_path: row.storage_path || undefined,
+  corpus_status: (row as any).corpus_status || row.status || undefined,
   source_link: row.source_link || row.image_url || row.storage_path || undefined,
   category: row.category || "Unsorted",
   tags: parseTags(row.tags),
