@@ -151,15 +151,22 @@ export const DEPENDENT_CHILD_TABLES = [
   "meme_curation",
   "meme_curation_final",
   "ai_curation_predictions",
+  "ai_judge_processed",
+  "ai_cat_decisions",
+  "cat_decisions",
+  "cat_consensus",
+  "meme_force_removals",
+  "meme_reports",
   "meme_events",
   "meme_analytics",
   "meme_daily_stats",
-  "cat_decisions",
-  "cat_consensus",
-  "ai_judge_processed",
-  "ingestion_ai_evaluations",
+  "android_analytics_events",
+  "analytics_events",
   "ingestion_jobs",
-  "android_analytics_events"
+  "ingestion_ai_evaluations",
+  "media_operations",
+  "curation_legacy_later_votes",
+  "meme_state_log"
 ] as const;
 
 /**
