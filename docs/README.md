@@ -143,9 +143,10 @@ Admin backend routes:
 The admin token is not bundled into the frontend. Type it into the `/admin` backend panel when you want to manage R2/D1 content.
 
 `GET /api/random-meme` accepts an optional comma-separated `exclude` list
-(maximum 50 meme IDs). The endpoint selects from a randomized candidate
-window, falls back when all eligible memes are excluded, and returns
-`Cache-Control: no-store, no-cache, must-revalidate, max-age=0`.
+(maximum 80 meme IDs). The endpoint uses uniform random row-offset sampling
+across the strict `corpus_status = 'keep'` pool, falls back when all eligible
+memes are excluded, and returns
+`Cache-Control: no-store, no-cache, must-revalidate`.
 
 Library-backed schedules require only a time, timezone/days, and an uploaded
 content file. At delivery time, the notification Worker reads the R2 library

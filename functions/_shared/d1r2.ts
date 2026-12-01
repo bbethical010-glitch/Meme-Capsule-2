@@ -55,6 +55,7 @@ const jsonHeaders = {
   "Content-Type": "application/json; charset=utf-8",
   "Cache-Control": "no-store, no-cache, must-revalidate"
 };
+const MAX_RANDOM_EXCLUDE_IDS = 80;
 
 export const json = (body: unknown, init: ResponseInit = {}) =>
   new Response(JSON.stringify(body), {
@@ -137,7 +138,7 @@ export const getRandomMeme = async (
   options?: { nsfw?: boolean; excludeIds?: string[] }
 ): Promise<Meme | null> => {
   const nsfwClause = options?.nsfw ? "" : "AND (m.is_nsfw IS NULL OR m.is_nsfw = 0)";
-  const excludeIds = [...new Set(options?.excludeIds || [])].filter(Boolean).slice(0, 100);
+  const excludeIds = [...new Set(options?.excludeIds || [])].filter(Boolean).slice(0, MAX_RANDOM_EXCLUDE_IDS);
 
   const cryptoRandom = (): number => {
     const bytes = new Uint32Array(1);
@@ -173,7 +174,13 @@ export const getRandomMeme = async (
         }
       }
     }
-    return candidates;
+    if (!candidates.length) return undefined;
+
+    const index = Math.min(
+      Math.floor(cryptoRandom() * candidates.length),
+      candidates.length - 1
+    );
+    return candidates[index];
   };
 
   let row = await pickOne(excludeIds);
@@ -209,7 +216,8 @@ export const randomMemeOrFallback = async (
 ) => {
   try {
     return (await getRandomMeme(env, options)) || randomFallbackMeme();
-  } catch {
+  } catch (error) {
+    console.error("[randomMemeOrFallback] getRandomMeme failed", error);
     return randomFallbackMeme();
   }
 };

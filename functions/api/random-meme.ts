@@ -6,6 +6,7 @@ const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type",
 };
+const MAX_EXCLUDE_IDS = 80;
 
 // Handle preflight requests
 export const onRequestOptions: PagesFunction<Env> = async () => {
@@ -25,7 +26,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     .map((id) => id.trim())
     .map((id) => id.replace(/[^A-Za-z0-9._:-]/g, ""))
     .filter(Boolean)
-    .slice(0, 100);
+    .slice(0, MAX_EXCLUDE_IDS);
   const meme = await randomMemeOrFallback(env, { nsfw: allowNsfw, excludeIds });
   return json(
     { meme },
