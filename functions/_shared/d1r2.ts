@@ -53,7 +53,7 @@ export type D1MemeRow = {
 
 const jsonHeaders = {
   "Content-Type": "application/json; charset=utf-8",
-  "Cache-Control": "no-store"
+  "Cache-Control": "no-store, no-cache, must-revalidate"
 };
 
 export const json = (body: unknown, init: ResponseInit = {}) =>
@@ -136,47 +136,43 @@ export const getRandomMeme = async (
   options?: { nsfw?: boolean; excludeIds?: string[] }
 ): Promise<Meme | null> => {
   const nsfwClause = options?.nsfw ? "" : "AND (m.is_nsfw IS NULL OR m.is_nsfw = 0)";
-  const excludeIds = [...new Set(options?.excludeIds || [])].filter(Boolean).slice(0, 50);
+  const excludeIds = [...new Set(options?.excludeIds || [])].filter(Boolean).slice(0, 100);
 
-  const findCandidates = async (ids: string[]) => {
-    const exclusionClause = ids.length
-      ? `AND m.id NOT IN (${ids.map(() => "?").join(", ")})`
-      : "";
+  const cryptoRandom = (): number => {
+    const bytes = new Uint32Array(1);
+    crypto.getRandomValues(bytes);
+    return bytes[0] / 0x1_0000_0000;
+  };
+
+  const pickOne = async (ids: string[]): Promise<D1MemeRow | undefined> => {
+    const exclusionClause = ids.length ? `AND m.id NOT IN (${ids.map(() => "?").join(", ")})` : "";
     const baseWhere = `
       FROM memes m
       INNER JOIN meme_curation_final f ON m.id = f.meme_id
       WHERE m.is_active = 1 AND m.status = 'active'
         AND f.corpus_status = 'keep'
         AND (m.category IS NULL OR LOWER(m.category) != 'archived')
-        ${nsfwClause} ${exclusionClause}`;
-    const randomKey = Math.random();
-    const first = await env.DB.prepare(
-      `SELECT m.* ${baseWhere} AND m.random_key >= ?
-       ORDER BY m.random_key ASC LIMIT 5`
-    ).bind(...ids, randomKey).all<D1MemeRow>();
-    const candidates = [...(first.results || [])];
+        ${nsfwClause}
+        ${exclusionClause}
+    `;
 
-    if (candidates.length < 5) {
-      const wrap = await env.DB.prepare(
-        `SELECT m.* ${baseWhere}
-         ORDER BY m.random_key ASC LIMIT 5`
-      ).bind(...ids).all<D1MemeRow>();
-      const seen = new Set(candidates.map((candidate) => candidate.id));
-      for (const candidate of wrap.results || []) {
-        if (!seen.has(candidate.id)) {
-          candidates.push(candidate);
-          seen.add(candidate.id);
-        }
-      }
-    }
-    return candidates;
+    const totalResult = await env.DB.prepare(
+      `SELECT COUNT(*) AS total ${baseWhere}`
+    ).bind(...ids).first<{ total: number }>();
+    const total = Number(totalResult?.total || 0);
+    if (!total) return undefined;
+
+    const offset = Math.floor(cryptoRandom() * total);
+    const row = await env.DB.prepare(
+      `SELECT m.* ${baseWhere}
+       ORDER BY m.id ASC
+       LIMIT 1 OFFSET ?`
+    ).bind(...ids, offset).first<D1MemeRow>();
+    return row || undefined;
   };
 
-  let candidates = await findCandidates(excludeIds);
-  if (!candidates.length && excludeIds.length) candidates = await findCandidates([]);
-  const row = candidates.length
-    ? candidates[Math.floor(Math.random() * candidates.length)]
-    : undefined;
+  let row = await pickOne(excludeIds);
+  if (!row && excludeIds.length) row = await pickOne([]);
 
   if (!row) return null;
 
