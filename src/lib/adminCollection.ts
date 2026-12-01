@@ -6,6 +6,7 @@ export type AdminMeme = Meme & {
   title: string;
   source_link: string;
   status: MemeStatus;
+  corpus_status?: "draft" | "archive" | "active" | "conflict" | "excluded";
   media_type: MemeMediaType;
   input_method: MemeInputMethod;
   curation_status?: "keep" | "excluded" | "duplicate" | "review_later" | null;
