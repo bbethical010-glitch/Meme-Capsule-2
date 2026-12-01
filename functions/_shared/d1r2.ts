@@ -53,7 +53,7 @@ export type D1MemeRow = {
 
 const jsonHeaders = {
   "Content-Type": "application/json; charset=utf-8",
-  "Cache-Control": "no-store"
+  "Cache-Control": "no-store, no-cache, must-revalidate"
 };
 
 export const json = (body: unknown, init: ResponseInit = {}) =>
@@ -137,12 +137,16 @@ export const getRandomMeme = async (
   options?: { nsfw?: boolean; excludeIds?: string[] }
 ): Promise<Meme | null> => {
   const nsfwClause = options?.nsfw ? "" : "AND (m.is_nsfw IS NULL OR m.is_nsfw = 0)";
-  const excludeIds = [...new Set(options?.excludeIds || [])].filter(Boolean).slice(0, 50);
+  const excludeIds = [...new Set(options?.excludeIds || [])].filter(Boolean).slice(0, 100);
 
-  const findCandidates = async (ids: string[]) => {
-    const exclusionClause = ids.length
-      ? `AND m.id NOT IN (${ids.map(() => "?").join(", ")})`
-      : "";
+  const cryptoRandom = (): number => {
+    const bytes = new Uint32Array(1);
+    crypto.getRandomValues(bytes);
+    return bytes[0] / 0x1_0000_0000;
+  };
+
+  const pickOne = async (ids: string[]): Promise<D1MemeRow | undefined> => {
+    const exclusionClause = ids.length ? `AND m.id NOT IN (${ids.map(() => "?").join(", ")})` : "";
     const baseWhere = `
       FROM memes m
       INNER JOIN meme_curation_final f ON m.id = f.meme_id
@@ -172,11 +176,8 @@ export const getRandomMeme = async (
     return candidates;
   };
 
-  let candidates = await findCandidates(excludeIds);
-  if (!candidates.length && excludeIds.length) candidates = await findCandidates([]);
-  const row = candidates.length
-    ? candidates[Math.floor(Math.random() * candidates.length)]
-    : undefined;
+  let row = await pickOne(excludeIds);
+  if (!row && excludeIds.length) row = await pickOne([]);
 
   if (!row) return null;
 
