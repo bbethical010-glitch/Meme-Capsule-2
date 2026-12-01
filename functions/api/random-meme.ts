@@ -23,15 +23,17 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   const excludeIds = (url.searchParams.get("exclude") || "")
     .split(",")
     .map((id) => id.trim())
+    .map((id) => id.replace(/[^A-Za-z0-9._:-]/g, ""))
     .filter(Boolean)
-    .slice(0, 50);
+    .slice(0, 100);
   const meme = await randomMemeOrFallback(env, { nsfw: allowNsfw, excludeIds });
   return json(
     { meme },
     {
       headers: {
         ...CORS_HEADERS,
-        "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store, no-cache, must-revalidate",
       },
     }
   );
