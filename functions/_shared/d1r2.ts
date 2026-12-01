@@ -149,26 +149,30 @@ export const getRandomMeme = async (
     const baseWhere = `
       FROM memes m
       INNER JOIN meme_curation_final f ON m.id = f.meme_id
-      WHERE m.is_active = 1 AND m.status = 'active'
+      WHERE m.corpus_status = 'active'
         AND f.corpus_status = 'keep'
-        AND (m.category IS NULL OR LOWER(m.category) != 'archived')
-        ${nsfwClause}
-        ${exclusionClause}
-    `;
+        ${nsfwClause} ${exclusionClause}`;
+    const randomKey = Math.random();
+    const first = await env.DB.prepare(
+      `SELECT m.* ${baseWhere} AND m.random_key >= ?
+       ORDER BY m.random_key ASC LIMIT 5`
+    ).bind(...ids, randomKey).all<D1MemeRow>();
+    const candidates = [...(first.results || [])];
 
-    const totalResult = await env.DB.prepare(
-      `SELECT COUNT(*) AS total ${baseWhere}`
-    ).bind(...ids).first<{ total: number }>();
-    const total = Number(totalResult?.total || 0);
-    if (!total) return undefined;
-
-    const offset = Math.floor(cryptoRandom() * total);
-    const row = await env.DB.prepare(
-      `SELECT m.* ${baseWhere}
-       ORDER BY m.id ASC
-       LIMIT 1 OFFSET ?`
-    ).bind(...ids, offset).first<D1MemeRow>();
-    return row || undefined;
+    if (candidates.length < 5) {
+      const wrap = await env.DB.prepare(
+        `SELECT m.* ${baseWhere}
+         ORDER BY m.random_key ASC LIMIT 5`
+      ).bind(...ids).all<D1MemeRow>();
+      const seen = new Set(candidates.map((candidate) => candidate.id));
+      for (const candidate of wrap.results || []) {
+        if (!seen.has(candidate.id)) {
+          candidates.push(candidate);
+          seen.add(candidate.id);
+        }
+      }
+    }
+    return candidates;
   };
 
   let row = await pickOne(excludeIds);
@@ -185,7 +189,7 @@ export const getDailyMeme = async (env: Env, options?: { nsfw?: boolean }): Prom
   const { results } = await env.DB.prepare(
     `SELECT m.* FROM memes m
      INNER JOIN meme_curation_final f ON m.id = f.meme_id
-     WHERE m.is_active = 1 AND m.status = 'active' AND f.corpus_status = 'keep' AND (m.category IS NULL OR LOWER(m.category) != 'archived') ${nsfwClause}
+     WHERE m.corpus_status = 'active' AND f.corpus_status = 'keep' ${nsfwClause}
      ORDER BY m.uploaded_at DESC LIMIT 50`
   ).all<D1MemeRow>();
 
