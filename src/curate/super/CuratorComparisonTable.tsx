@@ -83,6 +83,20 @@ export default function CuratorComparisonTable({
                   <img
                     src={m.image_url}
                     alt={m.title}
+                    loading="lazy"
+                    decoding="async"
+                    onError={(e) => {
+                      const target = e.currentTarget;
+                      target.style.display = "none";
+                      const parent = target.parentElement;
+                      if (parent && !parent.querySelector(".img-fallback")) {
+                        const fb = document.createElement("div");
+                        fb.className = "img-fallback";
+                        fb.style.cssText = "width:60px;height:60px;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#181818;border:1px solid #444;color:#ff3b30;font-size:9px;";
+                        fb.innerHTML = `<span style="font-size:16px;">⚠️</span><span>Missing</span>`;
+                        parent.appendChild(fb);
+                      }
+                    }}
                     style={{ width: "60px", height: "60px", objectFit: "cover", background: "#121212", border: "1px solid #444" }}
                   />
                 </td>
