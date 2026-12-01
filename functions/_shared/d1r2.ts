@@ -55,6 +55,7 @@ const jsonHeaders = {
   "Content-Type": "application/json; charset=utf-8",
   "Cache-Control": "no-store, no-cache, must-revalidate"
 };
+const MAX_RANDOM_EXCLUDE_IDS = 80;
 
 export const json = (body: unknown, init: ResponseInit = {}) =>
   new Response(JSON.stringify(body), {
@@ -136,7 +137,7 @@ export const getRandomMeme = async (
   options?: { nsfw?: boolean; excludeIds?: string[] }
 ): Promise<Meme | null> => {
   const nsfwClause = options?.nsfw ? "" : "AND (m.is_nsfw IS NULL OR m.is_nsfw = 0)";
-  const excludeIds = [...new Set(options?.excludeIds || [])].filter(Boolean).slice(0, 100);
+  const excludeIds = [...new Set(options?.excludeIds || [])].filter(Boolean).slice(0, MAX_RANDOM_EXCLUDE_IDS);
 
   const cryptoRandom = (): number => {
     const bytes = new Uint32Array(1);
@@ -156,18 +157,19 @@ export const getRandomMeme = async (
         ${exclusionClause}
     `;
 
-    const totalResult = await env.DB.prepare(
-      `SELECT COUNT(*) AS total ${baseWhere}`
-    ).bind(...ids).first<{ total: number }>();
+    const totalResult = await env.DB.prepare(`SELECT COUNT(*) AS total ${baseWhere}`)
+      .bind(...ids)
+      .first<{ total: number }>();
     const total = Number(totalResult?.total || 0);
     if (!total) return undefined;
 
-    const offset = Math.floor(cryptoRandom() * total);
+    const offset = total <= 1 ? 0 : Math.floor(cryptoRandom() * total);
+    const safeOffset = Number.isFinite(offset) && offset >= 0 ? Math.trunc(offset) : 0;
     const row = await env.DB.prepare(
       `SELECT m.* ${baseWhere}
        ORDER BY m.id ASC
        LIMIT 1 OFFSET ?`
-    ).bind(...ids, offset).first<D1MemeRow>();
+    ).bind(...ids, safeOffset).first<D1MemeRow>();
     return row || undefined;
   };
 
@@ -204,7 +206,8 @@ export const randomMemeOrFallback = async (
 ) => {
   try {
     return (await getRandomMeme(env, options)) || randomFallbackMeme();
-  } catch {
+  } catch (error) {
+    console.error("[randomMemeOrFallback] getRandomMeme failed", error);
     return randomFallbackMeme();
   }
 };
