@@ -52,6 +52,58 @@ const localParts = (date: Date, timezone: string) => {
 const minuteOffsets = [-2, -1, 0];
 
 type NotificationContent = { title: string; body: string };
+type PickedContent = NotificationContent & {
+  contentFileId: string | null;
+  selectedEntryIndex: number | null;
+  selectedEntryCycle: number | null;
+  selectedEntryPosition: number | null;
+  totalContentEntries: number | null;
+  selectionOrder: number | null;
+  isRepeat: number | null;
+  repeatGapOccurrences: number | null;
+};
+
+interface RotationStateRow {
+  schedule_id: string;
+  content_file_id: string;
+  order_json: string;
+  cursor: number;
+  cycle: number;
+  last_entry_index: number | null;
+}
+
+const randomInt = (max: number): number => {
+  if (max <= 1) return 0;
+  const randomBytes = new Uint32Array(1);
+  crypto.getRandomValues(randomBytes);
+  return randomBytes[0] % max;
+};
+
+const buildShuffledOrder = (size: number, previousLast: number | null): number[] => {
+  const order = Array.from({ length: size }, (_unused, index) => index);
+  for (let index = order.length - 1; index > 0; index--) {
+    const swapIndex = randomInt(index + 1);
+    [order[index], order[swapIndex]] = [order[swapIndex], order[index]];
+  }
+  if (size > 1 && previousLast !== null && order[0] === previousLast) {
+    const alternateIndex = order.findIndex((value) => value !== previousLast);
+    if (alternateIndex > 0) [order[0], order[alternateIndex]] = [order[alternateIndex], order[0]];
+  }
+  return order;
+};
+
+const parseOrder = (value: string, size: number): number[] | null => {
+  try {
+    const parsed = JSON.parse(value);
+    if (!Array.isArray(parsed) || parsed.length !== size) return null;
+    const asInts = parsed.map((entry) => Number(entry));
+    if (asInts.some((entry) => !Number.isInteger(entry) || entry < 0 || entry >= size)) return null;
+    if (new Set(asInts).size !== size) return null;
+    return asInts;
+  } catch {
+    return null;
+  }
+};
 
 const normalizeContent = (value: unknown): NotificationContent[] => {
   if (Array.isArray(value)) {
@@ -93,7 +145,7 @@ const normalizeContent = (value: unknown): NotificationContent[] => {
   });
 };
 
-const pickContent = async (env: Env, schedule: ScheduleRow): Promise<NotificationContent> => {
+const pickContent = async (env: Env, schedule: ScheduleRow): Promise<PickedContent> => {
   let contentPath = schedule.content_file_path;
   if (schedule.content_file_id && !contentPath) {
     const file = await env.DB.prepare(
@@ -101,10 +153,24 @@ const pickContent = async (env: Env, schedule: ScheduleRow): Promise<Notificatio
     ).bind(schedule.content_file_id).first<{ storage_path: string }>();
     contentPath = file?.storage_path || null;
   }
-  if (schedule.content_file_id && !contentPath) {
+  const contentFileId = schedule.content_file_id || null;
+  if (contentFileId && !contentPath) {
     throw new Error("Scheduled content library is not linked to an R2 object");
   }
-  if (!contentPath) return { title: schedule.title, body: schedule.body };
+  if (!contentPath) {
+    return {
+      title: schedule.title,
+      body: schedule.body,
+      contentFileId: null,
+      selectedEntryIndex: null,
+      selectedEntryCycle: null,
+      selectedEntryPosition: null,
+      totalContentEntries: null,
+      selectionOrder: null,
+      isRepeat: null,
+      repeatGapOccurrences: null,
+    };
+  }
   const object = await env.MEMES_BUCKET.get(contentPath);
   if (!object) throw new Error("Scheduled content file is missing from R2");
   let parsed: unknown;
@@ -115,9 +181,78 @@ const pickContent = async (env: Env, schedule: ScheduleRow): Promise<Notificatio
   }
   const entries = normalizeContent(parsed);
   if (!entries.length) throw new Error("Scheduled content file has no valid title/body entries");
-  const randomBytes = new Uint32Array(1);
-  crypto.getRandomValues(randomBytes);
-  return entries[randomBytes[0] % entries.length];
+  if (!contentFileId) throw new Error("Scheduled content file ID is missing");
+
+  const stateRow = await env.DB.prepare(`
+    SELECT schedule_id, content_file_id, order_json, cursor, cycle, last_entry_index
+    FROM notification_content_rotation_state
+    WHERE schedule_id = ?
+  `).bind(schedule.id).first<RotationStateRow>();
+
+  let order = stateRow ? parseOrder(stateRow.order_json, entries.length) : null;
+  let cursor = stateRow ? Number(stateRow.cursor || 0) : 0;
+  let cycle = stateRow ? Number(stateRow.cycle || 1) : 1;
+  let lastEntryIndex = stateRow?.last_entry_index ?? null;
+
+  const requiresReset = !order || cursor >= entries.length || stateRow?.content_file_id !== contentFileId;
+  if (requiresReset) {
+    cycle = stateRow ? cycle + 1 : 1;
+    order = buildShuffledOrder(entries.length, lastEntryIndex);
+    cursor = 0;
+  }
+
+  const selectedEntryIndex = order[cursor];
+  const selectedEntryPosition = cursor + 1;
+  const selectedEntryCycle = cycle;
+  lastEntryIndex = selectedEntryIndex;
+  cursor += 1;
+
+  if (stateRow) {
+    await env.DB.prepare(`
+      UPDATE notification_content_rotation_state
+      SET content_file_id = ?, order_json = ?, cursor = ?, cycle = ?, last_entry_index = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE schedule_id = ?
+    `).bind(contentFileId, JSON.stringify(order), cursor, selectedEntryCycle, selectedEntryIndex, schedule.id).run();
+  } else {
+    await env.DB.prepare(`
+      INSERT INTO notification_content_rotation_state
+        (schedule_id, content_file_id, order_json, cursor, cycle, last_entry_index)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).bind(schedule.id, contentFileId, JSON.stringify(order), cursor, selectedEntryCycle, selectedEntryIndex).run();
+  }
+
+  const [{ totalSelections }, lastRepeat] = await Promise.all([
+    env.DB.prepare(`
+      SELECT COUNT(1) AS totalSelections
+      FROM notification_delivery_runs
+      WHERE schedule_id = ? AND selection_order IS NOT NULL
+    `).bind(schedule.id).first<{ totalSelections: number }>(),
+    env.DB.prepare(`
+      SELECT selection_order AS selectionOrder
+      FROM notification_delivery_runs
+      WHERE schedule_id = ? AND selected_entry_index = ? AND selection_order IS NOT NULL
+      ORDER BY selection_order DESC
+      LIMIT 1
+    `).bind(schedule.id, selectedEntryIndex).first<{ selectionOrder: number }>(),
+  ]);
+  const selectionOrder = Number(totalSelections || 0) + 1;
+  const previousOrder = lastRepeat ? Number(lastRepeat.selectionOrder || 0) : 0;
+  const isRepeat = previousOrder > 0 ? 1 : 0;
+  const repeatGapOccurrences = previousOrder > 0 ? selectionOrder - previousOrder : null;
+
+  const chosen = entries[selectedEntryIndex];
+  return {
+    title: chosen.title,
+    body: chosen.body,
+    contentFileId,
+    selectedEntryIndex,
+    selectedEntryCycle,
+    selectedEntryPosition,
+    totalContentEntries: entries.length,
+    selectionOrder,
+    isRepeat,
+    repeatGapOccurrences,
+  };
 };
 
 const dispatchSchedule = async (env: Env, schedule: ScheduleRow, now: Date, offset: number) => {
@@ -190,9 +325,27 @@ const dispatchSchedule = async (env: Env, schedule: ScheduleRow, now: Date, offs
     await env.DB.prepare(`
       UPDATE notification_delivery_runs
       SET status = ?, total_attempted = ?, total_sent = ?, stale_pruned = ?, error = ?,
-          completed_at = CURRENT_TIMESTAMP
+          content_file_id = ?, selected_entry_index = ?, selected_entry_cycle = ?,
+          selected_entry_position = ?, total_content_entries = ?, selection_order = ?,
+          is_repeat = ?, repeat_gap_occurrences = ?, completed_at = CURRENT_TIMESTAMP
       WHERE schedule_id = ? AND occurrence_key = ?
-    `).bind(status, attempted, sent, stalePruned, errors.slice(0, 5).join(" | ") || null, schedule.id, occurrenceKey).run();
+    `).bind(
+      status,
+      attempted,
+      sent,
+      stalePruned,
+      errors.slice(0, 5).join(" | ") || null,
+      content.contentFileId,
+      content.selectedEntryIndex,
+      content.selectedEntryCycle,
+      content.selectedEntryPosition,
+      content.totalContentEntries,
+      content.selectionOrder,
+      content.isRepeat,
+      content.repeatGapOccurrences,
+      schedule.id,
+      occurrenceKey
+    ).run();
   } catch (error) {
     const message = error instanceof Error ? error.message : "Scheduled dispatch failed";
     await env.DB.prepare(`

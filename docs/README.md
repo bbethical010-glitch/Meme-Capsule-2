@@ -150,8 +150,11 @@ memes are excluded, and returns
 
 Library-backed schedules require only a time, timezone/days, and an uploaded
 content file. At delivery time, the notification Worker reads the R2 library
-and randomly selects one valid title/body pair; a fallback message is retained
-only for the existing database foreign-key contract.
+and rotates through every entry exactly once before any entry is reused. Each
+delivery run logs selection telemetry (`selected_entry_index`, cycle/position,
+repeat marker, and repeat gap), so repetition frequency can be measured from
+`notification_delivery_runs`. A fallback message is retained only for the
+existing database foreign-key contract.
 
 ### Background notification Worker setup
 
