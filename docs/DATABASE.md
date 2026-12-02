@@ -169,9 +169,16 @@ the admin Scheduled Drops view exposes their stored error and delivery counts.
 
 Migration 024 adds `notification_content_files`, which stores metadata for
 validated JSON/CSV message libraries whose normalized contents are retained
-permanently in R2. A schedule may reference one file; the Worker randomly
-selects one entry at delivery time, while retaining the schedule's message as
-the fallback.
+permanently in R2. A schedule may reference one file; the Worker performs
+non-repeating shuffled rotation so all entries are exhausted before any repeat,
+while retaining the schedule's message as the fallback.
+
+Migration 026 adds `notification_content_rotation_state` (per-schedule rotation
+cursor/order/cycle state) and extends `notification_delivery_runs` with content
+selection telemetry (`content_file_id`, `selected_entry_index`,
+`selected_entry_cycle`, `selected_entry_position`, `total_content_entries`,
+`selection_order`, `is_repeat`, and `repeat_gap_occurrences`) so repetition
+frequency is queryable without external logging.
 
 ### Durable Bulk Ingestion Tables (Migration 025)
 
