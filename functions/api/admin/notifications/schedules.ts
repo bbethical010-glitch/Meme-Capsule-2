@@ -24,6 +24,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     const result = await env.DB.prepare(`
       SELECT s.id, s.message_id, s.time_local, s.timezone, s.days_of_week, s.target,
              s.topic, s.content_file_id, f.file_name AS content_file_name,
+             f.entry_count AS content_entry_count,
              s.is_enabled, s.created_at, s.updated_at,
              m.title, m.body, m.screen
       FROM notification_schedules s
@@ -31,6 +32,25 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
       LEFT JOIN notification_content_files f ON f.id = s.content_file_id
       ORDER BY s.time_local ASC
     `).all();
+    let rotationRows: Array<Record<string, unknown>> = [];
+    try {
+      const rotationResult = await env.DB.prepare(`
+        SELECT schedule_id, cursor AS rotation_cursor, cycle AS rotation_cycle,
+               last_entry_index AS rotation_last_entry_index
+        FROM notification_content_rotation_state
+      `).all();
+      rotationRows = (rotationResult.results || []) as Array<Record<string, unknown>>;
+    } catch {
+      rotationRows = [];
+    }
+    const rotationBySchedule = new Map(rotationRows.map((row) => [String(row.schedule_id), row]));
+    const schedulesWithRotation = (result.results || []).map((schedule) => {
+      const scheduleRow = schedule as unknown as Record<string, unknown>;
+      return {
+        ...scheduleRow,
+        ...(rotationBySchedule.get(String(scheduleRow.id)) || {}),
+      };
+    });
     const runs = await env.DB.prepare(`
       SELECT id, schedule_id, occurrence_key, status, total_attempted, total_sent,
              stale_pruned, error, started_at, completed_at,
@@ -39,7 +59,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
              is_repeat, repeat_gap_occurrences
       FROM notification_delivery_runs ORDER BY started_at DESC LIMIT 50
     `).all();
-    return json({ schedules: result.results || [], runs: runs.results || [] });
+    return json({ schedules: schedulesWithRotation, runs: runs.results || [] });
   } catch (error) {
     return handleD1Error(error, "Failed to load notification schedules");
   }

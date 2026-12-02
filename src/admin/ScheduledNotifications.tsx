@@ -4,11 +4,16 @@ type Message = { id: string; title: string; body: string };
 type ContentFile = { id: string; file_name: string; entry_count: number; created_at: string };
 type Schedule = {
   id: string; message_id: string; content_file_id: string | null; content_file_name?: string;
+  content_entry_count?: number; rotation_cursor?: number; rotation_cycle?: number;
   time_local: string; timezone: string; days_of_week: string; is_enabled: number; title: string;
 };
 type DeliveryRun = {
-  id: string; occurrence_key: string; status: string; total_attempted: number;
-  total_sent: number; stale_pruned: number; error: string | null;
+  id: string; schedule_id: string; occurrence_key: string; status: string; total_attempted: number;
+  total_sent: number; stale_pruned: number; error: string | null; started_at?: string;
+  content_file_id?: string | null; selected_entry_index?: number | null;
+  selected_entry_cycle?: number | null; selected_entry_position?: number | null;
+  total_content_entries?: number | null; selection_order?: number | null;
+  is_repeat?: number | null; repeat_gap_occurrences?: number | null;
 };
 
 const headers = (token: string) => ({
@@ -142,10 +147,33 @@ export default function ScheduledNotifications({ adminToken }: { adminToken: str
     } catch (error) { setNotice(error instanceof Error ? error.message : "Schedule deletion failed"); }
   };
 
+  const repeatRuns = runs.filter((run) => run.is_repeat === 1);
+  const repeatGaps = repeatRuns
+    .map((run) => Number(run.repeat_gap_occurrences || 0))
+    .filter((gap) => gap > 0);
+  const averageRepeatGap = repeatGaps.length
+    ? Math.round(repeatGaps.reduce((sum, gap) => sum + gap, 0) / repeatGaps.length)
+    : null;
+  const latestRepeatedRun = repeatRuns[0] || null;
+
+  const rotationLabel = (schedule: Schedule) => {
+    const total = Number(schedule.content_entry_count || 0);
+    const cursor = Number(schedule.rotation_cursor || 0);
+    const cycle = Number(schedule.rotation_cycle || 1);
+    if (!schedule.content_file_id || !total) return "FALLBACK MESSAGE";
+    return `Cycle ${cycle} · ${cursor}/${total} entries used`;
+  };
+
+  const rotationPercent = (schedule: Schedule) => {
+    const total = Number(schedule.content_entry_count || 0);
+    if (!total) return 0;
+    return Math.min(100, Math.round((Number(schedule.rotation_cursor || 0) / total) * 100));
+  };
+
   return (
     <section className="scheduled-console">
       <div className="scheduled-heading">
-        <div><p className="push-kicker">CLOUDFLARE WORKER / D1 + R2</p><h2>Scheduled Drops</h2><p>Schedule the time; the Worker randomly selects content at send time.</p></div>
+        <div><p className="push-kicker">CLOUDFLARE WORKER / D1 + R2</p><h2>Scheduled Drops</h2><p>Rotates through every uploaded entry once before repetition.</p></div>
         <button type="button" className="push-button push-button-dark push-button-compact" onClick={() => void load()}>REFRESH</button>
       </div>
       {notice && <p className="push-log scheduled-notice">{notice}</p>}
@@ -158,7 +186,7 @@ export default function ScheduledNotifications({ adminToken }: { adminToken: str
             <button type="submit" className="push-button push-button-yellow push-button-compact">SAVE MESSAGE</button>
           </form>
           <form className="push-form compact-form" onSubmit={uploadFile}>
-            <h3>RANDOM CONTENT FILE</h3>
+            <h3>ROTATING CONTENT FILE</h3>
             <p className="form-help">Supports JSON/CSV and the catalog TXT format: section heading, numbered entries, then two lines per entry. TXT section names become notification titles.</p>
             <input name="content-file" type="file" accept=".json,.csv,.txt" required />
             <button type="submit" className="push-button push-button-yellow push-button-compact">UPLOAD & STORE</button>
@@ -186,16 +214,66 @@ export default function ScheduledNotifications({ adminToken }: { adminToken: str
         </div>
         <form className="push-form compact-form" onSubmit={createSchedule}>
           <h3>NEW SCHEDULE</h3>
-          <label>RANDOM CONTENT FILE<select value={fileId} onChange={(event) => setFileId(event.target.value)} required><option value="" disabled>Select uploaded file</option>{files.map((file) => <option key={file.id} value={file.id}>{file.file_name} ({file.entry_count})</option>)}</select></label>
+          <label>ROTATING CONTENT FILE<select value={fileId} onChange={(event) => setFileId(event.target.value)} required><option value="" disabled>Select uploaded file</option>{files.map((file) => <option key={file.id} value={file.id}>{file.file_name} ({file.entry_count})</option>)}</select></label>
           <label>FALLBACK MESSAGE (OPTIONAL)<select value={messageId} onChange={(event) => setMessageId(event.target.value)}><option value="">Use library content</option>{messages.map((message) => <option key={message.id} value={message.id}>{message.title}</option>)}</select></label>
           <div className="schedule-fields"><label>TIME<input type="time" value={timeLocal} onChange={(event) => setTimeLocal(event.target.value)} required /></label><label>TIMEZONE<input value={timezone} onChange={(event) => setTimezone(event.target.value)} required /></label></div>
           <label>DAYS <input value={days} onChange={(event) => setDays(event.target.value)} placeholder="0,1,2,3,4,5,6" required /></label>
           <button type="submit" className="push-button push-button-yellow push-button-compact" disabled={!files.length}>ENABLE SCHEDULE</button>
           <div className="compact-list schedule-list">
-            {schedules.map((schedule) => <div className="schedule-card" key={schedule.id}><div><strong>{schedule.time_local}</strong><span>{schedule.timezone} · {schedule.content_file_name || schedule.title}</span></div><div className="schedule-actions"><button type="button" className="push-button push-button-dark push-button-compact" onClick={() => void toggleSchedule(schedule)}>{schedule.is_enabled ? "DISABLE" : "ENABLE"}</button><button type="button" className="push-button push-button-danger push-button-compact" onClick={() => void deleteSchedule(schedule)}>DELETE</button></div></div>)}
+            {schedules.map((schedule) => (
+              <div className="schedule-card schedule-card-with-progress" key={schedule.id}>
+                <div className="schedule-card-main">
+                  <strong>{schedule.time_local}</strong>
+                  <span>{schedule.timezone} · {schedule.content_file_name || schedule.title}</span>
+                  <span className="rotation-progress-label">{rotationLabel(schedule)}</span>
+                  {schedule.content_file_id && (
+                    <div className="rotation-progress-track" aria-label={rotationLabel(schedule)}>
+                      <div className="rotation-progress-bar" style={{ width: `${rotationPercent(schedule)}%` }} />
+                    </div>
+                  )}
+                </div>
+                <div className="schedule-actions">
+                  <button type="button" className="push-button push-button-dark push-button-compact" onClick={() => void toggleSchedule(schedule)}>{schedule.is_enabled ? "DISABLE" : "ENABLE"}</button>
+                  <button type="button" className="push-button push-button-danger push-button-compact" onClick={() => void deleteSchedule(schedule)}>DELETE</button>
+                </div>
+              </div>
+            ))}
+          </div>
+          <h3>ROTATION SUMMARY</h3>
+          <div className="rotation-summary-grid">
+            <div className="rotation-summary-card"><strong>{repeatRuns.length}</strong><span>Repeats in recent runs</span></div>
+            <div className="rotation-summary-card"><strong>{averageRepeatGap ?? "—"}</strong><span>Average repeat gap</span></div>
+            <div className="rotation-summary-card"><strong>{latestRepeatedRun?.selected_entry_index !== null && latestRepeatedRun?.selected_entry_index !== undefined ? latestRepeatedRun.selected_entry_index + 1 : "—"}</strong><span>Latest repeated entry</span></div>
           </div>
           <h3>RECENT RUNS</h3>
-          <div className="compact-list">{runs.slice(0, 8).map((run) => <div className="compact-item" key={run.id}><strong>{run.status.toUpperCase()} · {run.occurrence_key}</strong><span>{run.total_sent}/{run.total_attempted}{run.error ? ` · ${run.error}` : ""}</span></div>)}</div>
+          <div className="compact-list recent-runs-list">
+            {runs.slice(0, 8).map((run) => {
+              const repeated = run.is_repeat === 1;
+              const statusClass = run.status === "sent" ? "run-success" : run.status === "partial" ? "run-partial" : run.status === "failed" ? "run-failed" : "run-processing";
+              const cycle = run.selected_entry_cycle ? `Cycle ${run.selected_entry_cycle}` : null;
+              const position = run.selected_entry_position && run.total_content_entries
+                ? `Entry ${run.selected_entry_position}/${run.total_content_entries}`
+                : null;
+              const repeatText = repeated
+                ? `REPEAT${run.repeat_gap_occurrences ? ` · gap ${run.repeat_gap_occurrences}` : ""}`
+                : position
+                  ? "NO REPEAT THIS CYCLE"
+                  : "NO ROTATION DATA";
+              return (
+                <div className={`compact-item recent-run ${statusClass}`} key={run.id}>
+                  <div className="recent-run-main">
+                    <strong>{run.status.toUpperCase()} · {run.occurrence_key}</strong>
+                    <span>{run.total_sent}/{run.total_attempted} sent</span>
+                    {(cycle || position) && <span className="run-rotation-detail">{[cycle, position].filter(Boolean).join(" · ")}</span>}
+                  </div>
+                  <div className="run-telemetry">
+                    <span className={repeated ? "repeat-flag repeat-flag-active" : "repeat-flag"}>{repeatText}</span>
+                    {run.error && <span className="run-error">{run.error}</span>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </form>
       </div>
     </section>
