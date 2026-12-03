@@ -1,0 +1,21 @@
+{
+  "rules": [
+    {
+      "allowed": {
+        "origins": [
+          "https://meme-capsule-eww.pages.dev",
+          "https://*.pages.dev",
+          "http://localhost:5173",
+          "http://localhost:3000",
+          "https://localhost",
+          "capacitor://localhost",
+          "https://memecapsule.wtf"
+        ],
+        "methods": ["GET", "HEAD"],
+        "headers": ["*"]
+      },
+      "exposeHeaders": [],
+      "maxAgeSeconds": 86400
+    }
+  ]
+}

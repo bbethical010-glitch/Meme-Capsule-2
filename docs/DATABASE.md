@@ -2,7 +2,7 @@
 
 ## Current Storage
 
-The project uses Cloudflare R2 + D1 as its production edge database and storage layer. The repository includes additive migrations through `025`, including Android analytics, notifications, and durable bulk-ingestion state; apply each migration to every D1 environment before deploying code that uses its tables.
+The project uses Cloudflare R2 + D1 as its production edge database and storage layer. The repository includes additive migrations through `030`, including Android analytics, notifications, and durable bulk-ingestion state; apply each migration to every D1 environment before deploying code that uses its tables.
 
 Current storage layers:
 
@@ -72,10 +72,10 @@ Core fields:
 - `uploaded_at`: created/upload timestamp (ISO string).
 - `shown_count`: optional analytics counter.
 - `share_count`: optional analytics counter.
-- `likes_count`: global like analytics counter (integer, default 0).
 - `rights_note`: `original`, `licensed`, `permission`, or `reviewed`.
 - `share_text`: text used by share actions.
-- `random_key`: indexed random selection helper (REAL type).
+- `random_key`: indexed random selection helper (REAL type), evenly spaced by
+  the authenticated `POST /api/admin/rebalance-random-keys` maintenance route.
 - `curation_status`: `keep`, `excluded`, `duplicate`, `review_later`, or `NULL`. Added in Migration 012 and now records final majority outcomes.
 - `duplicate_of`: majority-resolved duplicate target. Added in Migration 014.
 - `topics`, `tone`, `humour_mechanisms`: resolved secondary curation fields stored on finalized memes. Added in Migration 014; `tags` and `category` retain their existing topic mapping.
@@ -179,6 +179,17 @@ selection telemetry (`content_file_id`, `selected_entry_index`,
 `selected_entry_cycle`, `selected_entry_position`, `total_content_entries`,
 `selection_order`, `is_repeat`, and `repeat_gap_occurrences`) so repetition
 frequency is queryable without external logging.
+
+Migration 030 (`030_notification_delivery_content_snapshots.sql`) adds
+`selected_title` and `selected_body` snapshots to
+`notification_delivery_runs`. The notification Worker stores the exact title
+and body used for FCM delivery, including on partial or failed attempts after
+content selection. The authenticated Scheduled Drops API returns these fields
+with run status, attempted/sent counts, stale-token pruning, timestamps, errors,
+and rotation telemetry. The Admin log preview can filter statuses, expand the
+latest 50 runs, and inspect the saved entry content; older runs have no snapshot.
+Runs with no active device targets are recorded as `no_recipients`, not
+misleadingly marked `sent`.
 
 ### Durable Bulk Ingestion Tables (Migration 025)
 
@@ -308,7 +319,7 @@ Destructive actions use the meme ID stored on the report rather than trusting a
 browser-supplied target. The dashboard requires `ADMIN_API_TOKEN` and asks for
 confirmation before removing or blacklisting content.
 
-Public routes (`/api/random-meme`, `/api/daily-meme`, `/api/memes/random`, and `/api/catalog`) never use the admin token. They only return rows with `status = 'active'`, `is_active = 1`, and an authoritative finalization in `meme_curation_final` with `corpus_status = 'keep'`. By default, NSFW content (`is_nsfw = 1`) is strictly excluded (`AND (m.is_nsfw IS NULL OR m.is_nsfw = 0)`). Clients can request NSFW-inclusive results by supplying `?nsfw=1`; `/api/random-meme` also accepts up to 80 comma-separated recent IDs through `?exclude=...`, samples uniformly by random offset over the eligible keep pool, and explicitly disables caching. `/api/catalog` returns the lightweight curated index with a five-minute public cache and resolves storage-only rows through `R2_PUBLIC_URL`. All unfinalized or excluded memes are maintained in `status = 'archived'` (`is_active = 0`) and are excluded at the SQL query level.
+Public routes (`/api/random-meme`, `/api/daily-meme`, `/api/memes/random`, and `/api/catalog`) never use the admin token. Random delivery requires active `memes` state, `corpus_status = 'active'`, an authoritative `meme_curation_final` row with `corpus_status = 'keep'`, and a non-archived category. By default, NSFW content (`is_nsfw = 1`) is strictly excluded (`AND (m.is_nsfw IS NULL OR m.is_nsfw = 0)`). Clients can request NSFW-inclusive results with `?nsfw=1`; both random endpoints accept up to 100 comma-separated recent IDs through `?exclude=...`. Random selection uses the indexed `random_key` range and wraps at the end of the range; it does not scan rows with `COUNT(*)` or `OFFSET`. The exclusion filter is retried without IDs if it exhausts the eligible pool. Random responses explicitly disable caching. `/api/catalog` returns the lightweight curated index with a five-minute public cache and resolves storage-only rows through `R2_PUBLIC_URL`. All unfinalized or excluded memes are excluded at the SQL query level.
 
 ## Authoritative Resolution & Active Pool Synchronization
 
@@ -325,9 +336,19 @@ Human Layer 0 curation is a three-judge majority workflow. Judges 1-3 each have 
 
 Public routes (`/api/random-meme`, `/api/daily-meme`, `/api/memes/random`) continue to require `status='active'`, `is_active=1`, and a `meme_curation_final` row with `corpus_status='keep'`. Duplicate, review_later, excluded, unfinalized, and NSFW-filtered content remains ineligible for public delivery.
 
-The authenticated `POST /api/admin/rebalance-random-keys` endpoint redistributes
-`memes.random_key` for active rows with SQLite's normalized random expression.
-This is an occasional maintenance operation, not part of request-time delivery.
+The authenticated `POST /api/admin/rebalance-random-keys` endpoint evenly spaces
+`memes.random_key` over the authoritative active keep pool. It is an occasional
+maintenance operation, not part of request-time delivery. `GET /api/catalog`
+is implemented without selecting `memes.likes_count`; that column is absent
+from the live D1 schema. The separate legacy `/api/like` and `/api/likes` handlers still refer
+to that missing column and require a separate likes-storage decision; they
+were not changed as part of the catalog fix.
+
+The public R2 bucket `memes` allows `GET` and `HEAD` from
+`https://localhost`, `capacitor://localhost`, `https://memecapsule.wtf`, and
+the Pages domains (`https://meme-capsule-eww.pages.dev` and
+`https://*.pages.dev`). The applied policy also retains the two local HTTP
+development origins and allows request headers with a 24-hour max age.
 
 ## Google Drive Workflow
 

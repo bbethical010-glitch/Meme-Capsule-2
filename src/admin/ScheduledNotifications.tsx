@@ -9,7 +9,8 @@ type Schedule = {
 };
 type DeliveryRun = {
   id: string; schedule_id: string; occurrence_key: string; status: string; total_attempted: number;
-  total_sent: number; stale_pruned: number; error: string | null; started_at?: string;
+  total_sent: number; stale_pruned: number; error: string | null; started_at?: string; completed_at?: string | null;
+  selected_title?: string | null; selected_body?: string | null;
   content_file_id?: string | null; selected_entry_index?: number | null;
   selected_entry_cycle?: number | null; selected_entry_position?: number | null;
   total_content_entries?: number | null; selection_order?: number | null;
@@ -36,6 +37,8 @@ export default function ScheduledNotifications({ adminToken }: { adminToken: str
   const [days, setDays] = useState("0,1,2,3,4,5,6");
   const [notice, setNotice] = useState("");
   const [deletingFileId, setDeletingFileId] = useState<string | null>(null);
+  const [showAllRuns, setShowAllRuns] = useState(false);
+  const [runStatusFilter, setRunStatusFilter] = useState("all");
 
   const load = async () => {
     try {
@@ -155,6 +158,12 @@ export default function ScheduledNotifications({ adminToken }: { adminToken: str
     ? Math.round(repeatGaps.reduce((sum, gap) => sum + gap, 0) / repeatGaps.length)
     : null;
   const latestRepeatedRun = repeatRuns[0] || null;
+  const filteredRuns = runs.filter((run) => runStatusFilter === "all" || run.status === runStatusFilter);
+  const visibleRuns = showAllRuns ? filteredRuns : filteredRuns.slice(0, 8);
+  const scheduleLabel = (run: DeliveryRun) => {
+    const schedule = schedules.find((item) => item.id === run.schedule_id);
+    return schedule?.content_file_name || schedule?.title || run.schedule_id;
+  };
 
   const rotationLabel = (schedule: Schedule) => {
     const total = Number(schedule.content_entry_count || 0);
@@ -245,11 +254,28 @@ export default function ScheduledNotifications({ adminToken }: { adminToken: str
             <div className="rotation-summary-card"><strong>{averageRepeatGap ?? "—"}</strong><span>Average repeat gap</span></div>
             <div className="rotation-summary-card"><strong>{latestRepeatedRun?.selected_entry_index !== null && latestRepeatedRun?.selected_entry_index !== undefined ? latestRepeatedRun.selected_entry_index + 1 : "—"}</strong><span>Latest repeated entry</span></div>
           </div>
-          <h3>RECENT RUNS</h3>
-          <div className="compact-list recent-runs-list">
-            {runs.slice(0, 8).map((run) => {
+          <div className="delivery-log-heading">
+            <div><h3>DELIVERY LOG PREVIEW</h3><p>Latest {runs.length} of up to 50 recorded deliveries.</p></div>
+            <button type="button" className="push-button push-button-dark push-button-compact" onClick={() => setShowAllRuns((current) => !current)} aria-expanded={showAllRuns}>
+              {showAllRuns ? "SHOW RECENT 8" : "VIEW ALL LOGS"}
+            </button>
+          </div>
+          <div className="delivery-log-controls">
+            <label htmlFor="delivery-status-filter">FILTER BY STATUS</label>
+            <select id="delivery-status-filter" value={runStatusFilter} onChange={(event) => setRunStatusFilter(event.target.value)}>
+              <option value="all">All statuses</option>
+              <option value="sent">Sent</option>
+              <option value="partial">Partial</option>
+              <option value="failed">Failed</option>
+              <option value="no_recipients">No recipients</option>
+              <option value="processing">Processing</option>
+            </select>
+            <span>{filteredRuns.length} matching run{filteredRuns.length === 1 ? "" : "s"}</span>
+          </div>
+          <div className="compact-list recent-runs-list delivery-log-list" aria-live="polite">
+            {visibleRuns.map((run) => {
               const repeated = run.is_repeat === 1;
-              const statusClass = run.status === "sent" ? "run-success" : run.status === "partial" ? "run-partial" : run.status === "failed" ? "run-failed" : "run-processing";
+              const statusClass = run.status === "sent" ? "run-success" : run.status === "partial" ? "run-partial" : run.status === "failed" ? "run-failed" : run.status === "no_recipients" ? "run-no-recipients" : "run-processing";
               const cycle = run.selected_entry_cycle ? `Cycle ${run.selected_entry_cycle}` : null;
               const position = run.selected_entry_position && run.total_content_entries
                 ? `Entry ${run.selected_entry_position}/${run.total_content_entries}`
@@ -263,16 +289,40 @@ export default function ScheduledNotifications({ adminToken }: { adminToken: str
                 <div className={`compact-item recent-run ${statusClass}`} key={run.id}>
                   <div className="recent-run-main">
                     <strong>{run.status.toUpperCase()} · {run.occurrence_key}</strong>
+                    <span>{scheduleLabel(run)}</span>
                     <span>{run.total_sent}/{run.total_attempted} sent</span>
+                    <span>Stale tokens pruned: {run.stale_pruned}</span>
+                    <span>Started: {run.started_at || "Unknown"}</span>
+                    <span>Completed: {run.completed_at || (run.status === "processing" ? "In progress" : "Unknown")}</span>
                     {(cycle || position) && <span className="run-rotation-detail">{[cycle, position].filter(Boolean).join(" · ")}</span>}
+                    {run.selection_order !== null && run.selection_order !== undefined && <span>Selection order: {run.selection_order}</span>}
                   </div>
                   <div className="run-telemetry">
                     <span className={repeated ? "repeat-flag repeat-flag-active" : "repeat-flag"}>{repeatText}</span>
                     {run.error && <span className="run-error">{run.error}</span>}
                   </div>
+                  <details className="run-entry-details">
+                    <summary>PREVIEW SENT ENTRY</summary>
+                    {run.selected_title || run.selected_body ? (
+                      <div className="run-entry-preview">
+                        <div><strong>Title sent</strong><p>{run.selected_title || "—"}</p></div>
+                        <div><strong>Message sent</strong><p>{run.selected_body || "—"}</p></div>
+                        <div className="run-entry-meta">
+                          <span>File: {run.content_file_id || "Fallback message"}</span>
+                          {run.selected_entry_index !== null && run.selected_entry_index !== undefined && <span>Entry: {run.selected_entry_index + 1}</span>}
+                          {run.selected_entry_cycle !== null && run.selected_entry_cycle !== undefined && <span>Cycle: {run.selected_entry_cycle}</span>}
+                          {position && <span>{position}</span>}
+                          {run.is_repeat !== null && run.is_repeat !== undefined && <span>{repeated ? `Repeat · gap ${run.repeat_gap_occurrences ?? "unknown"}` : "First use in cycle"}</span>}
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="run-entry-empty">No content snapshot is available for this run. Older records or failures before content selection may not include one.</p>
+                    )}
+                  </details>
                 </div>
               );
             })}
+            {visibleRuns.length === 0 && <p className="run-entry-empty">{runs.length ? "No delivery runs match this status." : "No notification deliveries have been recorded yet."}</p>}
           </div>
         </form>
       </div>

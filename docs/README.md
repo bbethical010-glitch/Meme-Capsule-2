@@ -136,16 +136,23 @@ Admin backend routes:
 - `GET /api/admin/notifications/stats` - return registered-device totals and app/platform breakdowns
 - `GET /api/catalog` - return the active curated meme index for client-side shuffled deck delivery
 - `GET/POST /api/admin/notifications/messages` - list and create reusable notification messages
-- `GET/POST/PATCH /api/admin/notifications/schedules` - list, create, enable, and disable recurring schedules and delivery history
+- `GET/POST/PATCH /api/admin/notifications/schedules` - manage recurring schedules; GET also returns the latest 50 detailed delivery runs, including saved entry snapshots after Migration 030
 - `GET/POST/DELETE /api/admin/notifications/content-files` - list, permanently store, and delete validated JSON/CSV/TXT message libraries. JSON uploads may be a flat array of `{ "title": "...", "body": "..." }` entries, an `{ "entries": [...] }` wrapper, or the sectioned catalog shape with `sections[].entries[]`; UTF-8 BOMs are accepted. Deletes are blocked while a library is attached to any schedule.
 - `POST /api/admin/rebalance-random-keys` - authenticated redistribution of active meme random keys.
 
 The admin token is not bundled into the frontend. Type it into the `/admin` backend panel when you want to manage R2/D1 content.
 
-`GET /api/random-meme` accepts an optional comma-separated `exclude` list
-(maximum 80 meme IDs). The endpoint uses uniform random row-offset sampling
-across the strict `corpus_status = 'keep'` pool, falls back when all eligible
-memes are excluded, and returns
+The Scheduled Drops panel filters delivery logs by status and previews the
+exact sent title/body plus per-run counts, timestamps, errors, and content
+rotation/repeat metadata. Existing runs created before Migration 030 may not
+have saved content snapshots.
+
+`GET /api/random-meme` and `GET /api/memes/random` accept an optional
+comma-separated `exclude` list (maximum 100 sanitized meme IDs). Both use
+indexed `random_key` range sampling with wraparound over active, authoritative
+keep rows; the request path does not scan with `COUNT(*)` or `OFFSET`. If the
+exclusions exhaust the eligible pool, selection retries without them. Random
+responses use explicit JSON content type and
 `Cache-Control: no-store, no-cache, must-revalidate`.
 
 Library-backed schedules require only a time, timezone/days, and an uploaded

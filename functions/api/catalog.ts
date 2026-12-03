@@ -23,7 +23,6 @@ type CatalogRow = {
   title: string | null;
   category: string | null;
   rarity: string | null;
-  likes_count: number;
   uploaded_at: string | null;
 };
 
@@ -49,7 +48,6 @@ export const onRequestGet: PagesFunction<Env> = async ({ env }) => {
         m.title,
         m.category,
         m.rarity,
-        m.likes_count,
         m.uploaded_at
       FROM memes m
       INNER JOIN meme_curation_final f ON m.id = f.meme_id
