@@ -95,6 +95,27 @@
 .compact-item-main { min-width: 0; }
 .compact-item-actions { display: flex; gap: 5px; flex-shrink: 0; }
 .schedule-actions { display: flex; gap: 5px; flex-shrink: 0; }
+.schedule-card-with-progress { align-items: flex-start; }
+.schedule-card-main { min-width: 0; flex: 1; }
+.rotation-progress-label { color: var(--secondary) !important; font-family: monospace; }
+.rotation-progress-track { height: 7px; margin-top: 7px; border: 1px solid var(--outline); background: var(--surface-container); }
+.rotation-progress-bar { height: 100%; min-width: 2px; background: #f4c300; transition: width .2s ease; }
+.rotation-summary-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+.rotation-summary-card { display: grid; gap: 2px; border: 2px solid var(--outline); background: var(--surface-container-lowest); padding: 8px; text-align: center; }
+.rotation-summary-card strong { color: var(--secondary); font: 18px var(--font-display); }
+.rotation-summary-card span { color: var(--on-surface-variant); font-size: 9px; }
+.recent-runs-list { max-height: 260px; }
+.recent-run { align-items: flex-start; border-left-width: 5px; }
+.recent-run-main, .run-telemetry { min-width: 0; }
+.run-telemetry { display: grid; justify-items: end; gap: 3px; text-align: right; }
+.run-rotation-detail { color: var(--secondary) !important; font-family: monospace; }
+.repeat-flag { display: inline-block; padding: 3px 5px; border: 1px solid var(--outline); font-size: 9px; }
+.repeat-flag-active { background: #ff554d; color: #000; border-color: #000; }
+.run-error { max-width: 230px; color: #ff554d !important; }
+.run-success { border-left-color: #34c759; }
+.run-partial { border-left-color: #f4c300; }
+.run-failed { border-left-color: #ff554d; }
+.run-processing { border-left-color: #9b30ff; }
 @media (max-width: 800px) {
   .push-console { padding: 16px; }
   .push-heading, .push-grid { grid-template-columns: 1fr; display: grid; }
