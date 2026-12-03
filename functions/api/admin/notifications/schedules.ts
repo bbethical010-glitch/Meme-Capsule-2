@@ -54,6 +54,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     const runs = await env.DB.prepare(`
       SELECT id, schedule_id, occurrence_key, status, total_attempted, total_sent,
              stale_pruned, error, started_at, completed_at,
+             selected_title, selected_body,
              content_file_id, selected_entry_index, selected_entry_cycle,
              selected_entry_position, total_content_entries, selection_order,
              is_repeat, repeat_gap_occurrences

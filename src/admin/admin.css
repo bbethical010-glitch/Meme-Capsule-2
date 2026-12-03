@@ -115,7 +115,22 @@
 .run-success { border-left-color: #34c759; }
 .run-partial { border-left-color: #f4c300; }
 .run-failed { border-left-color: #ff554d; }
+.run-no-recipients { border-left-color: var(--outline); }
 .run-processing { border-left-color: #9b30ff; }
+.delivery-log-heading, .delivery-log-controls { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.delivery-log-heading p { margin: 3px 0; color: var(--on-surface-variant); font-size: 10px; }
+.delivery-log-controls { justify-content: flex-start; flex-wrap: wrap; margin: 8px 0; font-size: 10px; }
+.delivery-log-controls label { color: var(--secondary); font-weight: 700; }
+.delivery-log-controls select { max-width: 180px; background: var(--surface-container-lowest); color: var(--on-surface); border: 2px solid var(--outline); padding: 5px; }
+.delivery-log-list { max-height: 520px; }
+.recent-run { flex-wrap: wrap; }
+.run-entry-details { flex-basis: 100%; border-top: 1px solid var(--outline); padding-top: 6px; }
+.run-entry-details summary { color: var(--secondary); cursor: pointer; font-size: 10px; font-weight: 700; }
+.run-entry-preview { display: grid; gap: 8px; margin-top: 8px; padding: 8px; background: var(--surface-container); border: 1px solid var(--outline); overflow-wrap: anywhere; }
+.run-entry-preview strong { color: var(--primary); font-size: 10px; }
+.run-entry-preview p { margin: 3px 0 0; color: var(--on-surface); font-size: 11px; line-height: 1.5; white-space: pre-wrap; }
+.run-entry-meta { display: flex; gap: 6px 12px; flex-wrap: wrap; color: var(--on-surface-variant); font-size: 9px; }
+.run-entry-empty { margin: 6px 0; color: var(--on-surface-variant); font-size: 10px; }
 @media (max-width: 800px) {
   .push-console { padding: 16px; }
   .push-heading, .push-grid { grid-template-columns: 1fr; display: grid; }
@@ -124,6 +139,7 @@
   .scheduled-grid { grid-template-columns: 1fr; }
   .scheduled-heading { display: grid; }
   .schedule-fields { grid-template-columns: 1fr; }
+  .delivery-log-heading { align-items: flex-start; flex-direction: column; }
 }
 
 /* Material Icons Setup */

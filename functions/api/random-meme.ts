@@ -6,7 +6,7 @@ const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type",
 };
-const MAX_EXCLUDE_IDS = 80;
+const MAX_EXCLUDE_IDS = 100;
 
 // Handle preflight requests
 export const onRequestOptions: PagesFunction<Env> = async () => {

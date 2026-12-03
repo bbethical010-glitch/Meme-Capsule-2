@@ -677,9 +677,11 @@ Located in `functions/api/contact.ts` and `src/components/ContactForm.tsx`:
 
 ### 5.1 Serverless Edge Infrastructure (Cloudflare Pages Functions)
 The backend is completely serverless, deployed on Cloudflare Pages (`https://meme-capsule-eww.pages.dev`):
-- **`GET /api/random-meme`**: Fetches a random approved meme record from D1 with strict CORS headers (`Access-Control-Allow-Origin: *`).
+- **`GET /api/random-meme` and `GET /api/memes/random`**: Fetch a random approved D1/R2 meme with strict final-keep gating, up to 100 excluded IDs, `Access-Control-Allow-Origin: *`, JSON content type, and no-store/no-cache response headers. D1 errors are logged before the starter fallback is returned.
+- **Rollout status for random delivery and catalog fixes**: Deployed to production and verified at `https://meme-capsule-eww.pages.dev`. Both random routes returned reviewed D1/R2 memes and honored `?exclude=`; `/api/catalog` returned HTTP 200 with 762 entries. The live D1 random keys were rebalanced for all 762 eligible keep rows.
 - **`GET /api/daily-meme`**: Deterministically selects the curated daily meme based on the current UTC date.
-- **`POST /api/like`**: Atomically increments `likes_count` for a given meme ID in D1.
+- **Scheduled notification audit preview**: The separate `workers/notificationScheduler.ts` records delivery status, counts, errors, occurrence timestamps, content rotation telemetry, and (after Migration 030) the exact title/body snapshot selected for FCM. The Admin Scheduled Drops log filters by status, expands the latest 50 runs, and previews saved entry content; pre-migration runs may lack snapshots. Runs with zero active device targets are labeled `no_recipients`. Migration/Worker rollout remains pending.
+- **Legacy likes handlers (`/api/like`, `/api/likes`)**: Still reference `memes.likes_count`, which is absent from the live D1 schema; they require a separate storage decision and are not part of the random-delivery/catalog fixes.
 - **`POST /api/events`**: Ingests batched telemetry events into the D1 event queue.
 - **`POST /api/report`**: Receives user safety reports and logs them in `meme_reports`.
 - **`/reports`**: Serves the standalone HTML/CSS moderation dashboard for reviewing flagged content.
@@ -687,7 +689,7 @@ The backend is completely serverless, deployed on Cloudflare Pages (`https://mem
 - **`/api/admin/*`**: Token-protected administrative endpoints for storage syncing, SQL execution, retained analytics management, and durable bulk intake (`/api/admin/ingestion/*`).
 
 ### 5.2 Cloudflare D1 Database Schemas & 3-Tier Partitioning Architecture (Migration 012)
-Meme Capsule uses Cloudflare D1 (serverless SQLite). The repository schema has evolved through additive migrations to `025` (`d1/migrations/`). Migration `025_durable_meme_ingestion.sql` adds durable batch, item, and independent Judge 4/5 advisory-evaluation state without changing the publication gate.
+Meme Capsule uses Cloudflare D1 (serverless SQLite). The repository schema has evolved through additive migrations to `030` (`d1/migrations/`). Migration `030_notification_delivery_content_snapshots.sql` stores exact sent title/body snapshots for notification delivery runs without changing the meme publication gate.
 
 #### The 3-Tier Partitioning Architecture (`curation_status`):
 To prevent mixing rejected memes with uncurated backlog items, Migration 012 introduced the `curation_status` column on the `memes` table:
@@ -718,8 +720,8 @@ To prevent mixing rejected memes with uncurated backlog items, Migration 012 int
    - `status` (TEXT): Lifecycle state (`active`, `archived`, `draft`).
    - `is_active` (INTEGER): Public delivery flag (1 = active, 0 = inactive).
    - `curation_status` (TEXT DEFAULT NULL): Explicit editorial status (`keep`, `excluded`, `duplicate`, `review_later`, or `NULL` for uncurated backlog). Added in Migration 012.
-   - `random_key` (REAL): Indexed random selection helper (`abs(random()) / 9223372036854775807.0`).
-   - `likes_count`, `shown_count`, `share_count` (INTEGER).
+   - `random_key` (REAL): Indexed random selection helper, evenly spaced across the active keep pool by the authenticated rebalancing endpoint.
+   - `shown_count`, `share_count` (INTEGER). `likes_count` is not present in the live D1 `memes` schema; `/api/catalog` does not select it.
 2. **`meme_curation` (Judge Consensus Votes):**
    - `id` (INTEGER PRIMARY KEY AUTOINCREMENT), `meme_id` (TEXT), `curator_id` (TEXT), `corpus_status` (TEXT: `keep`, `excluded`, `duplicate`, `review_later`), `topics` (TEXT JSON), `tone` (TEXT), `humour_mechanisms` (TEXT JSON), `curator_note` (TEXT), `created_at` (DATETIME).
 3. **`meme_curation_final` (SuperAdmin Authoritative Resolutions):**
@@ -736,6 +738,9 @@ To prevent mixing rejected memes with uncurated backlog items, Migration 012 int
 ### 5.3 Object Storage & Media Delivery (Cloudflare R2 Bucket `memes`)
 - Media assets (WebP, JPEG, PNG, GIF, MP4) reside in Cloudflare R2 bucket `memes`.
 - Serves content publicly with **zero egress bandwidth charges**, edge caching, and high availability.
+- The production bucket CORS rule allows `GET`/`HEAD` from `https://localhost`,
+  `capacitor://localhost`, `https://memecapsule.wtf`, and the Pages deployment
+  origins; the two existing local HTTP development origins remain allowed.
 
 ### 5.4 Multi-Judge Consensus, AI-Judgement Review & Layer 0 Keyboard Curation (`/curate`, `/categorise`)
 Designed for rapid, high-volume evaluation. Curators (Judges 1, 2, 3) review memes pre-evaluated by offline AI models (AI Judges 4 & 5):

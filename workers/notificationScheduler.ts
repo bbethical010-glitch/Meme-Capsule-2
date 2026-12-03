@@ -268,6 +268,19 @@ const dispatchSchedule = async (env: Env, schedule: ScheduleRow, now: Date, offs
     ON CONFLICT(schedule_id, occurrence_key) DO UPDATE SET
       status = 'processing',
       error = NULL,
+      total_attempted = 0,
+      total_sent = 0,
+      stale_pruned = 0,
+      selected_title = NULL,
+      selected_body = NULL,
+      content_file_id = NULL,
+      selected_entry_index = NULL,
+      selected_entry_cycle = NULL,
+      selected_entry_position = NULL,
+      total_content_entries = NULL,
+      selection_order = NULL,
+      is_repeat = NULL,
+      repeat_gap_occurrences = NULL,
       started_at = CURRENT_TIMESTAMP,
       completed_at = NULL
     WHERE notification_delivery_runs.status = 'failed'
@@ -279,17 +292,43 @@ const dispatchSchedule = async (env: Env, schedule: ScheduleRow, now: Date, offs
   let attempted = 0;
   let sent = 0;
   let stalePruned = 0;
+  let content: PickedContent | null = null;
+  let selectedTitle: string | null = null;
+  let selectedBody: string | null = null;
   const errors: string[] = [];
   try {
     const { accessToken, projectId } = await getFcmAuth(env);
-    const content = await pickContent(env, schedule);
+    content = await pickContent(env, schedule);
+    selectedTitle = (content.title || schedule.title).slice(0, 120);
+    selectedBody = content.body;
+    await env.DB.prepare(`
+      UPDATE notification_delivery_runs
+      SET selected_title = ?, selected_body = ?, content_file_id = ?,
+          selected_entry_index = ?, selected_entry_cycle = ?, selected_entry_position = ?,
+          total_content_entries = ?, selection_order = ?, is_repeat = ?,
+          repeat_gap_occurrences = ?
+      WHERE schedule_id = ? AND occurrence_key = ?
+    `).bind(
+      selectedTitle,
+      selectedBody,
+      content.contentFileId,
+      content.selectedEntryIndex,
+      content.selectedEntryCycle,
+      content.selectedEntryPosition,
+      content.totalContentEntries,
+      content.selectionOrder,
+      content.isRepeat,
+      content.repeatGapOccurrences,
+      schedule.id,
+      occurrenceKey
+    ).run();
     if (schedule.target === "topic") {
       attempted = 1;
       const result = await sendFcmMessage(env, accessToken, {
         topic: schedule.topic || "",
         projectId,
-        title: (content.title || schedule.title).slice(0, 120),
-        body: content.body,
+        title: selectedTitle,
+        body: selectedBody,
         data: { screen: schedule.screen, action: schedule.screen === "drop" ? "drop" : "navigate" },
       });
       if (result.success) sent = 1;
@@ -304,8 +343,8 @@ const dispatchSchedule = async (env: Env, schedule: ScheduleRow, now: Date, offs
         const results = await Promise.all(batch.map((row) => sendFcmMessage(env, accessToken, {
           token: row.token,
           projectId,
-          title: (content.title || schedule.title).slice(0, 120),
-          body: content.body,
+          title: selectedTitle,
+          body: selectedBody,
           data: { screen: schedule.screen, action: schedule.screen === "drop" ? "drop" : "navigate" },
         })));
         for (let resultIndex = 0; resultIndex < results.length; resultIndex++) {
@@ -321,10 +360,11 @@ const dispatchSchedule = async (env: Env, schedule: ScheduleRow, now: Date, offs
         }
       }
     }
-    const status = sent === attempted ? "sent" : sent > 0 ? "partial" : "failed";
+    const status = attempted === 0 ? "no_recipients" : sent === attempted ? "sent" : sent > 0 ? "partial" : "failed";
     await env.DB.prepare(`
       UPDATE notification_delivery_runs
       SET status = ?, total_attempted = ?, total_sent = ?, stale_pruned = ?, error = ?,
+          selected_title = ?, selected_body = ?,
           content_file_id = ?, selected_entry_index = ?, selected_entry_cycle = ?,
           selected_entry_position = ?, total_content_entries = ?, selection_order = ?,
           is_repeat = ?, repeat_gap_occurrences = ?, completed_at = CURRENT_TIMESTAMP
@@ -335,6 +375,8 @@ const dispatchSchedule = async (env: Env, schedule: ScheduleRow, now: Date, offs
       sent,
       stalePruned,
       errors.slice(0, 5).join(" | ") || null,
+      selectedTitle,
+      selectedBody,
       content.contentFileId,
       content.selectedEntryIndex,
       content.selectedEntryCycle,
@@ -351,9 +393,29 @@ const dispatchSchedule = async (env: Env, schedule: ScheduleRow, now: Date, offs
     await env.DB.prepare(`
       UPDATE notification_delivery_runs
       SET status = 'failed', total_attempted = ?, total_sent = ?, stale_pruned = ?,
-          error = ?, completed_at = CURRENT_TIMESTAMP
+          error = ?, selected_title = ?, selected_body = ?, content_file_id = ?,
+          selected_entry_index = ?, selected_entry_cycle = ?, selected_entry_position = ?,
+          total_content_entries = ?, selection_order = ?, is_repeat = ?,
+          repeat_gap_occurrences = ?, completed_at = CURRENT_TIMESTAMP
       WHERE schedule_id = ? AND occurrence_key = ?
-    `).bind(attempted, sent, stalePruned, message.slice(0, 1000), schedule.id, occurrenceKey).run();
+    `).bind(
+      attempted,
+      sent,
+      stalePruned,
+      message.slice(0, 1000),
+      selectedTitle,
+      selectedBody,
+      content?.contentFileId ?? null,
+      content?.selectedEntryIndex ?? null,
+      content?.selectedEntryCycle ?? null,
+      content?.selectedEntryPosition ?? null,
+      content?.totalContentEntries ?? null,
+      content?.selectionOrder ?? null,
+      content?.isRepeat ?? null,
+      content?.repeatGapOccurrences ?? null,
+      schedule.id,
+      occurrenceKey
+    ).run();
     console.error(`Schedule ${schedule.id} failed: ${message}`);
   }
 };
