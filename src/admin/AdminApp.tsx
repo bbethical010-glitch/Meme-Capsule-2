@@ -674,7 +674,7 @@ export default function AdminApp() {
     let rounds = 0;
 
     try {
-      while (!syncStopRequestedRef.current && rounds < 200) {
+      while (!syncStopRequestedRef.current && rounds < 400) {
         rounds++;
         const result = await syncR2ToD1(adminToken, {
           cursor,
@@ -781,10 +781,10 @@ export default function AdminApp() {
     let passes = 0;
 
     try {
-      while (passes < 60) {
+      while (passes < 200) {
         passes++;
         setNotice(`Verifying draft R2 hashes (pass ${passes}, ${totalVerified} verified so far)...`);
-        const res = await fetch("/api/admin/intake/verify?limit=25", {
+        const res = await fetch("/api/admin/intake/verify?limit=5", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",

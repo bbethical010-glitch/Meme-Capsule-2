@@ -24,7 +24,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   }
 
   const url = new URL(request.url);
-  const limit = Math.min(50, Math.max(1, Number(url.searchParams.get("limit")) || 25));
+  const limit = Math.min(20, Math.max(1, Number(url.searchParams.get("limit")) || 5));
 
   let verified = 0;
   let rejected = 0;

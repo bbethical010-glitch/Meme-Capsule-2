@@ -5,9 +5,10 @@ import { ensureCurationTables } from "../../_shared/curateDb";
 import { intakeMeme, verifyObject } from "../../_shared/intake";
 
 const R2_LIST_LIMIT = 500;
-const MAX_INTAKE_PER_CALL = 12;
-const MAX_VERIFY_PER_CALL = 12;
+const MAX_INTAKE_PER_CALL = 6;
+const MAX_VERIFY_PER_CALL = 5;
 const SKIP_PREFIXES = ["notification-content/", "active-decks/"];
+let tablesEnsured = false;
 
 const isSkippedKey = (key: string): boolean => {
   if (!key || key.endsWith("/")) return true;
@@ -89,7 +90,10 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   }
 
   const startedAt = Date.now();
-  await ensureCurationTables(env.DB);
+  if (!tablesEnsured) {
+    await ensureCurationTables(env.DB);
+    tablesEnsured = true;
+  }
 
   let body: SyncRequestBody = {};
   try {
@@ -105,7 +109,10 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const startAfter = typeof body.start_after === "string" && body.start_after.trim() ? body.start_after.trim() : null;
   const phase: "r2" | "verify_drafts" = body.phase === "verify_drafts" ? "verify_drafts" : "r2";
 
-  const { memePaths, rejectedJobPaths } = await loadKnownPaths(env.DB);
+  const { memePaths, rejectedJobPaths } =
+    phase === "r2" || isDryRun
+      ? await loadKnownPaths(env.DB)
+      : { memePaths: new Set<string>(), rejectedJobPaths: new Set<string>() };
 
   // Full non-mutating preview for dry_run
   if (isDryRun) {

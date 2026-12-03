@@ -168,10 +168,10 @@ export default function CurateSuperDashboard({
     let lastRemaining = 0;
     let passes = 0;
     try {
-      while (passes < 60) {
+      while (passes < 200) {
         passes++;
         setDraftActionNotice(`Verifying draft R2 hashes (pass ${passes}, ${totalVerified} verified)...`);
-        const res = await fetch("/api/admin/intake/verify?limit=25", {
+        const res = await fetch("/api/admin/intake/verify?limit=5", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
