@@ -55,7 +55,7 @@ const jsonHeaders = {
   "Content-Type": "application/json; charset=utf-8",
   "Cache-Control": "no-store, no-cache, must-revalidate"
 };
-const MAX_RANDOM_EXCLUDE_IDS = 80;
+const MAX_RANDOM_EXCLUDE_IDS = 100;
 
 export const json = (body: unknown, init: ResponseInit = {}) =>
   new Response(JSON.stringify(body), {
@@ -75,7 +75,10 @@ export const handleD1Error = (err: unknown, fallbackMessage: string = "Database 
       error: isQuota ? "Cloudflare D1 daily quota limit reached. Operations temporarily paused." : msg,
       isQuotaExceeded: isQuota
     },
-    { status: isQuota ? 429 : 500 }
+    {
+      status: isQuota ? 429 : 500,
+      headers: { "Access-Control-Allow-Origin": "*" }
+    }
   );
 };
 
@@ -145,42 +148,31 @@ export const getRandomMeme = async (
     crypto.getRandomValues(bytes);
     return bytes[0] / 0x1_0000_0000;
   };
+  const randomKey = cryptoRandom();
 
   const pickOne = async (ids: string[]): Promise<D1MemeRow | undefined> => {
     const exclusionClause = ids.length ? `AND m.id NOT IN (${ids.map(() => "?").join(", ")})` : "";
     const baseWhere = `
       FROM memes m
       INNER JOIN meme_curation_final f ON m.id = f.meme_id
-      WHERE m.corpus_status = 'active'
+      WHERE m.is_active = 1
+        AND m.status = 'active'
+        AND m.corpus_status = 'active'
         AND f.corpus_status = 'keep'
+        AND (m.category IS NULL OR LOWER(m.category) != 'archived')
         ${nsfwClause} ${exclusionClause}`;
-    const randomKey = Math.random();
+    // The threshold is generated locally in [0, 1); all client-controlled IDs stay bound.
     const first = await env.DB.prepare(
-      `SELECT m.* ${baseWhere} AND m.random_key >= ?
-       ORDER BY m.random_key ASC LIMIT 5`
-    ).bind(...ids, randomKey).all<D1MemeRow>();
-    const candidates = [...(first.results || [])];
+      `SELECT m.* ${baseWhere} AND m.random_key >= ${randomKey}
+       ORDER BY m.random_key ASC, m.id ASC LIMIT 1`
+    ).bind(...ids).first<D1MemeRow>();
+    if (first) return first;
 
-    if (candidates.length < 5) {
-      const wrap = await env.DB.prepare(
-        `SELECT m.* ${baseWhere}
-         ORDER BY m.random_key ASC LIMIT 5`
-      ).bind(...ids).all<D1MemeRow>();
-      const seen = new Set(candidates.map((candidate) => candidate.id));
-      for (const candidate of wrap.results || []) {
-        if (!seen.has(candidate.id)) {
-          candidates.push(candidate);
-          seen.add(candidate.id);
-        }
-      }
-    }
-    if (!candidates.length) return undefined;
-
-    const index = Math.min(
-      Math.floor(cryptoRandom() * candidates.length),
-      candidates.length - 1
-    );
-    return candidates[index];
+    const wrapped = await env.DB.prepare(
+      `SELECT m.* ${baseWhere} AND m.random_key < ${randomKey}
+       ORDER BY m.random_key ASC, m.id ASC LIMIT 1`
+    ).bind(...ids).first<D1MemeRow>();
+    return wrapped || undefined;
   };
 
   let row = await pickOne(excludeIds);

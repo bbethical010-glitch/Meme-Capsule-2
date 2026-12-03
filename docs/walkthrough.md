@@ -621,3 +621,22 @@ For non-meme uploads (e.g., random photos, corrupt images, spam):
   - Created `functions/api/admin/ingestion/drive-cron.ts` callable via Cloudflare Cron Triggers (`[triggers] crons = ["*/15 * * * *"]`).
   - Queries Google Drive API v3 for images in `GOOGLE_DRIVE_FOLDER_ID`, deduplicates against existing `ingestion_jobs` (`gdrive-{file.id}`), and streams newly discovered files into R2.
   - Surfaces progress through the standard `ingestion_batches`/`ingestion_jobs` durable state machine and triggers admin push alerts on persistent failures.
+
+## 10. Random Delivery, Catalog Schema & R2 CORS Production Fixes
+
+- Updated `getRandomMeme()` to use cryptographically sampled, indexed `random_key` range lookups with wraparound, strict active/final-keep/category gates, a 100-ID bound exclusion list, and no-exclusion retry when the excluded pool is exhausted. D1 errors are logged before the fallback is returned.
+- Updated `/api/memes/random` to accept sanitized exclusions and removed the nonexistent `memes.likes_count` selection from `/api/catalog`.
+- Updated the authenticated random-key maintenance route to evenly space only eligible active keep rows. Applied the equivalent one-time maintenance query to live D1: 762 rows updated; verified 762 eligible keys and equal adjacent gaps.
+- Applied and verified the R2 bucket CORS policy for `GET`/`HEAD` from `https://localhost`, `capacitor://localhost`, `https://memecapsule.wtf`, and Pages domains. Direct R2 HEAD requests returned HTTP 200 with the matching `Access-Control-Allow-Origin` header for the requested origins.
+- Preview deployment: `https://production-fixes-preview.meme-capsule-eww.pages.dev`. Both random routes returned reviewed D1/R2 memes; `?exclude=` returned a different meme; JSON/no-cache headers and `/api/catalog` HTTP 200 were verified.
+- Production deployment: `https://meme-capsule-eww.pages.dev` is now updated. Both random routes returned reviewed D1/R2 memes and distinct results with `?exclude=`; required JSON/no-cache headers were present; `/api/catalog` returned HTTP 200 with 762 entries.
+- Validation: `npm run build`; `npm test` (89 Vitest tests and 9 consensus tests); final rebalance SQL validated with live D1 `EXPLAIN QUERY PLAN`.
+- Shared knowledge push was attempted but rejected because `CAPSULE_TOKEN` is invalid/expired. The legacy `/api/like` and `/api/likes` handlers still reference the absent `memes.likes_count` column and remain outside this fix.
+
+## 11. Scheduled Notification Delivery Log Preview
+
+- Added Migration 030 to store the exact title and body selected for every notification delivery occurrence. The worker persists the snapshot before dispatch and updates it with final delivery status, attempted/sent counts, stale-token pruning, error, and rotation/repeat telemetry; retries clear the previous attempt's status and content before selecting again.
+- The authenticated schedules API now returns snapshot and completion fields without exposing device tokens.
+- The Admin Scheduled Drops panel provides a status filter, all/recent log toggle, per-run delivery counts/timestamps/errors, schedule and rotation details, and an expandable preview of the exact sent title/body. It clearly identifies historical rows without a snapshot. Zero-target runs are logged as `no_recipients`.
+- Added worker/API tests covering persisted snapshots and detailed partial-delivery log responses. `npm run build` and `npm test` pass.
+- Production D1 and the notification Worker have not been migrated or deployed for this feature. Snapshot previews require Migration 030 and deployment of the updated notification Worker.
