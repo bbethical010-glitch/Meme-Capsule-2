@@ -80,10 +80,21 @@ describe("notification delivery log snapshots", () => {
     const deliveryUpdate = writes.find((write) =>
       write.sql.includes("UPDATE notification_delivery_runs") && write.sql.includes("selected_title = ?")
     );
+    const rotationInsert = writes.find((write) =>
+      write.sql.includes("INSERT INTO notification_content_rotation_state")
+    );
+    const completedUpdate = writes.find((write) =>
+      write.sql.includes("SET status = ?, total_attempted = ?, total_sent = ?")
+    );
     expect(deliveryUpdate).toBeDefined();
     expect(deliveryUpdate?.sql).toContain("selected_body = ?");
     expect(deliveryUpdate?.values).toContain("Snapshot title");
     expect(deliveryUpdate?.values).toContain("Snapshot body");
+    expect(rotationInsert?.values[0]).toBe("schedule-1");
+    expect(rotationInsert?.values[1]).toBe("file-1");
+    expect(rotationInsert?.values[3]).toBe(1);
+    expect(completedUpdate?.values).toContain("Snapshot title");
+    expect(completedUpdate?.values).toContain("Snapshot body");
   });
 
   it("returns saved content and detailed status fields from the authenticated log API", async () => {
