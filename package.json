@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "tsc && vite build",
+    "build": "tsc && tsc -p tsconfig.functions.json --noEmit && vite build",
+    "typecheck:functions": "tsc -p tsconfig.functions.json --noEmit",
     "preview": "vite preview --host 127.0.0.1",
     "docs:sync": "node scripts/sync-project-structure.cjs",
     "docs:watch": "node scripts/watch-project.cjs",

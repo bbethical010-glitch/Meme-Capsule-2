@@ -165,13 +165,19 @@ existing database foreign-key contract.
 
 ### Background notification Worker setup
 
-The admin UI stores schedules in D1; it does not run the scheduler. Deploy
-`workers/notificationScheduler.ts` with `workers/wrangler.notifications.toml` as
-a separate Worker. Apply migration 023 first and configure the
-`FIREBASE_SERVICE_ACCOUNT` and `NOTIFICATION_WORKER_TOKEN` Worker secrets.
-Verify the one-minute cron with a single-device or short-lived test schedule
-before enabling broadcast delivery. The Scheduled Drops panel displays failed
-run errors from D1.
+The admin UI stores schedules in D1; it does not run the scheduler, and a Pages
+deployment does not deploy the separate Worker. Deploy
+`workers/notificationScheduler.ts` with `workers/wrangler.notifications.toml`.
+Before deployment, verify the production D1 schema includes migrations 023,
+024, 026, and 030: `notification_content_rotation_state`, the rotation fields
+on `notification_delivery_runs`, and `selected_title` / `selected_body`.
+Check with `PRAGMA table_info(notification_delivery_runs)` and
+`PRAGMA table_info(notification_content_rotation_state)` before applying
+migrations; do not blindly apply them if the schema is already present.
+Configure the `FIREBASE_SERVICE_ACCOUNT` and `NOTIFICATION_WORKER_TOKEN`
+Worker secrets. Verify a new run records a selected content snapshot and
+advances rotation state before enabling broadcast delivery. The Scheduled
+Drops panel displays failed run errors from D1.
 
 Check Worker secrets and redeploy after changing them:
 

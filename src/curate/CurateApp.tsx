@@ -69,7 +69,7 @@ export default function CurateApp() {
   const [currentMeme, setCurrentMeme] = useState<CurateMemeItem | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [filterQueue, setFilterQueue] = useState<string>(() => (user?.id === "user-judge4" || user?.username === "ai-judge" || user?.username === "judge4" ? "draft" : "unreviewed"));
-  const [stats, setStats] = useState({ total: 4485, reviewed: 0, remaining: 4485, current_index: 1 });
+  const [stats, setStats] = useState<{ total: number; reviewed: number; remaining: number; current_index: number; unverified_drafts?: number }>({ total: 0, reviewed: 0, remaining: 0, current_index: 1, unverified_drafts: 0 });
   const [showStatsModal, setShowStatsModal] = useState<boolean>(false);
   const [showAccountModal, setShowAccountModal] = useState<boolean>(false);
 
@@ -1913,6 +1913,15 @@ export default function CurateApp() {
                     alt={currentMeme.title}
                     className="curate-meme-img"
                   />
+                ) : isAiJudge && (stats.unverified_drafts ?? 0) > 0 ? (
+                  <div style={{ textAlign: "center", color: "#fbbf24", padding: "20px", maxWidth: "460px" }}>
+                    <h3 className="curate-anton" style={{ color: "#fbbf24", fontSize: "22px" }}>
+                      ⚠️ {stats.unverified_drafts} UNVERIFIED DRAFTS IN D1
+                    </h3>
+                    <p style={{ fontSize: "12px", color: "#d4d4d8" }}>
+                      {stats.unverified_drafts} draft meme(s) are missing verification hashes (content_hash). Run VERIFY INTAKE or Sync R2 Files in Admin before AI Judge review.
+                    </p>
+                  </div>
                 ) : (
                   <div style={{ textAlign: "center", color: "#888", padding: "20px" }}>
                     <h3 className="curate-anton" style={{ color: "#34C759", fontSize: "24px" }}>
@@ -2137,6 +2146,15 @@ export default function CurateApp() {
                     }
                   }}
                 />
+              ) : isAiJudge && (stats.unverified_drafts ?? 0) > 0 ? (
+                <div style={{ textAlign: "center", color: "#fbbf24", maxWidth: "520px", padding: "16px" }}>
+                  <h3 className="curate-anton" style={{ color: "#fbbf24", fontSize: "26px" }}>
+                    ⚠️ {stats.unverified_drafts} UNVERIFIED DRAFTS IN D1
+                  </h3>
+                  <p style={{ fontSize: "13px", color: "#d4d4d8", lineHeight: 1.5 }}>
+                    There are {stats.unverified_drafts} draft meme(s) in D1 missing verification hashes (<code>content_hash</code>). Run <strong>VERIFY INTAKE</strong> or <strong>Sync R2 Files</strong> in Admin / SuperAdmin to unlock them for AI Judge review.
+                  </p>
+                </div>
               ) : (
                 <div style={{ textAlign: "center", color: "#888" }}>
                   <h3 className="curate-anton" style={{ color: "#34C759", fontSize: "28px" }}>

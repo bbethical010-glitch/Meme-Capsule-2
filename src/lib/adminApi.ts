@@ -146,20 +146,42 @@ export const uploadBackendMemeFile = async (adminToken: string, file: File) => {
 };
 
 export type SyncR2Response = {
-  message: string;
-  totalR2Files: number;
-  alreadyInD1: number;
-  newlySynced: number;
-  removedCount: number;
-  syncedFiles: string[];
-  removedFiles: string[];
+  success: boolean;
+  dry_run?: boolean;
+  phase?: "r2" | "verify_drafts";
+  next_phase?: "r2" | "verify_drafts" | "done";
+  added: number;
+  rejected: number;
+  rejected_by_reason?: Record<string, number>;
+  skipped: number;
+  deleted?: number;
+  drafts_verified?: number;
+  drafts_failed?: number;
+  unverified_drafts_remaining?: number;
+  remaining_in_chunk?: number;
+  has_more: boolean;
+  next_cursor: string | null;
+  next_start_after?: string | null;
   duration_ms?: number;
+  total_r2_objects?: number;
 };
 
-export const syncR2ToD1 = async (adminToken: string) => {
+export const syncR2ToD1 = async (
+  adminToken: string,
+  options: {
+    cursor?: string | null;
+    start_after?: string | null;
+    dry_run?: boolean;
+    phase?: "r2" | "verify_drafts";
+  } = {}
+) => {
   const response = await fetch("/api/admin/sync-r2", {
     method: "POST",
-    headers: authHeaders(adminToken),
+    headers: {
+      ...authHeaders(adminToken),
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(options),
     cache: "no-store"
   });
   return parseJsonResponse<SyncR2Response>(response);

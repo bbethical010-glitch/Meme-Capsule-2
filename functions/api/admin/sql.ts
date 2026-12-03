@@ -14,7 +14,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const authError = requireAdmin(request, env);
   const sessionUser = authError ? await validateSession(request, env) : null;
 
-  if (authError && (!sessionUser || (sessionUser.role !== "superadmin" && sessionUser.role !== "admin"))) {
+  if (authError && (!sessionUser || sessionUser.role !== "superadmin")) {
     return json({ success: false, error: "Unauthorized: Admin API token or Superadmin session required." }, { status: 401 });
   }
 

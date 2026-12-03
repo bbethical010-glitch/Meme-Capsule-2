@@ -30,6 +30,7 @@ type BatchItemInput = {
 
 type BatchPayload = {
   action?: string;
+  batch_id?: string;
   hashes?: string[];
   idempotency_key?: string;
   items?: BatchItemInput[];

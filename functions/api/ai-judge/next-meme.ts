@@ -12,12 +12,13 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   const meme = await env.DB.prepare(`
     SELECT m.id, m.image_url, m.storage_path, m.title
     FROM memes m
-    WHERE m.is_active = 1
+    WHERE m.corpus_status = 'draft'
+      AND m.content_hash IS NOT NULL
       AND m.id NOT IN (SELECT meme_id FROM ai_judge_processed WHERE run_id = ?)
-    ORDER BY m.random_key
+    ORDER BY m.uploaded_at ASC
     LIMIT 1
   `).bind(runId).first<{ id: string; image_url: string | null; storage_path: string | null; title: string | null }>();
-  const total = await env.DB.prepare("SELECT COUNT(*) as total FROM memes WHERE is_active = 1").first<{ total: number }>();
+  const total = await env.DB.prepare("SELECT COUNT(*) as total FROM memes WHERE corpus_status = 'draft' AND content_hash IS NOT NULL").first<{ total: number }>();
   const done = await env.DB.prepare("SELECT COUNT(*) as done FROM ai_judge_processed WHERE run_id = ?").bind(runId).first<{ done: number }>();
   const processed = done?.done ?? 0;
   const totalCount = total?.total ?? 0;
