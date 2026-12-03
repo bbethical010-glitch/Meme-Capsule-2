@@ -189,3 +189,4 @@ All components are in place and TypeScript strict mode passes. The feature is re
 1. Database migration (run 011_force_removals.sql)
 2. Testing on staging
 3. Production deployment
+git faltu bkc kara rha
