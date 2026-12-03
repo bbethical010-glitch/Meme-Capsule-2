@@ -41,7 +41,7 @@ export async function getGoogleOAuthToken(
   const keyBytes = pemToBinary(privateKeyPem);
   const cryptoKey = await crypto.subtle.importKey(
     "pkcs8",
-    keyBytes.buffer,
+    keyBytes as BufferSource,
     { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
     false,
     ["sign"]

@@ -72,7 +72,7 @@ export const getFcmAuth = async (
 
   const key = await crypto.subtle.importKey(
     "pkcs8",
-    pemToBytes(account.private_key).buffer,
+    pemToBytes(account.private_key) as BufferSource,
     { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
     false,
     ["sign"]

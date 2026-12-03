@@ -1,113 +1,205 @@
 import type { PagesFunction } from "../../../_shared/pages";
 import { json, requireAdmin, type Env } from "../../../_shared/d1r2";
 import { validateSession } from "../../../_shared/catAuth";
-import { verifyObject, sanitizeFilename } from "../../../_shared/intake";
+import { verifyObject } from "../../../_shared/intake";
+
+const UNVERIFIED_DRAFTS_WHERE = `
+  WHERE m.storage_path IS NOT NULL
+    AND m.corpus_status = 'draft'
+    AND (m.content_hash IS NULL OR j.job_id IS NULL)
+    AND COALESCE(j.state, '') != 'failed'
+`;
 
 /**
- * POST /api/admin/intake/verify
- * 
- * Step 6 & Step 10: VERIFY INTAKE action for DRAFT memes.
- * Re-runs physical R2 verification, MIME sniffing, SHA-256 calculation, and duplicate check.
- * Updates memes.content_hash and writes ingestion_jobs record.
+ * POST /api/admin/intake/verify?limit=25
+ * Runs physical R2 verification (extension, magic bytes, SHA-256, deduplication)
+ * on unverified draft memes that entered via legacy or unverified paths.
  */
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const adminError = requireAdmin(request, env);
   const sessionUser = adminError ? await validateSession(request, env) : null;
 
-  if (adminError && (!sessionUser || (sessionUser.role !== "superadmin" && sessionUser.role !== "curator"))) {
-    return json({ error: "Admin or SuperAdmin credentials required." }, { status: 401 });
+  if (adminError && (!sessionUser || sessionUser.role !== "superadmin")) {
+    return json({ error: "Authentication required (Admin Token or Superadmin session)." }, { status: 401 });
   }
-
-  let body: { meme_ids?: string[] } = {};
-  try {
-    body = await request.json();
-  } catch {}
 
   const url = new URL(request.url);
-  const limit = Math.min(25, Math.max(1, parseInt(url.searchParams.get("limit") || "25", 10)));
-  const nowIso = new Date().toISOString();
+  const limit = Math.min(50, Math.max(1, Number(url.searchParams.get("limit")) || 25));
 
-  let targetMemes: Array<{ id: string; storage_path: string; title: string; uploaded_at: string }> = [];
+  let verified = 0;
+  let rejected = 0;
+  let failed = 0;
+  const rejectedByReason: Record<string, number> = {};
+  const details: Array<{ memeId: string; ok: boolean; sha256?: string; rejectReason?: string }> = [];
 
-  if (body.meme_ids && Array.isArray(body.meme_ids) && body.meme_ids.length > 0) {
-    const placeholders = body.meme_ids.slice(0, 25).map(() => "?").join(",");
+  try {
+    const batchId = "intake-verification";
+    const nowIso = new Date().toISOString();
+
+    await env.DB.prepare(`
+      INSERT OR IGNORE INTO ingestion_batches (
+        id, idempotency_key, actor_id, actor_name, source, status, total_items, created_at, updated_at
+      ) VALUES (?, ?, 'admin_intake_verify', 'Intake Verification', 'r2_sync', 'complete', 0, ?, ?)
+    `)
+      .bind(batchId, `batch-key-${batchId}`, nowIso, nowIso)
+      .run()
+      .catch(() => {});
+
     const { results } = await env.DB.prepare(`
-      SELECT id, storage_path, title, uploaded_at FROM memes
-      WHERE id IN (${placeholders}) AND storage_path IS NOT NULL
-    `).bind(...body.meme_ids.slice(0, 25)).all<{ id: string; storage_path: string; title: string; uploaded_at: string }>();
-    targetMemes = results || [];
-  } else {
-    // Pick unverified draft memes (missing content_hash or missing ingestion_jobs row)
-    const { results } = await env.DB.prepare(`
-      SELECT m.id, m.storage_path, m.title, m.uploaded_at
+      SELECT m.id, m.storage_path, m.title, m.uploaded_at, j.job_id
       FROM memes m
       LEFT JOIN ingestion_jobs j ON m.id = j.meme_id
-      WHERE m.storage_path IS NOT NULL
-        AND (m.content_hash IS NULL OR j.id IS NULL)
+      ${UNVERIFIED_DRAFTS_WHERE}
+      ORDER BY m.uploaded_at DESC
       LIMIT ?
-    `).bind(limit).all<{ id: string; storage_path: string; title: string; uploaded_at: string }>();
-    targetMemes = results || [];
-  }
+    `)
+      .bind(limit)
+      .all<{
+        id: string;
+        storage_path: string;
+        title: string | null;
+        uploaded_at: string | null;
+        job_id: string | null;
+      }>();
 
-  const results: Array<{ id: string; ok: boolean; sha256?: string; reason?: string }> = [];
+    for (const row of results || []) {
+      const cleanPath = row.storage_path.replace(/^\/+/, "");
+      const res = await verifyObject(env, cleanPath);
 
-  for (const m of targetMemes) {
-    const cleanPath = m.storage_path.replace(/^\/+/, "");
-    const verification = await verifyObject(env, cleanPath);
+      if (res.ok) {
+        await env.DB.prepare("UPDATE memes SET content_hash = ? WHERE id = ?")
+          .bind(res.sha256, row.id)
+          .run();
 
-    if (verification.ok && verification.sha256) {
-      // Update memes content_hash
-      await env.DB.prepare(`
-        UPDATE memes SET content_hash = ? WHERE id = ?
-      `).bind(verification.sha256, m.id).run().catch(() => {});
+        if (!row.job_id) {
+          const jobId = `job-verify-${crypto.randomUUID().slice(0, 12)}`;
+          await env.DB.prepare(`
+            INSERT OR IGNORE INTO ingestion_jobs (
+              job_id, idempotency_key, batch_id, meme_id, original_filename, title,
+              content_hash, byte_size, mime_type, media_type, upload_state, state,
+              storage_path, source, sniffed_mime, checks_json, verified_at,
+              created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'image', 'uploaded', 'queued', ?, 'r2_sync', ?, ?, ?, ?, ?)
+          `)
+            .bind(
+              jobId,
+              `verify-${row.id}`,
+              batchId,
+              row.id,
+              cleanPath.split("/").pop() || row.id,
+              row.title || "Untitled",
+              res.sha256,
+              res.sizeBytes,
+              res.sniffedMime || "image/jpeg",
+              cleanPath,
+              res.sniffedMime,
+              JSON.stringify(res.checks),
+              nowIso,
+              row.uploaded_at || nowIso,
+              nowIso
+            )
+            .run();
+        } else {
+          await env.DB.prepare(`
+            UPDATE ingestion_jobs
+            SET content_hash = ?, byte_size = ?, mime_type = ?, sniffed_mime = ?,
+                checks_json = ?, verified_at = ?, updated_at = ?
+            WHERE job_id = ?
+          `)
+            .bind(
+              res.sha256,
+              res.sizeBytes,
+              res.sniffedMime || "image/jpeg",
+              res.sniffedMime,
+              JSON.stringify(res.checks),
+              nowIso,
+              nowIso,
+              row.job_id
+            )
+            .run();
+        }
 
-      const filename = cleanPath.split("/").pop() || "meme-file";
-      const sanitized = sanitizeFilename(filename);
-      const cleanTitle = sanitized.replace(/\.[^.]+$/, "").replace(/[-_]+/g, " ");
-      const title = m.title || (cleanTitle.charAt(0).toUpperCase() + cleanTitle.slice(1));
+        verified++;
+        details.push({ memeId: row.id, ok: true, sha256: res.sha256 });
+      } else {
+        rejected++;
+        const reason = res.rejectReason || "verification_failed";
+        rejectedByReason[reason] = (rejectedByReason[reason] || 0) + 1;
 
-      await env.DB.prepare(`
-        INSERT OR IGNORE INTO ingestion_jobs (
-          job_id, idempotency_key, batch_id, meme_id, original_filename, title,
-          content_hash, byte_size, mime_type, media_type, upload_state, state,
-          storage_path, source, sniffed_mime, checks_json, verified_at,
-          created_at, updated_at
-        ) VALUES (?, ?, 'intake-verification', ?, ?, ?, ?, ?, ?, 'image', 'uploaded', 'verified', ?, 'r2_sync', ?, ?, ?, ?, ?)
-      `).bind(
-        `job-verify-${m.id}`,
-        `key-verify-${m.id}`,
-        m.id,
-        filename,
-        title,
-        verification.sha256,
-        verification.sizeBytes,
-        verification.sniffedMime || "image/jpeg",
-        cleanPath,
-        verification.sniffedMime,
-        JSON.stringify(verification.checks),
-        nowIso,
-        m.uploaded_at || nowIso,
-        nowIso
-      ).run().catch(() => {});
+        if (!row.job_id) {
+          const failedJobId = `job-verifyfail-${crypto.randomUUID().slice(0, 12)}`;
+          await env.DB.prepare(`
+            INSERT OR IGNORE INTO ingestion_jobs (
+              job_id, idempotency_key, batch_id, meme_id, original_filename, title,
+              content_hash, byte_size, mime_type, media_type, upload_state, state,
+              storage_path, source, sniffed_mime, checks_json, reject_reason, matched_meme_id,
+              created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'image', 'failed', 'failed', ?, 'r2_sync', ?, ?, ?, ?, ?, ?)
+          `)
+            .bind(
+              failedJobId,
+              `verifyfail-${row.id}`,
+              batchId,
+              row.id,
+              cleanPath.split("/").pop() || row.id,
+              row.title || "Untitled",
+              res.sha256 || "unknown",
+              res.sizeBytes,
+              res.sniffedMime || "application/octet-stream",
+              cleanPath,
+              res.sniffedMime || null,
+              JSON.stringify(res.checks),
+              reason,
+              res.matchedMemeId || null,
+              row.uploaded_at || nowIso,
+              nowIso
+            )
+            .run();
+        } else {
+          await env.DB.prepare(`
+            UPDATE ingestion_jobs
+            SET state = 'failed', upload_state = 'failed', reject_reason = ?,
+                matched_meme_id = ?, checks_json = ?, updated_at = ?
+            WHERE job_id = ?
+          `)
+            .bind(
+              reason,
+              res.matchedMemeId || null,
+              JSON.stringify(res.checks),
+              nowIso,
+              row.job_id
+            )
+            .run();
+        }
 
-      results.push({ id: m.id, ok: true, sha256: verification.sha256 });
-    } else {
-      results.push({ id: m.id, ok: false, reason: verification.rejectReason || "verification_failed" });
+        details.push({ memeId: row.id, ok: false, rejectReason: reason });
+      }
     }
+  } catch (err: unknown) {
+    failed++;
+    return json(
+      {
+        error: "Verification batch encountered an error",
+        detail: err instanceof Error ? err.message : String(err)
+      },
+      { status: 500 }
+    );
   }
 
   const remainingRes = await env.DB.prepare(`
     SELECT COUNT(*) as cnt
     FROM memes m
     LEFT JOIN ingestion_jobs j ON m.id = j.meme_id
-    WHERE m.storage_path IS NOT NULL
-      AND (m.content_hash IS NULL OR j.id IS NULL)
+    ${UNVERIFIED_DRAFTS_WHERE}
   `).first<{ cnt: number }>();
 
   return json({
-    verified: results.filter((r) => r.ok).length,
-    rejected: results.filter((r) => !r.ok).length,
+    success: true,
+    verified,
+    rejected,
+    rejected_by_reason: rejectedByReason,
+    failed,
     remaining: remainingRes?.cnt || 0,
-    results
+    details
   });
 };

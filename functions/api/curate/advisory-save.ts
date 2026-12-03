@@ -172,7 +172,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       now
     ).run();
 
-    // 4. Check if both Judge 4 and Judge 5 evaluations are now succeeded
+    // 4. Promote verified draft meme to archive & update AI predictions even if job row was absent
     let allAiCompleted = false;
 
     if (targetJobId) {
@@ -205,61 +205,63 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           WHERE job_id = ?
         `).bind(now, now, targetJobId).run();
 
-        // Promote meme from 'draft' to 'archive' via authoritative state writer (Step 4)
-        try {
-          await transitionMeme(env, actualMemeId, "archive", {
-            actor: "ai-judge",
-            reason: "ai_review_success",
-            expectedFrom: "draft"
-          });
-        } catch (transErr) {
-          console.warn("Could not transition meme to archive:", transErr);
-        }
-
-        // Populate legacy/human advisory predictions table
-        const preview = evaluations.find((e) => e.judge_key === "judge4") || evaluations[0];
-        if (preview) {
-          try {
-            await env.DB.prepare(`
-              INSERT INTO ai_curation_predictions (
-                meme_id, storage_path, image_url, corpus_status, topics, tone,
-                humour_mechanisms, confidence, reasoning, model, tokens_used,
-                processing_ms, raw_response, error, created_at, updated_at
-              ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL, ?, ?)
-              ON CONFLICT(meme_id) DO UPDATE SET
-                storage_path = excluded.storage_path,
-                corpus_status = excluded.corpus_status,
-                topics = excluded.topics,
-                tone = excluded.tone,
-                humour_mechanisms = excluded.humour_mechanisms,
-                confidence = excluded.confidence,
-                reasoning = excluded.reasoning,
-                model = excluded.model,
-                processing_ms = excluded.processing_ms,
-                updated_at = excluded.updated_at
-            `).bind(
-              actualMemeId,
-              job?.storage_path || null,
-              preview.decision,
-              preview.topics,
-              preview.tone,
-              preview.humour_mechanisms,
-              preview.confidence || 0.85,
-              preview.reasoning,
-              preview.model,
-              payload.latency_ms || 0,
-              now,
-              now
-            ).run();
-          } catch {
-            // Non-critical if table absent or conflict
-          }
-        }
-
-        // Refresh batch status in D1
         if (job?.batch_id) {
           await refreshBatchStatus(env.DB, job.batch_id).catch(() => {});
         }
+      }
+    } else if (judgeKey === "judge4") {
+      allAiCompleted = true;
+    }
+
+    if (allAiCompleted || judgeKey === "judge4") {
+      allAiCompleted = true;
+
+      // Promote meme from 'draft' to 'archive' via authoritative state writer (Step 4)
+      try {
+        await transitionMeme(env, actualMemeId, "archive", {
+          actor: "ai-judge",
+          reason: "ai_review_success",
+          expectedFrom: "draft"
+        });
+      } catch (transErr) {
+        console.warn("Could not transition meme to archive:", transErr);
+      }
+
+      // Populate legacy/human advisory predictions table
+      try {
+        await env.DB.prepare(`
+          INSERT INTO ai_curation_predictions (
+            meme_id, storage_path, image_url, corpus_status, topics, tone,
+            humour_mechanisms, confidence, reasoning, model, tokens_used,
+            processing_ms, raw_response, error, created_at, updated_at
+          ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL, ?, ?)
+          ON CONFLICT(meme_id) DO UPDATE SET
+            storage_path = COALESCE(excluded.storage_path, ai_curation_predictions.storage_path),
+            corpus_status = excluded.corpus_status,
+            topics = excluded.topics,
+            tone = excluded.tone,
+            humour_mechanisms = excluded.humour_mechanisms,
+            confidence = excluded.confidence,
+            reasoning = excluded.reasoning,
+            model = excluded.model,
+            processing_ms = excluded.processing_ms,
+            updated_at = excluded.updated_at
+        `).bind(
+          actualMemeId,
+          job?.storage_path || null,
+          decisionVal,
+          topicsJson,
+          toneVal,
+          mechanismsJson,
+          confidenceVal,
+          reasoningVal,
+          modelVal,
+          payload.latency_ms || 0,
+          now,
+          now
+        ).run();
+      } catch {
+        // Non-critical if table absent or conflict
       }
     }
 

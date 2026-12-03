@@ -2,11 +2,12 @@ import type { PagesFunction } from "../../_shared/pages";
 import { json, type Env } from "../../_shared/d1r2";
 import { requireAiJudgeAuth } from "../../_shared/aiJudgeAuth";
 import { encryptApiKey, decryptApiKey } from "../../_shared/crypto";
+import { transitionMeme } from "../../_shared/corpus";
 
 const TOPICS = ["Everyday Life", "Work / Education", "Relationships", "Family", "Politics / Society", "Internet Culture", "Pop Culture", "Gaming", "Animals", "Food", "Technology", "Other"];
 const TONES = ["Wholesome", "Dark", "Chaotic", "Cynical", "Awkward", "Neutral"];
 const MECHANISMS = ["Relatability", "Absurdity", "Irony", "Satire", "Exaggeration", "Cringe", "Dark Humour", "Parody", "Surrealism"];
-const DECISIONS = ["keep", "excluded", "duplicate", "review_later"];
+const DECISIONS = ["keep", "excluded", "duplicate"];
 
 interface Payload { run_id?: string; meme_id?: string; image_url?: string; is_nsfw?: boolean | number }
 interface Config { provider: "nvidia" | "openai"; model: string; api_key: string; max_retries: number; temperature: number }
@@ -16,7 +17,7 @@ const buildPrompt = () => `You are an AI meme judge. Analyse the meme image and 
 TOPICS: ${TOPICS.join(", ")}
 TONE: ${TONES.join(", ")}
 HUMOUR MECHANISMS: ${MECHANISMS.join(", ")}
-DECISION: keep, excluded, duplicate, or review_later.
+DECISION: keep, excluded, or duplicate.
 NSFW / TOXICITY: Indicate if the content is NSFW, sexually suggestive, graphic, or toxic (is_nsfw: true/false).
 Respond with only JSON: {"topics":["Everyday Life"],"tone":"Neutral","humour_mechanisms":["Relatability"],"decision":"keep","confidence":0.85,"reasoning":"One short sentence.","is_nsfw":false}
 Use 1-3 topics, exactly one tone, 1-2 humour mechanisms, confidence from 0 to 1, is_nsfw boolean.`;
@@ -37,7 +38,7 @@ const validateResult = (raw: Record<string, unknown>): Result => {
   const topics = Array.isArray(raw.topics) ? raw.topics.filter((value): value is string => typeof value === "string") : [];
   const mechanisms = Array.isArray(raw.humour_mechanisms) ? raw.humour_mechanisms.filter((value): value is string => typeof value === "string") : [];
   const tone = typeof raw.tone === "string" ? raw.tone : "";
-  const decision = raw.decision === "exclude" ? "excluded" : raw.decision === "later" ? "review_later" : typeof raw.decision === "string" ? raw.decision : "";
+  const decision = raw.decision === "exclude" ? "excluded" : typeof raw.decision === "string" ? raw.decision : "";
   const confidence = typeof raw.confidence === "number" ? Math.min(1, Math.max(0, raw.confidence)) : NaN;
   const is_nsfw = Boolean(raw.is_nsfw === true || raw.is_nsfw === 1 || raw.nsfw === true || raw.nsfw === 1 || raw.is_toxic === true || raw.toxicity === true);
   if (topics.length < 1 || topics.length > 3 || topics.some((value) => !TOPICS.includes(value)) ||
@@ -139,7 +140,82 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         env.DB.prepare("UPDATE memes SET is_nsfw = 1, nsfw_flagged_by = 'ai-judge' WHERE id = ?").bind(memeId)
       );
     }
+    const nowIso = new Date().toISOString();
+    const topicsJson = JSON.stringify(result.topics);
+    const mechJson = JSON.stringify(result.humour_mechanisms);
+    dbStatements.push(
+      env.DB.prepare(`
+        INSERT INTO meme_curation (
+          id, meme_id, user_id, user_name, corpus_status,
+          topics, tone, humour_mechanisms, curator_note, reviewed_at, updated_at
+        ) VALUES (?, ?, 'user-judge4', 'AI Judge', ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(meme_id, user_id) DO UPDATE SET
+          corpus_status = excluded.corpus_status,
+          topics = excluded.topics,
+          tone = excluded.tone,
+          humour_mechanisms = excluded.humour_mechanisms,
+          curator_note = excluded.curator_note,
+          reviewed_at = excluded.reviewed_at,
+          updated_at = excluded.updated_at
+      `).bind(
+        `cur-${crypto.randomUUID().slice(0, 12)}`,
+        memeId,
+        result.decision,
+        topicsJson,
+        result.tone,
+        mechJson,
+        result.reasoning,
+        nowIso,
+        nowIso
+      ),
+      env.DB.prepare(`
+        INSERT INTO ai_curation_predictions (
+          meme_id, corpus_status, topics, tone, humour_mechanisms,
+          confidence, reasoning, model, tokens_used, processing_ms, raw_response,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(meme_id) DO UPDATE SET
+          corpus_status = excluded.corpus_status,
+          topics = excluded.topics,
+          tone = excluded.tone,
+          humour_mechanisms = excluded.humour_mechanisms,
+          confidence = excluded.confidence,
+          reasoning = excluded.reasoning,
+          model = excluded.model,
+          tokens_used = excluded.tokens_used,
+          processing_ms = excluded.processing_ms,
+          raw_response = excluded.raw_response,
+          updated_at = excluded.updated_at
+      `).bind(
+        memeId,
+        result.decision,
+        topicsJson,
+        result.tone,
+        mechJson,
+        result.confidence,
+        result.reasoning,
+        config.model,
+        tokens,
+        Date.now() - started,
+        rawText,
+        nowIso,
+        nowIso
+      )
+    );
     await env.DB.batch(dbStatements);
+
+    // Promote evaluated meme from draft -> archive and unlock ingestion job for human judges
+    await env.DB.prepare(
+      "UPDATE ingestion_jobs SET state = 'human_ready', completed_at = ?, updated_at = ? WHERE meme_id = ? AND state IN ('queued', 'processing', 'retry_wait')"
+    ).bind(nowIso, nowIso, memeId).run().catch(() => {});
+
+    try {
+      await transitionMeme(env, memeId, "archive", {
+        actor: "ai-judge",
+        reason: "ai_review_success",
+        expectedFrom: "draft"
+      });
+    } catch {}
     return json({
       success: true,
       meme_id: memeId,

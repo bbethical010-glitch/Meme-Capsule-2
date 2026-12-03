@@ -127,20 +127,31 @@ export default function CurateSuperDashboard({
   const handleRunAiJudgeDrafts = async () => {
     const token = sessionStorage.getItem("curator_token") || "";
     setDraftActionLoading(true);
-    setDraftActionNotice("Running AI Judge on verified drafts (batch of 25)...");
+    let totalPromoted = 0;
+    let totalFailed = 0;
+    let passes = 0;
     try {
-      const res = await fetch("/api/admin/intake/run-ai?limit=25", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {})
+      while (passes < 60) {
+        passes++;
+        setDraftActionNotice(`Running AI Judge on verified drafts (pass ${passes}, promoted ${totalPromoted})...`);
+        const res = await fetch("/api/admin/intake/run-ai?limit=25", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+          }
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Failed running AI judge.");
         }
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed running AI judge.");
+        totalPromoted += Number(data.promoted || 0);
+        totalFailed += Number(data.failed || 0);
+        if (!data.promoted || Number(data.remaining || 0) === 0) {
+          break;
+        }
       }
-      setDraftActionNotice(`AI Judge completed: ${data.promoted} promoted to Archive, ${data.failed} skipped/unverified.`);
+      setDraftActionNotice(`AI Judge completed: ${totalPromoted} promoted to Archive, ${totalFailed} skipped/unverified.`);
       await loadData();
     } catch (err: any) {
       setDraftActionNotice(err?.message || "Error running AI Judge.");
@@ -152,20 +163,33 @@ export default function CurateSuperDashboard({
   const handleVerifyIntakeDrafts = async () => {
     const token = sessionStorage.getItem("curator_token") || "";
     setDraftActionLoading(true);
-    setDraftActionNotice("Verifying intake for drafts in R2 (batch of 25)...");
+    let totalVerified = 0;
+    let totalRejected = 0;
+    let lastRemaining = 0;
+    let passes = 0;
     try {
-      const res = await fetch("/api/admin/intake/verify?limit=25", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {})
+      while (passes < 60) {
+        passes++;
+        setDraftActionNotice(`Verifying draft R2 hashes (pass ${passes}, ${totalVerified} verified)...`);
+        const res = await fetch("/api/admin/intake/verify?limit=25", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+          }
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Failed verifying intake.");
         }
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed verifying intake.");
+        totalVerified += Number(data.verified || 0);
+        totalRejected += Number(data.rejected || 0);
+        lastRemaining = Number(data.remaining || 0);
+        if (lastRemaining === 0 || (Number(data.verified || 0) === 0 && Number(data.rejected || 0) === 0)) {
+          break;
+        }
       }
-      setDraftActionNotice(`Intake verification completed: ${data.verified} verified, ${data.rejected} rejected (${data.remaining} remaining unverified).`);
+      setDraftActionNotice(`Intake verification completed: ${totalVerified} verified, ${totalRejected} rejected (${lastRemaining} remaining unverified).`);
       await loadData();
     } catch (err: any) {
       setDraftActionNotice(err?.message || "Error verifying intake.");

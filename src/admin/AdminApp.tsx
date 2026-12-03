@@ -3,7 +3,7 @@ import {
   Pin,
   PinOff
 } from "lucide-react";
-import React, { ChangeEvent, FormEvent, useMemo, useState, useEffect, useCallback } from "react";
+import React, { ChangeEvent, FormEvent, useMemo, useState, useEffect, useCallback, useRef } from "react";
 import {
   archiveBackendMeme,
   listBackendMemes,
@@ -359,6 +359,7 @@ export default function AdminApp() {
       setInspectedMeme(null);
       setTotalFilteredCount((c) => Math.max(0, c - 1));
       setNotice(`Meme ${memeId} permanently force-removed from R2 and database.`);
+      refreshCorpusSummary();
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "Error during force remove.");
     }
@@ -653,26 +654,67 @@ export default function AdminApp() {
     setNotice("Switched to local draft mode.");
   };
 
+  const syncStopRequestedRef = useRef(false);
+
   const handleSyncR2 = async () => {
     if (!adminToken.trim() || isSyncing) return;
 
+    syncStopRequestedRef.current = false;
     setIsSyncing(true);
     setSyncActionName("Syncing R2 bucket...");
-    try {
-      const result = await syncR2ToD1(adminToken);
-      setNotice(
-        `✅ ${result.message} (${result.totalR2Files} total in R2, ${result.alreadyInD1} already in D1)`
-      );
 
-      // Reload memes if new files were synced OR files were removed
-      if (result.newlySynced > 0 || (result.removedCount && result.removedCount > 0)) {
-        const memes = await listBackendMemes(adminToken);
-        setCollection(memes.map(normalizeAdminMeme));
-        const activeCount = memes.filter((m) => m.status === "active").length;
-        setBackendActiveCount(activeCount);
+    let cursor: string | null = null;
+    let startAfter: string | null = null;
+    let phase: "r2" | "verify_drafts" = "r2";
+    let totalAdded = 0;
+    let totalRejected = 0;
+    let totalSkipped = 0;
+    let totalDraftsVerified = 0;
+    let totalDraftsFailed = 0;
+    let rounds = 0;
+
+    try {
+      while (!syncStopRequestedRef.current && rounds < 200) {
+        rounds++;
+        const result = await syncR2ToD1(adminToken, {
+          cursor,
+          start_after: startAfter,
+          phase
+        });
+
+        totalAdded += result.added || 0;
+        totalRejected += result.rejected || 0;
+        totalSkipped += result.skipped || 0;
+        totalDraftsVerified += result.drafts_verified || 0;
+        totalDraftsFailed += result.drafts_failed || 0;
+
+        const progressMsg =
+          result.next_phase === "verify_drafts"
+            ? `R2 scan done (+${totalAdded} added). Verifying drafts (${result.unverified_drafts_remaining ?? 0} remaining)...`
+            : `Syncing R2 (${rounds} pass): +${totalAdded} added, ${totalSkipped} skipped, ${totalDraftsVerified} drafts verified...`;
+        setSyncActionName("Syncing R2...");
+        setNotice(progressMsg);
+
+        if (!result.has_more || result.next_phase === "done") {
+          break;
+        }
+
+        phase = result.next_phase === "verify_drafts" ? "verify_drafts" : "r2";
+        cursor = result.next_cursor || null;
+        startAfter = result.next_start_after || null;
       }
+
+      setNotice(
+        `✅ R2 Sync completed: +${totalAdded} new Draft meme(s) indexed, ${totalDraftsVerified} draft(s) hash-verified, ${totalRejected + totalDraftsFailed} rejected/failed, ${totalSkipped} already in D1.`
+      );
+      await loadBackend(1, pageSize);
+      refreshCorpusSummary();
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "R2 sync failed.");
+      setNotice(
+        error instanceof Error
+          ? `R2 sync stopped: ${error.message} (+${totalAdded} added before error)`
+          : "R2 sync failed."
+      );
     } finally {
       setIsSyncing(false);
       setSyncActionName("");
@@ -687,25 +729,38 @@ export default function AdminApp() {
       return;
     }
     setIsExecutingDraftAction(true);
-    setNotice("Running AI Judge on verified drafts (batch of 25)...");
+    let totalPromoted = 0;
+    let totalFailed = 0;
+    const isTargeted = selectedIds.size > 0;
+    let passes = 0;
+
     try {
-      const res = await fetch("/api/admin/intake/run-ai?limit=25", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${adminToken}`,
-          "X-Admin-Token": adminToken
-        },
-        body: JSON.stringify({
-          meme_ids: selectedIds.size > 0 ? Array.from(selectedIds) : undefined
-        })
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed running AI judge.");
+      while (passes < 60) {
+        passes++;
+        setNotice(`Running AI Judge on verified drafts (pass ${passes}, promoted ${totalPromoted})...`);
+        const res = await fetch("/api/admin/intake/run-ai?limit=25", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${adminToken}`,
+            "X-Admin-Token": adminToken
+          },
+          body: JSON.stringify({
+            meme_ids: isTargeted ? Array.from(selectedIds) : undefined
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Failed running AI judge.");
+        }
+        totalPromoted += Number(data.promoted || 0);
+        totalFailed += Number(data.failed || 0);
+        if (isTargeted || !data.promoted || Number(data.remaining || 0) === 0) {
+          break;
+        }
       }
-      setNotice(`AI Judge completed: ${data.promoted} promoted to Archive, ${data.failed} skipped/unverified.`);
-      await loadBackend();
+      setNotice(`AI Judge completed: ${totalPromoted} promoted to Archive, ${totalFailed} skipped/unverified.`);
+      await loadBackend(currentPage, pageSize);
       refreshCorpusSummary();
     } catch (err: any) {
       setNotice(err?.message || "Error running AI Judge.");
@@ -720,25 +775,39 @@ export default function AdminApp() {
       return;
     }
     setIsExecutingDraftAction(true);
-    setNotice("Verifying intake for drafts (batch of 25)...");
+    let totalVerified = 0;
+    let totalRejected = 0;
+    let lastRemaining = 0;
+    let passes = 0;
+
     try {
-      const res = await fetch("/api/admin/intake/verify?limit=25", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${adminToken}`,
-          "X-Admin-Token": adminToken
-        },
-        body: JSON.stringify({
-          meme_ids: selectedIds.size > 0 ? Array.from(selectedIds) : undefined
-        })
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed verifying intake.");
+      while (passes < 60) {
+        passes++;
+        setNotice(`Verifying draft R2 hashes (pass ${passes}, ${totalVerified} verified so far)...`);
+        const res = await fetch("/api/admin/intake/verify?limit=25", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${adminToken}`,
+            "X-Admin-Token": adminToken
+          },
+          body: JSON.stringify({})
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Failed verifying intake.");
+        }
+        totalVerified += Number(data.verified || 0);
+        totalRejected += Number(data.rejected || 0);
+        lastRemaining = Number(data.remaining || 0);
+        if (lastRemaining === 0 || (Number(data.verified || 0) === 0 && Number(data.rejected || 0) === 0)) {
+          break;
+        }
       }
-      setNotice(`Intake verification completed: ${data.verified} verified, ${data.rejected} rejected (${data.remaining} remaining unverified).`);
-      await loadBackend();
+      setNotice(
+        `Intake verification completed: ${totalVerified} verified, ${totalRejected} rejected (${lastRemaining} remaining unverified).`
+      );
+      await loadBackend(currentPage, pageSize);
       refreshCorpusSummary();
     } catch (err: any) {
       setNotice(err?.message || "Error verifying intake.");
@@ -934,6 +1003,7 @@ export default function AdminApp() {
         setSelectedIds(new Set());
         setInspectedMeme(null);
         await loadBackend(currentPage, pageSize);
+        refreshCorpusSummary();
       } else {
         setNotice("Hard delete returned unsuccessful response.");
       }

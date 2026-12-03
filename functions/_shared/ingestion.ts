@@ -34,6 +34,9 @@ export type IngestionBatchRow = {
   created_at: string;
   updated_at: string;
   completed_at: string | null;
+  uploaded_items?: number;
+  upload_failed_items?: number;
+  ai_failed_items?: number;
 };
 
 export type IngestionJobRow = {
@@ -193,7 +196,8 @@ export const detectImageMime = (bytes: Uint8Array): string | null => {
 };
 
 export const sha256Hex = async (bytes: ArrayBuffer | Uint8Array) => {
-  const digest = await crypto.subtle.digest("SHA-256", bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const digest = await crypto.subtle.digest("SHA-256", view as BufferSource);
   return Array.from(new Uint8Array(digest))
     .map((value) => value.toString(16).padStart(2, "0"))
     .join("");

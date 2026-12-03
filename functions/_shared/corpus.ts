@@ -945,7 +945,8 @@ export async function runLegacyDataMigration(env: Env, actor: string = "migratio
     rule2_consensus_keep: 0,
     rule2_consensus_exclude: 0,
     rule2_consensus_conflict: 0,
-    rule3_ai_promoted_archive: 0
+    rule3_ai_promoted_archive: 0,
+    jobs_reconciled_human_ready: 0
   };
 
   // Step 1: Move review_later votes into audit table and remove from active curation
@@ -1038,6 +1039,28 @@ export async function runLegacyDataMigration(env: Env, actor: string = "migratio
       FROM memes
       WHERE corpus_status = 'active'
     `).run();
+  } catch {}
+
+  // Step 7: Reconcile stalled ingestion_jobs for memes already past draft (archive/active/conflict/excluded)
+  // so legacy 'queued' / 'retry_wait' / 'processing' jobs no longer block Human Judge queues.
+  try {
+    const jobRec = await env.DB.prepare(`
+      UPDATE ingestion_jobs
+      SET state = 'human_ready',
+          completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP),
+          error_code = NULL,
+          error_message = NULL,
+          next_attempt_at = NULL,
+          lease_owner = NULL,
+          lease_expires_at = NULL,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE upload_state = 'uploaded'
+        AND state IN ('queued', 'processing', 'retry_wait')
+        AND meme_id IN (
+          SELECT id FROM memes WHERE corpus_status IN ('archive', 'active', 'conflict', 'excluded')
+        )
+    `).run();
+    actions.jobs_reconciled_human_ready = Number(jobRec.meta?.changes) || 0;
   } catch {}
 
   // Record maintenance run

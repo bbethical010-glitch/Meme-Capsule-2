@@ -1,182 +1,470 @@
 import type { PagesFunction } from "../../_shared/pages";
 import { json, requireAdmin, type Env } from "../../_shared/d1r2";
-import { intakeMeme } from "../../_shared/intake";
-import { purgeMeme } from "../../_shared/corpus";
+import { validateSession } from "../../_shared/catAuth";
+import { ensureCurationTables } from "../../_shared/curateDb";
+import { intakeMeme, verifyObject } from "../../_shared/intake";
 
-const CHUNK_SIZE = 25;
-const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
+const R2_LIST_LIMIT = 500;
+const MAX_INTAKE_PER_CALL = 12;
+const MAX_VERIFY_PER_CALL = 12;
+const SKIP_PREFIXES = ["notification-content/", "active-decks/"];
 
-/**
- * POST /api/admin/sync-r2
- * 
- * Rebuilt on Unified Intake Pipeline:
- * - New R2 objects verified via intakeMeme (source = 'r2_sync')
- * - Skips already-registered storage_paths (never reprocesses)
- * - Deletions use authoritative purgeMeme with 15-minute grace window
- * - Mass deletion safety guard: min(100, 3% of corpus) unless confirmed
- * - Chunked execution (max 25 objects per request) with resumable cursor
- * - Dry-run mode support
- */
+const isSkippedKey = (key: string): boolean => {
+  if (!key || key.endsWith("/")) return true;
+  return SKIP_PREFIXES.some((prefix) => key.startsWith(prefix));
+};
+
+type SyncRequestBody = {
+  cursor?: string | null;
+  start_after?: string | null;
+  dry_run?: boolean;
+  phase?: "r2" | "verify_drafts";
+};
+
+const COUNT_UNVERIFIED_DRAFTS_SQL = `
+  SELECT COUNT(*) AS cnt
+  FROM memes m
+  LEFT JOIN ingestion_jobs j ON m.id = j.meme_id
+  WHERE m.corpus_status = 'draft'
+    AND m.storage_path IS NOT NULL
+    AND (
+      m.content_hash IS NULL
+      OR (j.job_id IS NULL)
+    )
+    AND COALESCE(j.state, '') != 'failed'
+`;
+
+const SELECT_UNVERIFIED_DRAFTS_SQL = `
+  SELECT m.id, m.storage_path, m.title, m.uploaded_at, m.content_hash, j.job_id
+  FROM memes m
+  LEFT JOIN ingestion_jobs j ON m.id = j.meme_id
+  WHERE m.corpus_status = 'draft'
+    AND m.storage_path IS NOT NULL
+    AND (
+      m.content_hash IS NULL
+      OR (j.job_id IS NULL)
+    )
+    AND COALESCE(j.state, '') != 'failed'
+  ORDER BY m.uploaded_at DESC
+  LIMIT ?
+`;
+
+async function loadKnownPaths(db: D1Database): Promise<{
+  memePaths: Set<string>;
+  rejectedJobPaths: Set<string>;
+}> {
+  const [memeRes, rejectedRes] = await Promise.all([
+    db.prepare("SELECT storage_path FROM memes WHERE storage_path IS NOT NULL").all<{ storage_path: string }>(),
+    db
+      .prepare(
+        "SELECT storage_path FROM ingestion_jobs WHERE storage_path IS NOT NULL AND reject_reason IS NOT NULL"
+      )
+      .all<{ storage_path: string }>()
+  ]);
+
+  const memePaths = new Set<string>();
+  for (const row of memeRes.results || []) {
+    if (row.storage_path) memePaths.add(row.storage_path.replace(/^\/+/, ""));
+  }
+
+  const rejectedJobPaths = new Set<string>();
+  for (const row of rejectedRes.results || []) {
+    if (row.storage_path) rejectedJobPaths.add(row.storage_path.replace(/^\/+/, ""));
+  }
+
+  return { memePaths, rejectedJobPaths };
+}
+
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const adminError = requireAdmin(request, env);
-  if (adminError) return adminError;
+  if (adminError) {
+    const sessionUser = await validateSession(request, env);
+    if (!sessionUser || sessionUser.role !== "superadmin") {
+      return adminError;
+    }
+  }
 
-  const startTime = Date.now();
+  if (!env.MEMES_BUCKET) {
+    return json({ error: "MEMES_BUCKET R2 binding missing" }, { status: 500 });
+  }
 
+  const startedAt = Date.now();
+  await ensureCurationTables(env.DB);
+
+  let body: SyncRequestBody = {};
   try {
-    const bucket = env.MEMES_BUCKET;
-    const db = env.DB;
-    const url = new URL(request.url);
+    body = (await request.json()) as SyncRequestBody;
+  } catch {
+    body = {};
+  }
 
-    let body: any = {};
-    try {
-      body = await request.json();
-    } catch {}
+  const url = new URL(request.url);
+  const dryRunParam = url.searchParams.get("dry_run");
+  const isDryRun = Boolean(body.dry_run) || dryRunParam === "true" || dryRunParam === "1";
+  const cursor = typeof body.cursor === "string" && body.cursor.trim() ? body.cursor.trim() : null;
+  const startAfter = typeof body.start_after === "string" && body.start_after.trim() ? body.start_after.trim() : null;
+  const phase: "r2" | "verify_drafts" = body.phase === "verify_drafts" ? "verify_drafts" : "r2";
 
-    const isDryRun = url.searchParams.get("dry_run") === "true" || body.dry_run === true;
-    const cursor = (url.searchParams.get("cursor") || body.cursor || "").trim() || undefined;
-    const confirmDeleteCount = Number(body.confirm_delete_count || url.searchParams.get("confirm_delete_count"));
+  const { memePaths, rejectedJobPaths } = await loadKnownPaths(env.DB);
 
-    // 1. List objects from R2
-    const listLimit = isDryRun ? 1000 : CHUNK_SIZE;
-    const listed = await bucket.list({
-      limit: listLimit,
-      cursor
-    });
+  // Full non-mutating preview for dry_run
+  if (isDryRun) {
+    let listCursor: string | undefined;
+    let totalR2Objects = 0;
+    let wouldAdd = 0;
+    let skipped = 0;
+    let skippedRejected = 0;
+    const allR2MemeKeys = new Set<string>();
 
-    const nextCursor = listed.truncated ? listed.cursor : undefined;
-    const r2Objects = listed.objects;
+    do {
+      const listed = await env.MEMES_BUCKET.list({
+        limit: 1000,
+        cursor: listCursor
+      });
 
-    // 2. Fetch existing storage paths from D1 (from both memes and ingestion_jobs)
-    const existingJobs = await db.prepare(
-      "SELECT storage_path FROM ingestion_jobs WHERE storage_path IS NOT NULL"
-    ).all<{ storage_path: string }>();
+      for (const obj of listed.objects) {
+        const cleanKey = obj.key.replace(/^\/+/, "");
+        if (isSkippedKey(cleanKey)) {
+          skipped++;
+          continue;
+        }
+        totalR2Objects++;
+        allR2MemeKeys.add(cleanKey);
+        if (memePaths.has(cleanKey)) {
+          skipped++;
+        } else if (rejectedJobPaths.has(cleanKey)) {
+          skippedRejected++;
+        } else {
+          wouldAdd++;
+        }
+      }
 
-    const existingMemes = await db.prepare(
-      "SELECT id, storage_path, uploaded_at FROM memes WHERE storage_path IS NOT NULL"
-    ).all<{ id: string; storage_path: string; uploaded_at: string }>();
+      listCursor = listed.truncated ? listed.cursor : undefined;
+    } while (listCursor);
 
-    const knownJobPaths = new Set((existingJobs.results || []).map((j) => j.storage_path.replace(/^\/+/, "")));
-    const knownMemePaths = new Map<string, { id: string; uploaded_at: string }>();
-    for (const m of existingMemes.results || []) {
-      knownMemePaths.set(m.storage_path.replace(/^\/+/, ""), { id: m.id, uploaded_at: m.uploaded_at });
+    let missingFromR2 = 0;
+    for (const dbPath of memePaths) {
+      if (!allR2MemeKeys.has(dbPath)) missingFromR2++;
     }
 
-    const totalCorpusRows = knownMemePaths.size;
-    const now = Date.now();
+    const unverifiedRes = await env.DB.prepare(COUNT_UNVERIFIED_DRAFTS_SQL)
+      .first<{ cnt: number }>()
+      .catch(() => ({ cnt: 0 }));
 
-    // 3. Classify listed R2 objects
-    const wouldAdd: string[] = [];
-    const wouldSkip: string[] = [];
+    return json({
+      success: true,
+      dry_run: true,
+      phase: "r2",
+      next_phase: "done",
+      added: wouldAdd,
+      rejected: 0,
+      rejected_by_reason: {} as Record<string, number>,
+      skipped,
+      skipped_previously_rejected: skippedRejected,
+      deleted: missingFromR2,
+      drafts_verified: 0,
+      drafts_failed: 0,
+      unverified_drafts_remaining: Number(unverifiedRes?.cnt || 0),
+      total_r2_objects: totalR2Objects,
+      remaining_in_chunk: 0,
+      has_more: false,
+      next_cursor: null,
+      next_start_after: null,
+      duration_ms: Date.now() - startedAt
+    });
+  }
 
-    for (const obj of r2Objects) {
+  let added = 0;
+  let rejected = 0;
+  let skipped = 0;
+  let draftsVerified = 0;
+  let draftsFailed = 0;
+  const rejectedByReason: Record<string, number> = {};
+
+  if (phase === "r2") {
+    const listOptions: R2ListOptions = { limit: R2_LIST_LIMIT };
+    if (startAfter) {
+      listOptions.startAfter = startAfter;
+    } else if (cursor) {
+      listOptions.cursor = cursor;
+    }
+
+    const listed = await env.MEMES_BUCKET.list(listOptions);
+    const batchId = `batch-r2sync-${new Date().toISOString().slice(0, 10)}`;
+
+    let intakesAttempted = 0;
+    let stoppedEarly = false;
+    let lastProcessedKey: string | null = null;
+    let remainingUnscannedInPage = 0;
+
+    for (let i = 0; i < listed.objects.length; i++) {
+      const obj = listed.objects[i];
       const cleanKey = obj.key.replace(/^\/+/, "");
-      // Grace window for very fresh R2 uploads: ignore objects younger than 2 minutes
-      const objAgeMs = obj.uploaded ? now - new Date(obj.uploaded as any).getTime() : Infinity;
-      if (objAgeMs < 2 * 60 * 1000) {
-        wouldSkip.push(cleanKey);
+
+      if (isSkippedKey(cleanKey) || memePaths.has(cleanKey) || rejectedJobPaths.has(cleanKey)) {
+        skipped++;
+        lastProcessedKey = obj.key;
         continue;
       }
 
-      if (knownJobPaths.has(cleanKey) || knownMemePaths.has(cleanKey)) {
-        wouldSkip.push(cleanKey);
-      } else {
-        wouldAdd.push(cleanKey);
+      if (intakesAttempted >= MAX_INTAKE_PER_CALL) {
+        stoppedEarly = true;
+        remainingUnscannedInPage = listed.objects.length - i;
+        break;
       }
-    }
 
-    // 4. Identify potential deletions (R2-backed memes whose R2 file is gone)
-    // Only evaluate deletions if we did a full dry run or explicitly requested
-    const toDelete: Array<{ id: string; key: string }> = [];
-    if (isDryRun && !cursor && !listed.truncated) {
-      const currentR2KeySet = new Set(r2Objects.map((o) => o.key.replace(/^\/+/, "")));
-      for (const [key, meme] of knownMemePaths.entries()) {
-        const uploadedMs = meme.uploaded_at ? new Date(meme.uploaded_at).getTime() : 0;
-        const ageMs = now - uploadedMs;
-        // 15-minute orphan grace window
-        if (ageMs > FIFTEEN_MINUTES_MS && !currentR2KeySet.has(key)) {
-          toDelete.push({ id: meme.id, key });
-        }
-      }
-    }
-
-    // Dry Run Output
-    if (isDryRun) {
-      return json({
-        dry_run: true,
-        would_add: wouldAdd.length,
-        would_skip: wouldSkip.length,
-        to_delete: toDelete.length,
-        samples: {
-          add: wouldAdd.slice(0, 10),
-          skip: wouldSkip.slice(0, 10),
-          delete: toDelete.slice(0, 10)
-        },
-        has_more: !!nextCursor,
-        next_cursor: nextCursor,
-        duration_ms: Date.now() - startTime
-      });
-    }
-
-    // 5. Apply Mode: Execute additions via unified intakeMeme
-    let addedCount = 0;
-    const rejectedByReason: Record<string, number> = {};
-    const syncBatchId = `batch-sync-${now}`;
-
-    for (const key of wouldAdd) {
-      const intakeRes = await intakeMeme(env, {
-        storagePath: key,
+      intakesAttempted++;
+      const res = await intakeMeme(env, {
+        storagePath: cleanKey,
+        originalFilename: cleanKey.split("/").pop() || cleanKey,
         source: "r2_sync",
-        batchId: syncBatchId,
-        actor: "sync-r2"
+        actor: "admin_r2_sync",
+        batchId
       });
 
-      if (intakeRes.ok) {
-        addedCount++;
+      if (res.ok) {
+        added++;
+        memePaths.add(cleanKey);
       } else {
-        const reason = intakeRes.rejectReason || "unknown";
+        rejected++;
+        const reason = res.rejectReason || "unknown";
         rejectedByReason[reason] = (rejectedByReason[reason] || 0) + 1;
+        rejectedJobPaths.add(cleanKey);
       }
+
+      lastProcessedKey = obj.key;
     }
 
-    // 6. Deletion safety checks if deletions are staged
-    let deletedCount = 0;
-    if (toDelete.length > 0) {
-      const maxAllowedDeletions = Math.max(1, Math.min(100, Math.floor(totalCorpusRows * 0.03)));
-      if (toDelete.length > maxAllowedDeletions && confirmDeleteCount !== toDelete.length) {
-        return json({
-          error: "Mass deletion safety limit exceeded.",
-          proposed_deletions: toDelete.length,
-          max_allowed_without_confirmation: maxAllowedDeletions,
-          hint: `Provide confirm_delete_count: ${toDelete.length} to confirm.`
-        }, { status: 400 });
-      }
+    const r2HasMore = stoppedEarly || listed.truncated;
+    const unverifiedRes = await env.DB.prepare(COUNT_UNVERIFIED_DRAFTS_SQL)
+      .first<{ cnt: number }>()
+      .catch(() => ({ cnt: 0 }));
+    const unverifiedRemaining = Number(unverifiedRes?.cnt || 0);
 
-      for (const item of toDelete) {
-        await purgeMeme(env, item.id, {
-          actor: "sync-r2",
-          reason: "r2_sync_orphan",
-          detail: `File ${item.key} missing from R2 during sync`
-        });
-        deletedCount++;
-      }
+    if (r2HasMore) {
+      return json({
+        success: true,
+        dry_run: false,
+        phase: "r2",
+        next_phase: "r2",
+        added,
+        rejected,
+        rejected_by_reason: rejectedByReason,
+        skipped,
+        deleted: 0,
+        drafts_verified: 0,
+        drafts_failed: 0,
+        unverified_drafts_remaining: unverifiedRemaining,
+        remaining_in_chunk: remainingUnscannedInPage,
+        has_more: true,
+        next_cursor: stoppedEarly ? null : (listed.truncated ? listed.cursor : null),
+        next_start_after:
+          lastProcessedKey ||
+          (listed.objects.length > 0 ? listed.objects[listed.objects.length - 1].key : null),
+        duration_ms: Date.now() - startedAt
+      });
+    }
+
+    if (unverifiedRemaining > 0) {
+      return json({
+        success: true,
+        dry_run: false,
+        phase: "r2",
+        next_phase: "verify_drafts",
+        added,
+        rejected,
+        rejected_by_reason: rejectedByReason,
+        skipped,
+        deleted: 0,
+        drafts_verified: 0,
+        drafts_failed: 0,
+        unverified_drafts_remaining: unverifiedRemaining,
+        remaining_in_chunk: 0,
+        has_more: true,
+        next_cursor: null,
+        next_start_after: null,
+        duration_ms: Date.now() - startedAt
+      });
     }
 
     return json({
       success: true,
-      added: addedCount,
+      dry_run: false,
+      phase: "r2",
+      next_phase: "done",
+      added,
+      rejected,
       rejected_by_reason: rejectedByReason,
-      skipped: wouldSkip.length,
-      deleted: deletedCount,
-      remaining_in_chunk: r2Objects.length - (wouldAdd.length + wouldSkip.length),
-      has_more: !!nextCursor,
-      next_cursor: nextCursor,
-      duration_ms: Date.now() - startTime
+      skipped,
+      deleted: 0,
+      drafts_verified: 0,
+      drafts_failed: 0,
+      unverified_drafts_remaining: 0,
+      remaining_in_chunk: 0,
+      has_more: false,
+      next_cursor: null,
+      next_start_after: null,
+      duration_ms: Date.now() - startedAt
     });
-  } catch (error: any) {
-    return json({
-      error: "R2 sync execution failed",
-      detail: error instanceof Error ? error.message : String(error)
-    }, { status: 500 });
   }
+
+  // Phase 2: Verify existing unverified legacy drafts (content_hash / ingestion_jobs)
+  const batchId = `r2-sync-verification-${new Date().toISOString().slice(0, 10)}`;
+  const nowIso = new Date().toISOString();
+
+  await env.DB.prepare(`
+    INSERT OR IGNORE INTO ingestion_batches (
+      id, idempotency_key, actor_id, actor_name, source, status, total_items, created_at, updated_at
+    ) VALUES (?, ?, 'admin_r2_sync', 'R2 Sync Draft Verification', 'r2_sync', 'complete', 0, ?, ?)
+  `)
+    .bind(batchId, `batch-key-${batchId}`, nowIso, nowIso)
+    .run()
+    .catch(() => {});
+
+  const { results } = await env.DB.prepare(SELECT_UNVERIFIED_DRAFTS_SQL)
+    .bind(MAX_VERIFY_PER_CALL)
+    .all<{
+      id: string;
+      storage_path: string;
+      title: string | null;
+      uploaded_at: string | null;
+      content_hash: string | null;
+      job_id: string | null;
+    }>();
+
+  for (const row of results || []) {
+    const cleanPath = row.storage_path.replace(/^\/+/, "");
+    const verification = await verifyObject(env, cleanPath);
+
+    if (verification.ok) {
+      await env.DB.prepare("UPDATE memes SET content_hash = ? WHERE id = ?")
+        .bind(verification.sha256, row.id)
+        .run();
+
+      const jobId = row.job_id || `job-syncverify-${crypto.randomUUID().slice(0, 12)}`;
+      if (!row.job_id) {
+        await env.DB.prepare(`
+          INSERT OR IGNORE INTO ingestion_jobs (
+            job_id, idempotency_key, batch_id, meme_id, original_filename, title,
+            content_hash, byte_size, mime_type, media_type, upload_state, state,
+            storage_path, source, sniffed_mime, checks_json, verified_at,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'image', 'uploaded', 'queued', ?, 'r2_sync', ?, ?, ?, ?, ?)
+        `)
+          .bind(
+            jobId,
+            `syncverify-${row.id}`,
+            batchId,
+            row.id,
+            cleanPath.split("/").pop() || row.id,
+            row.title || "Untitled",
+            verification.sha256,
+            verification.sizeBytes,
+            verification.sniffedMime || "image/jpeg",
+            cleanPath,
+            verification.sniffedMime,
+            JSON.stringify(verification.checks),
+            nowIso,
+            row.uploaded_at || nowIso,
+            nowIso
+          )
+          .run();
+      } else {
+        await env.DB.prepare(`
+          UPDATE ingestion_jobs
+          SET content_hash = ?, byte_size = ?, mime_type = ?, sniffed_mime = ?,
+              checks_json = ?, verified_at = ?, updated_at = ?
+          WHERE job_id = ?
+        `)
+          .bind(
+            verification.sha256,
+            verification.sizeBytes,
+            verification.sniffedMime || "image/jpeg",
+            verification.sniffedMime,
+            JSON.stringify(verification.checks),
+            nowIso,
+            nowIso,
+            row.job_id
+          )
+          .run();
+      }
+
+      draftsVerified++;
+    } else {
+      draftsFailed++;
+      const reason = verification.rejectReason || "verification_failed";
+      rejectedByReason[reason] = (rejectedByReason[reason] || 0) + 1;
+
+      if (!row.job_id) {
+        const failedJobId = `job-syncfail-${crypto.randomUUID().slice(0, 12)}`;
+        await env.DB.prepare(`
+          INSERT OR IGNORE INTO ingestion_jobs (
+            job_id, idempotency_key, batch_id, meme_id, original_filename, title,
+            content_hash, byte_size, mime_type, media_type, upload_state, state,
+            storage_path, source, sniffed_mime, checks_json, reject_reason, matched_meme_id,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'image', 'failed', 'failed', ?, 'r2_sync', ?, ?, ?, ?, ?, ?)
+        `)
+          .bind(
+            failedJobId,
+            `syncfail-${row.id}`,
+            batchId,
+            row.id,
+            cleanPath.split("/").pop() || row.id,
+            row.title || "Untitled",
+            verification.sha256 || "unknown",
+            verification.sizeBytes,
+            verification.sniffedMime || "application/octet-stream",
+            cleanPath,
+            verification.sniffedMime || null,
+            JSON.stringify(verification.checks),
+            reason,
+            verification.matchedMemeId || null,
+            row.uploaded_at || nowIso,
+            nowIso
+          )
+          .run();
+      } else {
+        await env.DB.prepare(`
+          UPDATE ingestion_jobs
+          SET state = 'failed', upload_state = 'failed', reject_reason = ?,
+              matched_meme_id = ?, checks_json = ?, updated_at = ?
+          WHERE job_id = ?
+        `)
+          .bind(
+            reason,
+            verification.matchedMemeId || null,
+            JSON.stringify(verification.checks),
+            nowIso,
+            row.job_id
+          )
+          .run();
+      }
+    }
+  }
+
+  const remainingRes = await env.DB.prepare(COUNT_UNVERIFIED_DRAFTS_SQL)
+    .first<{ cnt: number }>()
+    .catch(() => ({ cnt: 0 }));
+  const unverifiedRemaining = Number(remainingRes?.cnt || 0);
+
+  return json({
+    success: true,
+    dry_run: false,
+    phase: "verify_drafts",
+    next_phase: unverifiedRemaining > 0 ? "verify_drafts" : "done",
+    added: 0,
+    rejected: draftsFailed,
+    rejected_by_reason: rejectedByReason,
+    skipped: 0,
+    deleted: 0,
+    drafts_verified: draftsVerified,
+    drafts_failed: draftsFailed,
+    unverified_drafts_remaining: unverifiedRemaining,
+    remaining_in_chunk: unverifiedRemaining,
+    has_more: unverifiedRemaining > 0,
+    next_cursor: null,
+    next_start_after: null,
+    duration_ms: Date.now() - startedAt
+  });
 };
