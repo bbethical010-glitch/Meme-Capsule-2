@@ -93,9 +93,9 @@ export async function decryptApiKey(encryptedStr: string, secretSeed: string): P
 
     const key = await deriveAesKey(secretSeed);
     const decryptedBuffer = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv },
+      { name: "AES-GCM", iv: iv as BufferSource },
       key,
-      ciphertext
+      ciphertext as BufferSource
     );
 
     const dec = new TextDecoder();

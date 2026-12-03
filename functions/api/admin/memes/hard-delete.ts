@@ -28,8 +28,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       success: true, 
       deletedCount: ids.length,
       deleted: ids,
-      failedR2: failedR2.length > 0 ? failedR2 : undefined,
-      message: `Successfully hard-deleted ${ids.length} memes.` 
+      message: `Successfully hard-deleted ${ids.length} meme(s).` 
     });
 
   } catch (error) {

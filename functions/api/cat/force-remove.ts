@@ -8,7 +8,7 @@
 import type { PagesFunction } from "../../_shared/pages";
 import { json, type Env } from "../../_shared/d1r2";
 import { requireAuth } from "../../_shared/catAuth";
-import { purgeMeme } from "../../_shared/corpus";
+import { hardRemoveMeme } from "../../_shared/forceRemove";
 
 interface ForceRemovePayload {
   meme_id?: string;
@@ -39,43 +39,27 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       .first<{ id: string }>();
     if (!meme) {
       const alreadyRemoved = await env.DB.prepare(
-        "SELECT r2_deleted FROM meme_force_removals WHERE meme_id = ?",
-      ).bind(memeId).first<{ r2_deleted: number }>();
+        "SELECT 1 as found FROM meme_purge_log WHERE meme_id = ? LIMIT 1",
+      ).bind(memeId).first<{ found: number }>().catch(() => null);
       if (alreadyRemoved) {
         return json({ success: true, meme_id: memeId, already_removed: true, r2_deleted: true });
       }
       return json({ error: "Meme not found" }, { status: 404 });
     }
 
-    // 8. Record audit log into meme_force_removals and permanently purge via purgeMeme
-    const now = new Date().toISOString();
     try {
-      await env.DB.prepare(`
-        INSERT INTO meme_force_removals 
-        (meme_id, title, image_url, storage_path, r2_key, removed_by, removed_by_name, reason, removed_at, r2_deleted)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-      `).bind(
+      const result = await hardRemoveMeme(
+        env,
         memeId,
-        meme.title || null,
-        meme.image_url || null,
-        meme.storage_path || null,
-        r2Key || null,
+        reason || `Manual Force Remove by ${user.display_name}`,
         user.id,
-        user.display_name,
-        reason,
-        now
-      ).run();
-
-      await purgeMeme(env, memeId, {
-        actor: user.id,
-        reason: `cat_force_remove: ${reason}`,
-        detail: JSON.stringify({ removed_by_name: user.display_name, r2_key: r2Key })
-      });
+        user.display_name
+      );
 
       return json({
         success: true,
         meme_id: memeId,
-        r2_deleted: true
+        r2_deleted: result.r2_deleted > 0
       });
     } catch (dbErr) {
       const errorMsg = dbErr instanceof Error ? dbErr.message : "Purge error";

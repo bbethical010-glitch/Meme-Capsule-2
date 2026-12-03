@@ -140,21 +140,24 @@ export async function scanGhosts(env: Env): Promise<GhostScanReport> {
     samples: classCSamples
   });
 
-  // Class (d): Ingestion jobs/batches stuck non-terminal >24h or pointing at missing memes
+  // Class (d): Orphaned or failed/un-uploaded ingestion jobs stuck non-terminal >24h
   let classDCount = 0;
   const classDSamples: Array<{ id: string; detail?: string }> = [];
 
   try {
     const stuckJobs = await env.DB.prepare(`
-      SELECT job_id, meme_id, state, created_at FROM ingestion_jobs
-      WHERE state IN ('queued', 'processing', 'retry_wait')
-        AND created_at < datetime('now', '-24 hours')
+      SELECT j.job_id, j.meme_id, j.state, j.created_at
+      FROM ingestion_jobs j
+      LEFT JOIN memes m ON j.meme_id = m.id
+      WHERE j.state IN ('queued', 'processing', 'retry_wait')
+        AND j.created_at < datetime('now', '-24 hours')
+        AND (m.id IS NULL OR (m.corpus_status = 'draft' AND j.upload_state != 'uploaded'))
       LIMIT 20
     `).all<{ job_id: string; meme_id: string; state: string; created_at: string }>();
 
     classDCount = stuckJobs.results?.length || 0;
     for (const j of stuckJobs.results || []) {
-      classDSamples.push({ id: j.job_id, detail: `Stuck job (${j.state}) created at ${j.created_at}` });
+      classDSamples.push({ id: j.job_id, detail: `Stuck orphan/incomplete job (${j.state}) created at ${j.created_at}` });
     }
   } catch {}
 
@@ -354,13 +357,15 @@ export async function purgeGhosts(
       `).run();
       deletedCount += res.meta?.changes || 0;
     } else if (classCode === "d") {
-      // Purge stuck jobs
+      // Purge only orphaned or un-uploaded stalled jobs >24h (never delete uploaded jobs belonging to active/archive/verified drafts)
       const res = await env.DB.prepare(`
         DELETE FROM ingestion_jobs
         WHERE job_id IN (
-          SELECT job_id FROM ingestion_jobs
-          WHERE state IN ('queued', 'processing', 'retry_wait')
-            AND created_at < datetime('now', '-24 hours')
+          SELECT j.job_id FROM ingestion_jobs j
+          LEFT JOIN memes m ON j.meme_id = m.id
+          WHERE j.state IN ('queued', 'processing', 'retry_wait')
+            AND j.created_at < datetime('now', '-24 hours')
+            AND (m.id IS NULL OR (m.corpus_status = 'draft' AND j.upload_state != 'uploaded'))
           LIMIT 50
         )
       `).run();

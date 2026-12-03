@@ -151,7 +151,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       );
     }
 
-    const data = await downstreamRes.json().catch(() => ({}));
+    const data = (await downstreamRes.json().catch(() => ({}))) as Record<string, any>;
 
     if (!downstreamRes.ok) {
       let errText =

@@ -23,7 +23,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
 
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const user = await requireAiJudgeAuth(request, env);
-  const body = await request.json().catch(() => ({} as Record<string, unknown>));
+  const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
   const provider = body.provider === "openai" ? "openai" : "nvidia";
   const model = typeof body.model === "string" && body.model.trim() ? body.model.trim() : provider === "openai" ? "gpt-4o-mini" : "meta/llama-3.2-11b-vision-instruct";
   const apiKey = typeof body.api_key === "string" ? body.api_key.trim() : "";

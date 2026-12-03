@@ -34,7 +34,7 @@ export async function fetchNextMeme(
 ): Promise<{
   meme: CurateMemeItem | null;
   memes?: CurateMemeItem[];
-  stats: { total: number; reviewed: number; remaining: number; current_index: number } | null;
+  stats: { total: number; reviewed: number; remaining: number; current_index: number; unverified_drafts?: number } | null;
 }> {
   const query = new URLSearchParams();
   if (filter) query.set("filter", filter);
