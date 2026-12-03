@@ -6,7 +6,7 @@ architecture: Cloudflare Pages + Functions + D1 (SQLite) + R2 Media CDN
 deployed_url: https://meme-capsule-eww.pages.dev
 mobile_companion_app: com.meme.capsule (v3.8 / versionCode 29; v3.7 / versionCode 28 on Google Play)
 web_companion_platform: https://memecapsule.wtf
-updated: 2026-11-22
+updated: 2026-12-03
 ---
 
 # Project State: Meme Capsule (Serverless Edge Backend & Curation Engine)
@@ -687,3 +687,23 @@ The single source of truth across all 3 codebases lives in `docs/MEME_CAPSULE_KN
   - 83 Vitest tests + 9 Node consensus tests passing (92/92 passing).
   - TypeScript type check (`tsc --noEmit`) and Vite production build (`npm run build`) passing 100% with zero errors.
   - Single state writer invariant satisfied with 0 violations.
+
+## 22. R2 Sync Pagination, Force Remove, AI Judge Queue & Blocked Archive Job Remediation (December 3, 2026)
+
+- **1. Root Causes Resolved**:
+  - **R2 Sync failure (`/api/admin/sync-r2`)**: Previously capped `listLimit` at 25 when non-dry-run, did not return/loop cursors across the Admin UI, lacked a `verify_drafts` second pass for existing unhashed drafts, and skipped full-bucket pagination on `dry_run`. Rebuilt `functions/api/admin/sync-r2.ts` with `500`-object R2 listing, safe `start_after` resumption (never skipping mid-page items when capping `MAX_INTAKE_PER_CALL = 6` / `MAX_VERIFY_PER_CALL = 5` to respect Cloudflare's 10ms Worker CPU budget), prefix filtering (`notification-content/`, `active-decks/`), and automatic Phase 2 verification of unhashed drafts; wired continuous cursor/phase looping in `src/admin/AdminApp.tsx` and `src/lib/adminApi.ts`.
+  - **Force Remove & Bulk Hard-Delete failures**: Fixed `ReferenceError: r2Key is not defined` and wrong column selection (`SELECT id`) + duplicate pre-insert in `functions/api/cat/force-remove.ts`, removed undefined `failedR2` in `functions/api/admin/memes/hard-delete.ts`, verified `functions/_shared/forceRemove.ts` delegates cleanly to `purgeMeme()` (R2 + 19 `DEPENDENT_CHILD_TABLES` + `meme_purge_log`), and fixed `functions/api/curate/super/integrity.ts` calling `purgeGhosts(env, { classes, confirm: true, actor })`. Added `tsconfig.functions.json` to `npm run build` (`tsc && tsc -p tsconfig.functions.json --noEmit && vite build`) so edge function type errors fail build-time CI immediately.
+  - **AI Judge Empty Queue ("ALL DONE IN THIS QUEUE!") & Verification Bugs**:
+    - Replaced broken `JOIN ingestion_jobs` + `m.status = 'draft'` in `functions/api/curate/next.ts` with `LEFT JOIN ingestion_jobs` + `m.corpus_status = 'draft' AND m.content_hash IS NOT NULL`, plus explicit `stats.unverified_drafts` reporting and warning banner in `src/curate/CurateApp.tsx` when unverified drafts exist (Option A).
+    - Fixed `functions/api/admin/intake/verify.ts` and `backfill.ts` (`j.id IS NULL` -> `j.job_id IS NULL`, ensured parent `ingestion_batches` row exists, replaced invalid `state = 'verified'` with `'queued'`, lowered default chunk limit to `5`).
+    - Fixed `functions/api/admin/intake/run-ai.ts` (real `ij.job_id`, removed void `if (transitioned)` check), `functions/api/curate/advisory-save.ts` (promotes `draft -> archive` even when `targetJobId` is null), and `functions/api/ai-judge/{next-meme,run/start,classify}.ts` (targets verified `corpus_status = 'draft'`, drops `review_later`, promotes evaluated memes to `archive`).
+  - **252 Blocked `archive` Memes & Human Queue Gate**:
+    - Extended `runLegacyDataMigration()` in `functions/_shared/corpus.ts` to reconcile stalled `uploaded` + `queued`/`processing`/`retry_wait` rows in `ingestion_jobs` for memes already past `draft` (`archive`, `active`, `conflict`, `excluded`) to `human_ready` (`actions.jobs_reconciled_human_ready`).
+    - Enforced strict `m.corpus_status = 'archive'` on Human `unreviewed`, `review_later`, and `batch` queues (and `m.corpus_status != 'draft'` on remaining Human tabs) in `functions/api/curate/next.ts`, and guarded `functions/_shared/ghosts.ts` Class `(d)` so valid uploaded `draft`/`archive` jobs are never pruned as zombies.
+
+- **2. Live Production State Verified (`https://meme-capsule-eww.pages.dev`)**:
+  - `POST /api/admin/corpus/migrate-legacy`: Reconciled all **252** blocked `archive` jobs (`221` queued + `31` retry_wait) to `human_ready` (`0` remain blocked).
+  - `POST /api/admin/sync-r2`: Indexed **587** new Wrangler CLI uploads from R2 into `DRAFT` (plus `2` rejected binary `duplicate`s, `4` skipped `notification-content/` assets; `3,176` total R2 objects accounted for, `ghost_count = 0`), and verified **356** existing legacy drafts (`content_hash` populated; `13` remaining unhashed drafts flagged in `ingestion_jobs` as `state = 'failed', reject_reason = 'duplicate'`).
+  - **Live 5-State Corpus Breakdown**: `draft: 956` (`943` hash-verified + `13` duplicate-flagged), `archive: 873` (all `873` `human_ready`), `active: 778`, `conflict: 0`, `excluded: 563`, **`total: 3,170`** (`integrity.ok: true`).
+  - **Verified Queues**: Live `/api/curate/next?filter=draft&include_stats=true` as `ai-judge` (`user-judge4`) now serves verified `draft` memes (`remaining: 938`, `reviewed: 873`, `unverified_drafts: 13`), while Human Judge 1 (`/api/curate/next?filter=unreviewed`) serves `archive` memes (`remaining: 832`).
+  - **Automated Verification**: `npm run build` (`tsc` + `tsconfig.functions.json` + `vite build`), `check-state-writers.ts` (0 violations), `tests/pipelineAuditFixes.test.ts`, and complete `npm test` suite (**12 test files / 97 Vitest tests + 9 Node consensus tests = 106/106 passing**).

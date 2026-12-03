@@ -1,4 +1,4 @@
-# MEME CAPSULE — MASTER KNOWLEDGE DOCUMENT & CANONICAL SYSTEM SPECIFICATION
+﻿# MEME CAPSULE — MASTER KNOWLEDGE DOCUMENT & CANONICAL SYSTEM SPECIFICATION
 ### The Definitive System Reference for Developers, AI Coding Agents, Curators, Product Teams & Marketers
 
 > **Document Type:** Canonical Master Architecture, Technical & Product Specification  
@@ -39,6 +39,8 @@
    - 3.12 [Critical Engineering Guardrails & Styling Gotchas (Tailwind v4)](#312-critical-engineering-guardrails--styling-gotchas-tailwind-v4)
    - 3.13 [Phase 1 Android Analytics Instrumentation (Offline SQLite Queue, Consent & Diagnostics)](#313-phase-1-android-analytics-instrumentation-offline-sqlite-queue-consent--diagnostics)
    - 3.14 [First-Class Settings Tab Architecture & Redesign (v3.8)](#314-first-class-settings-tab-architecture--redesign-v38)
+   - 3.15 [Firebase Cloud Messaging (FCM) Push Notifications Integration (`com.meme.capsule`)](#315-firebase-cloud-messaging-fcm-push-notifications-integration-commemecapsule)
+   - 3.16 [Card Stack Physics, Dynamic Aspect-Ratio Morphing & Brag Launch Media](#316-card-stack-physics-dynamic-aspect-ratio-morphing--brag-launch-media)
 4. [PART B: PROMOTIONAL, PRESS & WEB PLATFORM (`memecapsule.wtf`)](#4-part-b-promotional-press--web-platform-memecapsulewtf)
    - 4.1 [Platform Architecture, Modernized Stack & Static HTML Prerendering](#41-platform-architecture-modernized-stack--static-html-prerendering)
    - 4.2 [Interactive Live Drop Preview Simulator, Upfront 10-Meme FIFO Buffer & Quota Lockout Bumper](#42-interactive-live-drop-preview-simulator-upfront-10-meme-fifo-buffer--quota-lockout-bumper)
@@ -138,7 +140,7 @@ Modern internet culture is trapped inside social media feeds (Instagram, TikTok,
 - **Pro Tier In-App Purchase:** One-time upgrade (`remove_ads_forever` via `@capgo/native-purchases`) unlocking Zero Ads, Unlimited Vault, and permanent Triple Drop access.
 - **Multi-Judge Consensus & SuperAdmin Arbitration:** Human curation engine (`/curate`) with Layer 0 keyboard navigation and binding consensus arbitration.
 - **3-Tier D1 Status Partitioning (Migration 012):** Explicit separation of Active Capsule (111), Superadmin Excluded (53), and Uncurated Backlog (4,947) across database, APIs, and `/admin` UI.
-- **Admin Control Panel & SQL Runner (`/admin`):** Grouped Collection/Curation/Operations navigation, 5-metric top stats bar, dedicated `[EXCLUDED]` filter tab, R2 binary uploads, R2-to-D1 sync, SQL Playground, Push Notifications (including uploaded library deletion controls with schedule-link guards), responsive keyboard-accessible sidebar controls, and durable bulk image intake. The legacy Admin Analytics and Admin AI Categorisation views were retired in Phase 3; their retained backend contracts are separate from Android telemetry and notification workers.
+- **Admin Control Panel & SQL Runner (`/admin`):** Grouped Collection/Curation/Operations navigation, 5-metric top stats bar, dedicated `[EXCLUDED]` filter tab, R2 binary uploads, R2-to-D1 sync, SQL Playground, Push Notifications, responsive keyboard-accessible sidebar controls, and durable bulk image intake. The legacy Admin Analytics and Admin AI Categorisation views were retired in Phase 3; their retained backend contracts are separate from Android telemetry and notification workers.
 - **Token-Gated Safety Moderation (`/reports`):** Ingestion of user-flagged content (`POST /api/report`) with one-click soft-archival and `content_blacklist` enforcement.
 - **Multimodal AI Pre-Curator Loop (`/ai-judge`):** Gemini Vision and Python NVIDIA NIM Llama 3.2 11B Vision pipeline categorizing humor mechanisms, topics, and safety.
 
@@ -556,6 +558,14 @@ Settings was refactored from an ephemeral popup modal into an authentic first-cl
   - Implements notification reception and action listeners (`pushNotificationActionPerformed`), dispatching custom window events (`meme_capsule_push_action`) and supporting deep-link navigation into `'home'`, `'favorites'`, `'boards'`, or `'settings'`.
 - **Build Artifacts:** Debug APK (`meme-capsule-debug.apk`, 14MB), Release APK (`app-release.apk` / `meme-capsule-latest.apk`, 5.8MB), and Release AAB (`app-release.aab`, 7.7MB) generated and committed to `builds/`.
 
+### 3.16 Card Stack Physics, Dynamic Aspect-Ratio Morphing & Brag Launch Media
+- **Frontend Swiping & Morphing Architecture (`stack_card_machenism.md`):**
+  - Documented complete mathematical physics of the 4-card 3D perspective spring stack (`@use-gesture/react` + `@react-spring/web`).
+  - Outlined zero-jank image dimension pre-sniffing (`sniffImageDimensions`) with memory LRU cache and 220ms cubic-bezier dynamic canvas morphing without clipping or letterbox distortion.
+  - Added mobile resilience patterns including background resume hydration via `visibilitychange` and 2.5s decryption shimmer watchdogs.
+- **Product Launch Assets & Brag Workflow (`brag/`, `screenshots/`, `brag-final.mp4`):**
+  - Produced 30s 1080x1920 launch showcase video (`brag-final.mp4`) with synced cyberpunk music and 9-page visual asset documentation.
+
 ---
 
 ## 4. PART B: PROMOTIONAL, PRESS & WEB PLATFORM (`memecapsule.wtf`)
@@ -677,19 +687,17 @@ Located in `functions/api/contact.ts` and `src/components/ContactForm.tsx`:
 
 ### 5.1 Serverless Edge Infrastructure (Cloudflare Pages Functions)
 The backend is completely serverless, deployed on Cloudflare Pages (`https://meme-capsule-eww.pages.dev`):
-- **`GET /api/random-meme` and `GET /api/memes/random`**: Fetch a random approved D1/R2 meme with strict final-keep gating, up to 100 excluded IDs, `Access-Control-Allow-Origin: *`, JSON content type, and no-store/no-cache response headers. D1 errors are logged before the starter fallback is returned.
-- **Rollout status for random delivery and catalog fixes**: Deployed to production and verified at `https://meme-capsule-eww.pages.dev`. Both random routes returned reviewed D1/R2 memes and honored `?exclude=`; `/api/catalog` returned HTTP 200 with 762 entries. The live D1 random keys were rebalanced for all 762 eligible keep rows.
+- **`GET /api/random-meme`**: Fetches a random approved meme record from D1 with strict CORS headers (`Access-Control-Allow-Origin: *`).
 - **`GET /api/daily-meme`**: Deterministically selects the curated daily meme based on the current UTC date.
-- **Scheduled notification audit preview**: The separate `workers/notificationScheduler.ts` records delivery status, counts, errors, occurrence timestamps, content rotation telemetry, and (after Migration 030) the exact title/body snapshot selected for FCM. The Admin Scheduled Drops log filters by status, expands the latest 50 runs, and previews saved entry content; pre-migration runs may lack snapshots. Runs with zero active device targets are labeled `no_recipients`. Migration/Worker rollout remains pending.
-- **Legacy likes handlers (`/api/like`, `/api/likes`)**: Still reference `memes.likes_count`, which is absent from the live D1 schema; they require a separate storage decision and are not part of the random-delivery/catalog fixes.
+- **`POST /api/like`**: Atomically increments `likes_count` for a given meme ID in D1.
 - **`POST /api/events`**: Ingests batched telemetry events into the D1 event queue.
 - **`POST /api/report`**: Receives user safety reports and logs them in `meme_reports`.
 - **`/reports`**: Serves the standalone HTML/CSS moderation dashboard for reviewing flagged content.
-- **`/api/cat/*` & `/api/curate/*`**: Authenticated endpoints serving the multi-judge curation system, including compare-and-swap (CAS) canonical media editing (`/api/curate/media/edit`).
+- **`/api/cat/*` & `/api/curate/*`**: Authenticated endpoints serving the multi-judge curation system.
 - **`/api/admin/*`**: Token-protected administrative endpoints for storage syncing, SQL execution, retained analytics management, and durable bulk intake (`/api/admin/ingestion/*`).
 
 ### 5.2 Cloudflare D1 Database Schemas & 3-Tier Partitioning Architecture (Migration 012)
-Meme Capsule uses Cloudflare D1 (serverless SQLite). The repository schema has evolved through additive migrations to `030` (`d1/migrations/`). Migration `030_notification_delivery_content_snapshots.sql` stores exact sent title/body snapshots for notification delivery runs without changing the meme publication gate.
+Meme Capsule uses Cloudflare D1 (serverless SQLite). The repository schema has evolved through additive migrations to `025` (`d1/migrations/`). Migration `025_durable_meme_ingestion.sql` adds durable batch, item, and independent Judge 4/5 advisory-evaluation state without changing the publication gate.
 
 #### The 3-Tier Partitioning Architecture (`curation_status`):
 To prevent mixing rejected memes with uncurated backlog items, Migration 012 introduced the `curation_status` column on the `memes` table:
@@ -720,8 +728,8 @@ To prevent mixing rejected memes with uncurated backlog items, Migration 012 int
    - `status` (TEXT): Lifecycle state (`active`, `archived`, `draft`).
    - `is_active` (INTEGER): Public delivery flag (1 = active, 0 = inactive).
    - `curation_status` (TEXT DEFAULT NULL): Explicit editorial status (`keep`, `excluded`, `duplicate`, `review_later`, or `NULL` for uncurated backlog). Added in Migration 012.
-   - `random_key` (REAL): Indexed random selection helper, evenly spaced across the active keep pool by the authenticated rebalancing endpoint.
-   - `shown_count`, `share_count` (INTEGER). `likes_count` is not present in the live D1 `memes` schema; `/api/catalog` does not select it.
+   - `random_key` (REAL): Indexed random selection helper (`abs(random()) / 9223372036854775807.0`).
+   - `likes_count`, `shown_count`, `share_count` (INTEGER).
 2. **`meme_curation` (Judge Consensus Votes):**
    - `id` (INTEGER PRIMARY KEY AUTOINCREMENT), `meme_id` (TEXT), `curator_id` (TEXT), `corpus_status` (TEXT: `keep`, `excluded`, `duplicate`, `review_later`), `topics` (TEXT JSON), `tone` (TEXT), `humour_mechanisms` (TEXT JSON), `curator_note` (TEXT), `created_at` (DATETIME).
 3. **`meme_curation_final` (SuperAdmin Authoritative Resolutions):**
@@ -738,9 +746,6 @@ To prevent mixing rejected memes with uncurated backlog items, Migration 012 int
 ### 5.3 Object Storage & Media Delivery (Cloudflare R2 Bucket `memes`)
 - Media assets (WebP, JPEG, PNG, GIF, MP4) reside in Cloudflare R2 bucket `memes`.
 - Serves content publicly with **zero egress bandwidth charges**, edge caching, and high availability.
-- The production bucket CORS rule allows `GET`/`HEAD` from `https://localhost`,
-  `capacitor://localhost`, `https://memecapsule.wtf`, and the Pages deployment
-  origins; the two existing local HTTP development origins remain allowed.
 
 ### 5.4 Multi-Judge Consensus, AI-Judgement Review & Layer 0 Keyboard Curation (`/curate`, `/categorise`)
 Designed for rapid, high-volume evaluation. Curators (Judges 1, 2, 3) review memes pre-evaluated by offline AI models (AI Judges 4 & 5):
@@ -883,7 +888,6 @@ All three codebases share a unified **Neo-Brutalist Cyber-Arcade** design langua
 | **Edge Backend** | Token-Gated Moderation Dashboard (`/reports`)| `[IMPLEMENTED]` | `functions/reports.ts` (Archive & Blacklist actions) |
 | **Edge Backend** | Multimodal AI Pre-Curator Loop (`/ai-judge`)| `[IMPLEMENTED]` | Gemini Vision API & NVIDIA NIM Llama 3.2 Vision runner |
 | **Edge Backend** | Telemetry Recalculation Engine | `[IMPLEMENTED]` | `functions/api/admin/analytics/recalculate.ts` |
-| **Edge Backend** | Human-Judge Image Editor & CAS Media Replacement (`/curate`) | `[IMPLEMENTED]` | `src/curate/editor/*`, `functions/api/curate/media/edit.ts`, `media_operations` audit logging |
 | **Discontinued UI** | Legacy Pastel Landing UI (`App.tsx`) | `[REMOVED]` | Removed from backend repo; default route `/` is `/curate` |
 | **Discontinued Web** | Giscus / Formspree Contact Dependencies | `[REMOVED]` | Migrated to Cloudflare Pages Functions + Resend API |
 | **Discontinued Web** | Stacking Card Scroll Animation | `[REVERTED]` | Replaced with authentic Kage scroll reveal |
