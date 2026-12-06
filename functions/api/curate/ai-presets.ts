@@ -5,16 +5,14 @@
  *
  * Dedicated AI model presets endpoint isolated strictly per individual judge.
  * - Merges presets sharing common providers/credentials into unified Provider Presets.
- * - Masks API keys on GET if the judge has an API encryption password set.
- * - Secure reveal action protected by judge's API encryption password.
- * - Protects preset creation, deletion, and credential modifications from unauthorized account sharers.
- * - Allows model switching, model additions, and AI evaluations seamlessly without requiring passwords.
+ * - Returns decrypted API keys cleanly for authenticated judges without password locking.
+ * - Allows creating, editing, viewing, model switching, and deleting presets directly.
  */
 
 import type { PagesFunction } from "../../_shared/pages";
 import { json, handleD1Error, type Env } from "../../_shared/d1r2";
-import { requireAuth, verifyPassword } from "../../_shared/catAuth";
-import { ensureCurationTables, ensureApiPasswordColumn } from "../../_shared/curateDb";
+import { requireAuth } from "../../_shared/catAuth";
+import { ensureCurationTables } from "../../_shared/curateDb";
 import { encryptApiKey, decryptApiKey } from "../../_shared/crypto";
 
 interface SavePresetPayload {
@@ -70,16 +68,9 @@ const getCleanProviderName = (provider: string, existingName?: string): string =
 
 export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   try {
-    await ensureApiPasswordColumn(env.DB);
     await ensureCurationTables(env.DB);
     const sessionUser = await requireAuth(request, env);
     const secretSeed = env.ADMIN_API_TOKEN || "meme-capsule-secret-token";
-
-    // Check if this judge has set a private API Encryption Password
-    const userRow = await env.DB.prepare(
-      "SELECT api_password_hash FROM cat_users WHERE id = ?"
-    ).bind(sessionUser.id).first<{ api_password_hash: string | null }>();
-    const hasApiPassword = Boolean(userRow?.api_password_hash);
 
     const results = await env.DB.prepare(`
       SELECT id, preset_name, provider, base_url, api_key, model, settings, created_at, updated_at
@@ -90,7 +81,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
 
     const rawRows = results.results || [];
     if (rawRows.length === 0) {
-      return json({ success: true, presets: [], has_api_password: hasApiPassword });
+      return json({ success: true, presets: [], has_api_password: false });
     }
 
     // Decrypt API keys and parse settings
@@ -186,20 +177,17 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
       }
     }
 
-    // Mask the raw API key if this judge has an API encryption password configured
-    // This prevents the real secret key from appearing in the DevTools Network response or DOM Elements
     const sanitizedPresets = mergedPresets.map((p) => {
       const hasKey = Boolean(p.api_key && p.api_key.trim());
-      const isMasked = hasApiPassword && hasKey;
       return {
         ...p,
-        api_key: isMasked ? "••••••••••••••••••••••••••••••••" : p.api_key,
+        api_key: p.api_key || "",
         has_api_key: hasKey,
-        is_key_masked: isMasked
+        is_key_masked: false
       };
     });
 
-    return json({ success: true, presets: sanitizedPresets, has_api_password: hasApiPassword });
+    return json({ success: true, presets: sanitizedPresets, has_api_password: false });
   } catch (err: unknown) {
     return handleD1Error(err, "Error retrieving presets");
   }
@@ -207,34 +195,15 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
 
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   try {
-    await ensureApiPasswordColumn(env.DB);
     await ensureCurationTables(env.DB);
     const sessionUser = await requireAuth(request, env);
     const secretSeed = env.ADMIN_API_TOKEN || "meme-capsule-secret-token";
 
     const body = (await request.json().catch(() => ({}))) as SavePresetPayload;
 
-    // Check judge's API encryption password status
-    const userRow = await env.DB.prepare(
-      "SELECT api_password_hash FROM cat_users WHERE id = ?"
-    ).bind(sessionUser.id).first<{ api_password_hash: string | null }>();
-    const hasApiPassword = Boolean(userRow?.api_password_hash);
-
-    // ACTION: Reveal plaintext API key (Requires verified API encryption password)
+    // Optional legacy reveal-key action returns decrypted key directly
     if (body.action === "reveal-key") {
       const presetId = (body.id || "").trim();
-      const enteredPassword = (body.api_password || "").trim();
-
-      if (hasApiPassword) {
-        if (!enteredPassword) {
-          return json({ error: "API encryption password is required to reveal key.", valid: false }, { status: 400 });
-        }
-        const isValid = await verifyPassword(enteredPassword, userRow!.api_password_hash!);
-        if (!isValid) {
-          return json({ error: "Incorrect API encryption password.", valid: false }, { status: 401 });
-        }
-      }
-
       const targetPreset = await env.DB.prepare(
         "SELECT api_key FROM cat_judge_ai_presets WHERE id = ? AND user_id = ?"
       ).bind(presetId, sessionUser.id).first<{ api_key: string }>();
@@ -245,20 +214,6 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
       const decryptedKey = await decryptApiKey(targetPreset.api_key || "", secretSeed);
       return json({ success: true, api_key: decryptedKey });
-    }
-
-    const isOnlyAddingModel = body.action === "add-model";
-
-    // Permission enforcement: Creating a new preset or reconfiguring requires API encryption password if configured
-    if (hasApiPassword && !isOnlyAddingModel) {
-      const enteredPassword = (body.api_password || "").trim() || request.headers.get("X-Api-Password") || "";
-      const isValid = await verifyPassword(enteredPassword, userRow!.api_password_hash!);
-      if (!isValid) {
-        return json({
-          error: "API encryption password required to create or modify presets.",
-          requiresPassword: true
-        }, { status: 401 });
-      }
     }
 
     const provider = (body.provider || "custom").trim();
@@ -313,7 +268,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         WHERE id = ? AND user_id = ?
       `).bind(presetName, provider, baseUrl, storedApiKey, model, settingsStr, now, body.id, sessionUser.id).run();
 
-      const returnKey = hasApiPassword ? "••••••••••••••••••••••••••••••••" : (rawApiKey || (await decryptApiKey(storedApiKey, secretSeed)));
+      const returnKey = rawApiKey && !isMaskedKey ? rawApiKey : await decryptApiKey(storedApiKey, secretSeed);
 
       return json({
         success: true,
@@ -325,7 +280,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           base_url: baseUrl,
           api_key: returnKey,
           has_api_key: Boolean(storedApiKey),
-          is_key_masked: hasApiPassword,
+          is_key_masked: false,
           model,
           models,
           settings: settingsObj,
@@ -367,7 +322,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         WHERE id = ? AND user_id = ?
       `).bind(presetName, model, JSON.stringify(updatedSettings), storedApiKey, now, existingId, sessionUser.id).run();
 
-      const returnKey = hasApiPassword ? "••••••••••••••••••••••••••••••••" : (rawApiKey || (await decryptApiKey(storedApiKey, secretSeed)));
+      const returnKey = rawApiKey && !isMaskedKey ? rawApiKey : await decryptApiKey(storedApiKey, secretSeed);
 
       return json({
         success: true,
@@ -379,7 +334,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           base_url: baseUrl,
           api_key: returnKey,
           has_api_key: Boolean(storedApiKey),
-          is_key_masked: hasApiPassword,
+          is_key_masked: false,
           model,
           models: existingModels,
           settings: updatedSettings,
@@ -410,8 +365,6 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       now
     ).run();
 
-    const returnKey = hasApiPassword ? "••••••••••••••••••••••••••••••••" : rawApiKey;
-
     return json({
       success: true,
       preset: {
@@ -420,9 +373,9 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         preset_name: presetName,
         provider,
         base_url: baseUrl,
-        api_key: returnKey,
+        api_key: rawApiKey,
         has_api_key: Boolean(storedApiKey),
-        is_key_masked: hasApiPassword,
+        is_key_masked: false,
         model,
         models,
         settings: settingsObj,
@@ -437,7 +390,6 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
 export const onRequestDelete: PagesFunction<Env> = async ({ request, env }) => {
   try {
-    await ensureApiPasswordColumn(env.DB);
     await ensureCurationTables(env.DB);
     const sessionUser = await requireAuth(request, env);
 
@@ -447,24 +399,6 @@ export const onRequestDelete: PagesFunction<Env> = async ({ request, env }) => {
 
     if (!presetId) {
       return json({ error: "Preset id parameter is required." }, { status: 400 });
-    }
-
-    // Check judge's API encryption password status
-    const userRow = await env.DB.prepare(
-      "SELECT api_password_hash FROM cat_users WHERE id = ?"
-    ).bind(sessionUser.id).first<{ api_password_hash: string | null }>();
-    const hasApiPassword = Boolean(userRow?.api_password_hash);
-
-    // Permission enforcement: Deleting an entire preset requires API encryption password if configured
-    if (hasApiPassword && !modelToDelete) {
-      const enteredPassword = request.headers.get("X-Api-Password") || url.searchParams.get("api_password") || "";
-      const isValid = await verifyPassword(enteredPassword, userRow!.api_password_hash!);
-      if (!isValid) {
-        return json({
-          error: "API encryption password required to delete presets.",
-          requiresPassword: true
-        }, { status: 401 });
-      }
     }
 
     const existing = await env.DB.prepare(`

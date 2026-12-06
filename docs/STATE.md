@@ -24,6 +24,8 @@ This repository serves as the **Serverless Edge Backend, Multi-Judge Curation En
    - Prevented historical Sept 2026 `meme_curation` rows for `user-judge4` on `draft` memes from locking AI Judge behind `"MEME ALREADY CURATED"` (returning `curation: null` on AI queues while preserving historical hints in `ai_judgements.judge4` without deleting D1 data).
    - Added tie-safe keyset cursoring `(m.uploaded_at, m.id)` + `exclude_ids` filtering in `/api/curate/next` and `pendingApprovalIdsRef` in `CurateApp.tsx` so async votes and buffered prefetch never wrap back onto just-curated memes.
    - Wired browser AI loop errors (`useAiJudgeLoop.ts`) through `POST /api/curate/advisory-save` (`status: 'failed'`) so AI failures persist on `ingestion_ai_evaluations` and can be inspected and retried individually or in bulk from `/api/curate/failures`.
+3. **Removed API Encryption Password Lock from AI Judge Console**:
+   - Removed the API encryption password prompt (`API ENCRYPTION PASSWORD REQUIRED`), `ENCRYPTED (PROTECTED)` lock/masking UI, and password checks in `AiJudgeConsole.tsx`, `CurateAccountModal.tsx`, `/api/curate/ai-presets`, and `/api/curate/account` while preserving all existing D1 presets, stored API keys, and schema columns intact.
 
 ### Earlier Critical Fixes (Corpus Restructure v2 Stabilization):
 1. **Machine 7: The Recycling Furnace — Ghost Row Purge & R2 Physical Reconciliation**:

@@ -56,7 +56,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
         role: user.role,
         created_at: user.created_at,
         last_login_at: user.last_login_at,
-        has_api_password: Boolean(user.has_api_password)
+        has_api_password: false
       }
     });
   } catch (err: unknown) {
@@ -180,7 +180,7 @@ export const onRequestPut: PagesFunction<Env> = async ({ request, env }) => {
         username: finalUsername,
         display_name: finalDisplayName,
         role: currentUser.role,
-        has_api_password: Boolean(finalApiPasswordHash)
+        has_api_password: false
       },
       message: "Account updated successfully."
     });
@@ -201,26 +201,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     };
 
     if (body.action === "verify-api-password") {
-      const enteredPassword = (body.api_password || "").trim();
-      const user = await env.DB.prepare(`
-        SELECT api_password_hash FROM cat_users WHERE id = ?
-      `).bind(sessionUser.id).first<{ api_password_hash: string | null }>();
-
-      if (!user?.api_password_hash) {
-        // No password configured yet -> automatically valid
-        return json({ success: true, valid: true, hasPassword: false });
-      }
-
-      if (!enteredPassword) {
-        return json({ error: "API encryption password is required.", valid: false }, { status: 400 });
-      }
-
-      const isValid = await verifyPassword(enteredPassword, user.api_password_hash);
-      if (!isValid) {
-        return json({ error: "Incorrect API encryption password.", valid: false }, { status: 401 });
-      }
-
-      return json({ success: true, valid: true, hasPassword: true });
+      return json({ success: true, valid: true, hasPassword: false });
     }
 
     return json({ error: "Unsupported action." }, { status: 400 });
