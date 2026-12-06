@@ -6,7 +6,7 @@ architecture: Cloudflare Pages + Functions + D1 (SQLite) + R2 Media CDN
 deployed_url: https://meme-capsule-eww.pages.dev
 mobile_companion_app: com.meme.capsule (v3.8 / versionCode 29; v3.7 / versionCode 28 on Google Play)
 web_companion_platform: https://memecapsule.wtf
-updated: 2026-12-03
+updated: 2026-12-06
 ---
 
 # Project State: Meme Capsule (Serverless Edge Backend & Curation Engine)
@@ -15,7 +15,17 @@ updated: 2026-12-03
 
 This repository serves as the **Serverless Edge Backend, Multi-Judge Curation Engine, Moderation Hub, and Administration Portal** for the Meme Capsule ecosystem. It is deployed on Cloudflare Pages at `https://meme-capsule-eww.pages.dev`.
 
-### Recent Critical Fixes (Corpus Restructure v2 Stabilization):
+### Recent Critical Fixes (Curation Counter, Queue & Failures Synchronization):
+1. **Unified Counter Alignment (`getCorpusSummary`, `/api/curate/next`, `/api/curate/batches`)**:
+   - Fixed the AI Judge Draft Queue counter (`1309 / 1590`) to stop mixing lifetime historical `archive`/`active` evaluations into the queue denominator; the header now shows **`{remaining} AWAITING AI`** plus a clickable **`{failed} FAILURES`** badge and modal (`GET/POST /api/curate/failures`), while **Batches Queue** (`ai_remaining`, `ai_failed`) sums 1:1 with the active Draft Queue (`281 awaiting AI · 13 failed`).
+   - Added `draft_breakdown` (`ready`, `failed`, `force_removed`) and `archive_breakdown` (`ready`, `force_removed`) to `getCorpusSummary()` and `CorpusCategoryCards.tsx` while keeping `draft + archive + active + conflict + excluded = total` intact (`integrity.ok === true`).
+   - Aligned Human Judge `queue_left` and `/api/curate/next` (`remaining`, `pool_total`, `reviewed` within live `archive`) so Human Judges 1/2/3 match Admin Dashboard 1:1, and removed the legacy `m.curation_status IS NULL` filter so unfinalized 2-vote archive memes are reachable.
+2. **Eliminated False `"MEME ALREADY CURATED"` Queue Locks & Repeat Loops**:
+   - Prevented historical Sept 2026 `meme_curation` rows for `user-judge4` on `draft` memes from locking AI Judge behind `"MEME ALREADY CURATED"` (returning `curation: null` on AI queues while preserving historical hints in `ai_judgements.judge4` without deleting D1 data).
+   - Added tie-safe keyset cursoring `(m.uploaded_at, m.id)` + `exclude_ids` filtering in `/api/curate/next` and `pendingApprovalIdsRef` in `CurateApp.tsx` so async votes and buffered prefetch never wrap back onto just-curated memes.
+   - Wired browser AI loop errors (`useAiJudgeLoop.ts`) through `POST /api/curate/advisory-save` (`status: 'failed'`) so AI failures persist on `ingestion_ai_evaluations` and can be inspected and retried individually or in bulk from `/api/curate/failures`.
+
+### Earlier Critical Fixes (Corpus Restructure v2 Stabilization):
 1. **Machine 7: The Recycling Furnace — Ghost Row Purge & R2 Physical Reconciliation**:
    - **Root Cause of D1 (5,503) vs R2 (2.65k) Discrepancy**: Live audits revealed 939 `intake-%` rows and ~1,900 legacy draft rows in D1 whose corresponding media files in R2 return HTTP 404 (files were never retained or were removed during earlier cleanup batches).
    - **Thumbnail Sluggishness & Connection Pool Freezing**: Attempting to load 40+ non-existent images on page load saturated browser connection queues (6 concurrent TCP connections per origin), delaying valid active meme image loading.

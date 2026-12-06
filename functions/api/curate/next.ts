@@ -175,6 +175,15 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     const direction = url.searchParams.get("direction") || "next";
     const includeStats = url.searchParams.get("include_stats") === "true";
     const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") || "1", 10), 1), 10);
+    const excludeIds = (url.searchParams.get("exclude_ids") || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 50);
+    const excludeWhere =
+      excludeIds.length > 0
+        ? `AND m.id NOT IN (${excludeIds.map(() => "?").join(", ")})`
+        : "";
     const publicBase = (env.R2_PUBLIC_URL || "").replace(/\/+$/, "");
 
     const hasBatch = filter === "batch" && Boolean(batchId);
@@ -189,7 +198,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     const aiNotEvaluatedWhere = ingestionReady
       ? `AND NOT EXISTS (
            SELECT 1 FROM ingestion_ai_evaluations aie
-           WHERE aie.meme_id = m.id AND aie.judge_key = ? AND aie.state = 'succeeded'
+           WHERE aie.meme_id = m.id AND aie.judge_key = ? AND aie.state IN ('succeeded', 'failed')
          )`
       : "";
 
@@ -215,41 +224,90 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
       remaining: number;
       current_index: number;
       unverified_drafts?: number;
+      failed?: number;
+      pool_total?: number;
+      lifetime_reviewed?: number;
+      mode?: "ai" | "human";
     } | null = null;
 
     if (includeStats) {
       let total = 0;
       let reviewed = 0;
+      let remaining = 0;
       let unverifiedDrafts = 0;
+      let failedCount = 0;
+      let poolTotal = 0;
+      let lifetimeReviewed = 0;
 
       if (isAiJudge) {
         if (hasBatch) {
           try {
-            const batchTotalRes = await env.DB.prepare(`
-              SELECT COUNT(1) as cnt FROM ingestion_jobs
-              WHERE batch_id = ? AND upload_state = 'uploaded'
-                AND (duplicate_of_job_id IS NULL OR duplicate_of_job_id LIKE 'replace:%')
-            `).bind(batchId).first<{ cnt: number }>();
-            total = batchTotalRes?.cnt ?? 0;
+            const batchPendingRes = await env.DB.prepare(`
+              SELECT COUNT(DISTINCT m.id) as cnt
+              ${AI_QUERY_FROM}
+            `).bind(...(ingestionReady ? [userId, judgeKey, batchId] : [userId])).first<{ cnt: number }>();
+            remaining = batchPendingRes?.cnt ?? 0;
 
-            const batchRevRes = await env.DB.prepare(`
-              SELECT COUNT(1) as cnt FROM ingestion_ai_evaluations aie
-              JOIN ingestion_jobs ij ON aie.job_id = ij.job_id
-              WHERE ij.batch_id = ? AND aie.judge_key = ? AND aie.state = 'succeeded'
-            `).bind(batchId, judgeKey).first<{ cnt: number }>();
-            reviewed = batchRevRes?.cnt ?? 0;
+            const batchFailedRes = ingestionReady
+              ? await env.DB.prepare(`
+                  SELECT COUNT(DISTINCT m.id) as cnt
+                  FROM memes m
+                  JOIN ingestion_jobs ij ON m.id = ij.meme_id
+                  LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
+                  WHERE ij.batch_id = ?
+                    AND m.corpus_status = 'draft'
+                    AND fr.meme_id IS NULL
+                    AND (
+                      m.content_hash IS NULL
+                      OR ij.state = 'failed'
+                      OR ij.upload_state = 'failed'
+                      OR EXISTS (
+                        SELECT 1 FROM ingestion_ai_evaluations aie
+                        WHERE aie.meme_id = m.id AND aie.judge_key = ? AND aie.state = 'failed'
+                      )
+                    )
+                `).bind(batchId, judgeKey).first<{ cnt: number }>()
+              : null;
+            failedCount = batchFailedRes?.cnt ?? 0;
+
+            const batchUnverifiedRes = await env.DB.prepare(`
+              SELECT COUNT(DISTINCT m.id) as cnt
+              FROM memes m
+              JOIN ingestion_jobs ij ON m.id = ij.meme_id
+              LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
+              WHERE ij.batch_id = ?
+                AND m.corpus_status = 'draft'
+                AND m.content_hash IS NULL
+                AND fr.meme_id IS NULL
+            `).bind(batchId).first<{ cnt: number }>();
+            unverifiedDrafts = batchUnverifiedRes?.cnt ?? 0;
+
+            const batchRevRes = ingestionReady
+              ? await env.DB.prepare(`
+                  SELECT COUNT(DISTINCT aie.meme_id) as cnt
+                  FROM ingestion_ai_evaluations aie
+                  JOIN ingestion_jobs ij ON aie.job_id = ij.job_id
+                  WHERE ij.batch_id = ? AND aie.judge_key = ? AND aie.state = 'succeeded'
+                `).bind(batchId, judgeKey).first<{ cnt: number }>()
+              : null;
+            lifetimeReviewed = batchRevRes?.cnt ?? 0;
+            reviewed = lifetimeReviewed;
+            poolTotal = remaining;
+            total = remaining + reviewed;
           } catch {
             total = 0;
             reviewed = 0;
+            remaining = 0;
+            failedCount = 0;
           }
         } else {
           try {
             const pendingBindParams: any[] = ingestionReady ? [userId, judgeKey] : [userId];
             const draftPendingRes = await env.DB.prepare(`
-              SELECT COUNT(1) as cnt
+              SELECT COUNT(DISTINCT m.id) as cnt
               ${AI_QUERY_FROM}
             `).bind(...pendingBindParams).first<{ cnt: number }>();
-            const pendingCount = draftPendingRes?.cnt ?? 0;
+            remaining = draftPendingRes?.cnt ?? 0;
 
             const unverifiedRes = await env.DB.prepare(`
               SELECT COUNT(1) as cnt FROM memes m
@@ -260,50 +318,98 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
             `).first<{ cnt: number }>();
             unverifiedDrafts = unverifiedRes?.cnt ?? 0;
 
+            const draftFailedRes = ingestionReady
+              ? await env.DB.prepare(`
+                  SELECT COUNT(DISTINCT m.id) as cnt
+                  FROM memes m
+                  LEFT JOIN ingestion_jobs ij ON m.id = ij.meme_id
+                  LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
+                  WHERE m.corpus_status = 'draft'
+                    AND fr.meme_id IS NULL
+                    AND (
+                      m.content_hash IS NULL
+                      OR ij.state = 'failed'
+                      OR ij.upload_state = 'failed'
+                      OR EXISTS (
+                        SELECT 1 FROM ingestion_ai_evaluations aie
+                        WHERE aie.meme_id = m.id AND aie.judge_key = ? AND aie.state = 'failed'
+                      )
+                    )
+                `).bind(judgeKey).first<{ cnt: number }>()
+              : null;
+            failedCount = draftFailedRes?.cnt ?? unverifiedDrafts;
+
             const draftRevRes = ingestionReady
               ? await env.DB.prepare(`
-                  SELECT COUNT(1) as cnt FROM ingestion_ai_evaluations aie
+                  SELECT COUNT(DISTINCT meme_id) as cnt FROM ingestion_ai_evaluations aie
                   WHERE aie.judge_key = ? AND aie.state = 'succeeded'
                 `).bind(judgeKey).first<{ cnt: number }>()
               : await env.DB.prepare(`
                   SELECT COUNT(1) as cnt FROM meme_curation
                   WHERE user_id = ? AND corpus_status IS NOT NULL
                 `).bind(userId).first<{ cnt: number }>();
-            reviewed = draftRevRes?.cnt ?? 0;
-            total = pendingCount + reviewed;
+            lifetimeReviewed = draftRevRes?.cnt ?? 0;
+            reviewed = 0;
+            poolTotal = remaining;
+            total = remaining;
           } catch {
             total = 0;
             reviewed = 0;
+            remaining = 0;
+            failedCount = 0;
             unverifiedDrafts = 0;
           }
         }
       } else {
         if (hasBatch) {
           try {
-            const batchTotalRes = await env.DB.prepare(`
-              SELECT COUNT(1) as cnt FROM memes m
-              JOIN ingestion_jobs ij ON m.id = ij.meme_id
-              LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
-              WHERE ij.batch_id = ?
-                AND m.corpus_status != 'draft'
-                AND fr.meme_id IS NULL
-                AND (ij.duplicate_of_job_id IS NULL OR ij.duplicate_of_job_id LIKE 'replace:%')
-            `).bind(batchId).first<{ cnt: number }>();
-            total = batchTotalRes?.cnt ?? 0;
-
-            const batchRevRes = await env.DB.prepare(`
-              SELECT COUNT(1) as cnt FROM meme_curation c
-              JOIN ingestion_jobs ij ON c.meme_id = ij.meme_id
-              WHERE ij.batch_id = ? AND c.user_id = ?
-            `).bind(batchId, userId).first<{ cnt: number }>();
-            reviewed = batchRevRes?.cnt ?? 0;
+            const [batchPoolRes, batchRemainingRes, batchRevRes] = await Promise.all([
+              env.DB.prepare(`
+                SELECT COUNT(DISTINCT m.id) as cnt
+                FROM memes m
+                JOIN ingestion_jobs ij ON m.id = ij.meme_id
+                LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
+                LEFT JOIN meme_curation_final mcf ON m.id = mcf.meme_id
+                WHERE ij.batch_id = ?
+                  AND m.corpus_status = 'archive'
+                  AND fr.meme_id IS NULL
+                  AND ij.state = 'human_ready'
+                  AND mcf.corpus_status IS NULL
+              `).bind(batchId).first<{ cnt: number }>(),
+              env.DB.prepare(`
+                SELECT COUNT(DISTINCT m.id) as cnt
+                FROM memes m
+                JOIN ingestion_jobs ij ON m.id = ij.meme_id
+                LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
+                LEFT JOIN meme_curation c ON m.id = c.meme_id AND c.user_id = ?
+                LEFT JOIN meme_curation_final mcf ON m.id = mcf.meme_id
+                WHERE ij.batch_id = ?
+                  AND m.corpus_status = 'archive'
+                  AND fr.meme_id IS NULL
+                  AND ij.state = 'human_ready'
+                  AND mcf.corpus_status IS NULL
+                  AND c.corpus_status IS NULL
+              `).bind(userId, batchId).first<{ cnt: number }>(),
+              env.DB.prepare(`
+                SELECT COUNT(DISTINCT c.meme_id) as cnt
+                FROM meme_curation c
+                JOIN ingestion_jobs ij ON c.meme_id = ij.meme_id
+                WHERE ij.batch_id = ? AND c.user_id = ?
+              `).bind(batchId, userId).first<{ cnt: number }>()
+            ]);
+            poolTotal = batchPoolRes?.cnt ?? 0;
+            remaining = batchRemainingRes?.cnt ?? 0;
+            reviewed = Math.max(0, poolTotal - remaining);
+            lifetimeReviewed = batchRevRes?.cnt ?? 0;
+            total = poolTotal;
           } catch {
             total = 0;
             reviewed = 0;
+            remaining = 0;
           }
         } else {
           try {
-            const [reviewedRes, forceUserRes, remainingRes] = await Promise.all([
+            const [reviewedRes, forceUserRes, poolTotalRes, remainingRes] = await Promise.all([
               env.DB.prepare(
                 "SELECT COUNT(1) as cnt FROM meme_curation WHERE user_id = ?"
               ).bind(userId).first<{ cnt: number }>(),
@@ -311,7 +417,18 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
                 "SELECT COUNT(1) as cnt FROM meme_force_removals WHERE removed_by = ?"
               ).bind(userId).first<{ cnt: number }>().catch(() => null),
               env.DB.prepare(`
-                SELECT COUNT(1) as cnt
+                SELECT COUNT(DISTINCT m.id) as cnt
+                FROM memes m
+                LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
+                LEFT JOIN meme_curation_final mcf ON m.id = mcf.meme_id
+                ${intakeJoin}
+                WHERE fr.meme_id IS NULL
+                  AND m.corpus_status = 'archive'
+                  ${intakeWhere}
+                  AND mcf.corpus_status IS NULL
+              `).first<{ cnt: number }>(),
+              env.DB.prepare(`
+                SELECT COUNT(DISTINCT m.id) as cnt
                 FROM memes m
                 LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
                 LEFT JOIN meme_curation c ON m.id = c.meme_id AND c.user_id = ?
@@ -322,27 +439,31 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
                   ${intakeWhere}
                   AND c.corpus_status IS NULL
                   AND mcf.corpus_status IS NULL
-                  AND m.curation_status IS NULL
               `).bind(userId).first<{ cnt: number }>()
             ]);
 
-            reviewed = (reviewedRes?.cnt ?? 0) + (forceUserRes?.cnt ?? 0);
-            const remainingHuman = remainingRes?.cnt ?? 0;
-            total = reviewed + remainingHuman;
+            lifetimeReviewed = (reviewedRes?.cnt ?? 0) + (forceUserRes?.cnt ?? 0);
+            poolTotal = poolTotalRes?.cnt ?? 0;
+            remaining = remainingRes?.cnt ?? 0;
+            reviewed = Math.max(0, poolTotal - remaining);
+            total = poolTotal;
           } catch {
             reviewed = 0;
             total = 0;
+            remaining = 0;
           }
         }
       }
 
-      const remaining = Math.max(0, total - reviewed);
       statsResponse = {
         total,
         reviewed,
         remaining,
         current_index: reviewed + 1,
-        ...(isAiJudge ? { unverified_drafts: unverifiedDrafts } : {})
+        mode: isAiJudge ? "ai" : "human",
+        pool_total: poolTotal,
+        lifetime_reviewed: lifetimeReviewed,
+        ...(isAiJudge ? { unverified_drafts: unverifiedDrafts, failed: failedCount } : {})
       };
     }
 
@@ -373,30 +494,40 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
           const prevRes = await env.DB.prepare(`
             SELECT ${SELECT_COLUMNS}
             ${AI_QUERY_FROM}
-              AND m.uploaded_at < ?
-            ORDER BY m.uploaded_at DESC
+              AND (m.uploaded_at < ? OR (m.uploaded_at = ? AND m.id < ?))
+            ORDER BY m.uploaded_at DESC, m.id DESC
             LIMIT 1
-          `).bind(...aiBaseParams, currentUploadedAt).all<MemeRow>();
+          `).bind(...aiBaseParams, currentUploadedAt, currentUploadedAt, currentId).all<MemeRow>();
           targetRows = prevRes.results || [];
         } else {
           const nextRes = await env.DB.prepare(`
             SELECT ${SELECT_COLUMNS}
             ${AI_QUERY_FROM}
-              AND m.uploaded_at > ?
-            ORDER BY m.uploaded_at ASC
+              ${excludeWhere}
+              AND (m.uploaded_at > ? OR (m.uploaded_at = ? AND m.id > ?))
+            ORDER BY m.uploaded_at ASC, m.id ASC
             LIMIT ${limit}
-          `).bind(...aiBaseParams, currentUploadedAt).all<MemeRow>();
+          `).bind(...aiBaseParams, ...excludeIds, currentUploadedAt, currentUploadedAt, currentId).all<MemeRow>();
           targetRows = nextRes.results || [];
         }
       }
 
-      if (targetRows.length === 0) {
+      // Deduplicate rows if an ingestion_jobs left join matched multiple rows per meme
+    const seenIds = new Set<string>();
+    targetRows = targetRows.filter((row) => {
+      if (seenIds.has(row.id)) return false;
+      seenIds.add(row.id);
+      return true;
+    });
+
+    if (targetRows.length === 0) {
         const defaultRes = await env.DB.prepare(`
           SELECT ${SELECT_COLUMNS}
           ${AI_QUERY_FROM}
-          ORDER BY m.uploaded_at ASC
+          ${excludeWhere}
+          ORDER BY m.uploaded_at ASC, m.id ASC
           LIMIT ${limit}
-        `).bind(...aiBaseParams).all<MemeRow>();
+        `).bind(...aiBaseParams, ...excludeIds).all<MemeRow>();
         targetRows = defaultRes.results || [];
       }
     } else {
@@ -418,6 +549,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
           WHERE fr.meme_id IS NULL
             AND ij.batch_id = ?
             AND m.corpus_status = 'archive'
+            AND ij.state = 'human_ready'
             AND mcf.corpus_status IS NULL
             AND c.corpus_status IS NULL
         `;
@@ -437,36 +569,46 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
                 AND m.corpus_status != 'draft'
                 AND c.user_id = ?
                 AND c.corpus_status IS NOT NULL
-                AND m.uploaded_at < ?
-              ORDER BY m.uploaded_at DESC
+                AND (m.uploaded_at < ? OR (m.uploaded_at = ? AND m.id < ?))
+              ORDER BY m.uploaded_at DESC, m.id DESC
               LIMIT 1
-            `).bind(userId, batchId, userId, currentUploadedAt).all<MemeRow>();
+            `).bind(userId, batchId, userId, currentUploadedAt, currentUploadedAt, currentId).all<MemeRow>();
             targetRows = prevRes.results || [];
           } else {
             const nextRes = await env.DB.prepare(`
               SELECT ${SELECT_COLUMNS}
               ${HUMAN_BATCH_FROM}
-                AND m.uploaded_at > ?
-              ORDER BY m.uploaded_at ASC
+                ${excludeWhere}
+                AND (m.uploaded_at > ? OR (m.uploaded_at = ? AND m.id > ?))
+              ORDER BY m.uploaded_at ASC, m.id ASC
               LIMIT ${limit}
-            `).bind(userId, batchId, currentUploadedAt).all<MemeRow>();
+            `).bind(userId, batchId, ...excludeIds, currentUploadedAt, currentUploadedAt, currentId).all<MemeRow>();
             targetRows = nextRes.results || [];
           }
         }
 
-        if (targetRows.length === 0) {
+        // Deduplicate rows if an ingestion_jobs left join matched multiple rows per meme
+    const seenIds = new Set<string>();
+    targetRows = targetRows.filter((row) => {
+      if (seenIds.has(row.id)) return false;
+      seenIds.add(row.id);
+      return true;
+    });
+
+    if (targetRows.length === 0) {
           const defaultRes = await env.DB.prepare(`
             SELECT ${SELECT_COLUMNS}
             ${HUMAN_BATCH_FROM}
-            ORDER BY m.uploaded_at ASC
+            ${excludeWhere}
+            ORDER BY m.uploaded_at ASC, m.id ASC
             LIMIT ${limit}
-          `).bind(userId, batchId).all<MemeRow>();
+          `).bind(userId, batchId, ...excludeIds).all<MemeRow>();
           targetRows = defaultRes.results || [];
         }
       } else {
         let filterCondition = "";
         if (filter === "unreviewed") {
-          filterCondition = "c.corpus_status IS NULL AND mcf.corpus_status IS NULL AND m.curation_status IS NULL";
+          filterCondition = "c.corpus_status IS NULL AND mcf.corpus_status IS NULL";
         } else if (filter === "review_later") {
           filterCondition = "(m.curation_status = 'review_later' OR c.corpus_status = 'review_later' OR mcf.corpus_status = 'review_later')";
         } else if (filter === "keep") {
@@ -483,6 +625,8 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
           filter === "unreviewed" || filter === "review_later"
             ? "AND m.corpus_status = 'archive'"
             : "AND m.corpus_status != 'draft'";
+        const applyExclude = filter === "unreviewed" ? excludeWhere : "";
+        const applyExcludeParams = filter === "unreviewed" ? excludeIds : [];
 
         if (currentUploadedAt) {
           if (direction === "prev") {
@@ -506,10 +650,10 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
                   ${intakeWhere}
                   AND c.user_id = ?
                   AND c.corpus_status IS NOT NULL
-                  AND m.uploaded_at < ?
-                ORDER BY m.uploaded_at DESC
+                  AND (m.uploaded_at < ? OR (m.uploaded_at = ? AND m.id < ?))
+                ORDER BY m.uploaded_at DESC, m.id DESC
                 LIMIT 1
-              `).bind(userId, userId, currentUploadedAt).all<MemeRow>();
+              `).bind(userId, userId, currentUploadedAt, currentUploadedAt, currentId).all<MemeRow>();
               targetRows = prevRes.results || [];
             } else {
               const prevRes = await env.DB.prepare(`
@@ -530,10 +674,10 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
                   ${humanCorpusGate}
                   ${intakeWhere}
                   AND (${filterCondition})
-                  AND m.uploaded_at < ?
-                ORDER BY m.uploaded_at DESC
+                  AND (m.uploaded_at < ? OR (m.uploaded_at = ? AND m.id < ?))
+                ORDER BY m.uploaded_at DESC, m.id DESC
                 LIMIT 1
-              `).bind(userId, currentUploadedAt).all<MemeRow>();
+              `).bind(userId, currentUploadedAt, currentUploadedAt, currentId).all<MemeRow>();
               targetRows = prevRes.results || [];
             }
           } else {
@@ -555,15 +699,24 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
                 ${humanCorpusGate}
                 ${intakeWhere}
                 AND (${filterCondition})
-                AND m.uploaded_at > ?
-              ORDER BY m.uploaded_at ASC
+                ${applyExclude}
+                AND (m.uploaded_at > ? OR (m.uploaded_at = ? AND m.id > ?))
+              ORDER BY m.uploaded_at ASC, m.id ASC
               LIMIT ${limit}
-            `).bind(userId, currentUploadedAt).all<MemeRow>();
+            `).bind(userId, ...applyExcludeParams, currentUploadedAt, currentUploadedAt, currentId).all<MemeRow>();
             targetRows = nextRes.results || [];
           }
         }
 
-        if (targetRows.length === 0) {
+        // Deduplicate rows if an ingestion_jobs left join matched multiple rows per meme
+    const seenIds = new Set<string>();
+    targetRows = targetRows.filter((row) => {
+      if (seenIds.has(row.id)) return false;
+      seenIds.add(row.id);
+      return true;
+    });
+
+    if (targetRows.length === 0) {
           const defaultRes = await env.DB.prepare(`
             SELECT
               ${SELECT_COLUMNS}
@@ -582,13 +735,22 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
               ${humanCorpusGate}
               ${intakeWhere}
               AND (${filterCondition})
-            ORDER BY m.uploaded_at ASC
+              ${applyExclude}
+            ORDER BY m.uploaded_at ASC, m.id ASC
             LIMIT ${limit}
-          `).bind(userId).all<MemeRow>();
+          `).bind(userId, ...applyExcludeParams).all<MemeRow>();
           targetRows = defaultRes.results || [];
         }
       }
     }
+
+    // Deduplicate rows if an ingestion_jobs left join matched multiple rows per meme
+    const seenIds = new Set<string>();
+    targetRows = targetRows.filter((row) => {
+      if (seenIds.has(row.id)) return false;
+      seenIds.add(row.id);
+      return true;
+    });
 
     if (targetRows.length === 0) {
       return json({
@@ -650,7 +812,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
         storage_path: targetMeme.storage_path || "",
         is_nsfw: Boolean(targetMeme.is_nsfw),
         nsfw_flagged_by: targetMeme.nsfw_flagged_by || null,
-        curation: buildCuration(targetMeme),
+        curation: isAiJudge ? null : buildCuration(targetMeme),
         ai_prediction: buildAIPrediction(targetMeme),
         ai_judgements: {
           judge4: formatAiCuration(aiData.judge4),

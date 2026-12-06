@@ -30,11 +30,22 @@ export async function fetchNextMeme(
   direction: "next" | "prev" = "next",
   includeStats: boolean = false,
   limit?: number,
-  batchId?: string
+  batchId?: string,
+  excludeIds?: string[]
 ): Promise<{
   meme: CurateMemeItem | null;
   memes?: CurateMemeItem[];
-  stats: { total: number; reviewed: number; remaining: number; current_index: number; unverified_drafts?: number } | null;
+  stats: {
+    total: number;
+    reviewed: number;
+    remaining: number;
+    current_index: number;
+    unverified_drafts?: number;
+    failed?: number;
+    pool_total?: number;
+    lifetime_reviewed?: number;
+    mode?: "ai" | "human";
+  } | null;
 }> {
   const query = new URLSearchParams();
   if (filter) query.set("filter", filter);
@@ -43,6 +54,9 @@ export async function fetchNextMeme(
   if (direction) query.set("direction", direction);
   if (includeStats) query.set("include_stats", "true");
   if (limit && limit > 1) query.set("limit", String(limit));
+  if (excludeIds && excludeIds.length > 0) {
+    query.set("exclude_ids", excludeIds.slice(0, 50).join(","));
+  }
 
   const res = await fetch(`/api/curate/next?${query.toString()}`, {
     headers: getAuthHeaders(),
@@ -60,11 +74,15 @@ export interface CurateBatchItem {
   total_bytes: number;
   valid_drafts: number;
   eligible_memes?: number;
+  ai_remaining?: number;
+  ai_failed?: number;
+  archive_pool?: number;
   failed_uploads: number;
-  judge4: { completed: number; remaining: number };
+  judge4: { completed: number; remaining: number; failed?: number };
   user_progress?: {
     reviewed: number;
     remaining: number;
+    pool_total?: number;
     percent_complete: number;
     final_resolved: number;
   };
@@ -80,9 +98,56 @@ export async function fetchCurateBatches(): Promise<{ batches: CurateBatchItem[]
   return handleResponse(res);
 }
 
+export interface CurationFailureItem {
+  meme_id: string;
+  job_id: string | null;
+  batch_id: string | null;
+  batch_name: string | null;
+  title: string;
+  image_url: string;
+  category: "ai_evaluation" | "intake_duplicate" | "intake_upload_failed" | "intake_unverified";
+  error_code: string | null;
+  reason: string;
+  duplicate_of_job_id: string | null;
+  model: string | null;
+  can_retry_ai: boolean;
+  updated_at: string | null;
+}
+
+export async function fetchCurationFailures(
+  filter: string = "draft",
+  batchId?: string
+): Promise<{ total: number; failures: CurationFailureItem[] }> {
+  const query = new URLSearchParams();
+  if (filter) query.set("filter", filter);
+  if (batchId) query.set("batch_id", batchId);
+  const res = await fetch(`/api/curate/failures?${query.toString()}`, {
+    headers: getAuthHeaders(),
+    cache: "no-store"
+  });
+  return handleResponse(res);
+}
+
+export async function recoverAiFailure(payload: {
+  action: "retry_ai" | "retry_all_ai";
+  meme_id?: string;
+  job_id?: string | null;
+  batch_id?: string;
+}): Promise<{ success: boolean; retried: number }> {
+  const res = await fetch("/api/curate/failures", {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(payload)
+  });
+  return handleResponse(res);
+}
+
 export async function saveAdvisoryEvaluation(payload: {
   meme_id: string;
-  corpus_status: CorpusStatus;
+  status?: "succeeded" | "failed";
+  error_code?: string | null;
+  error_message?: string | null;
+  corpus_status?: CorpusStatus;
   duplicate_of?: string | null;
   topics?: string[];
   tone?: string | null;
@@ -92,7 +157,7 @@ export async function saveAdvisoryEvaluation(payload: {
   model?: string;
   latency_ms?: number;
   judge_key?: "judge4";
-}): Promise<{ success: boolean; meme_id: string; judge_key: string; all_ai_completed: boolean }> {
+}): Promise<{ success: boolean; meme_id: string; judge_key: string; all_ai_completed: boolean; state?: string }> {
   const res = await fetch("/api/curate/advisory-save", {
     method: "POST",
     headers: getAuthHeaders(),

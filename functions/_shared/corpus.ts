@@ -523,6 +523,18 @@ export interface CorpusSummaryData {
   }>;
   ai_judge: {
     judged: number;
+    ready: number;
+    failed: number;
+    force_removed: number;
+  };
+  draft_breakdown: {
+    ready: number;
+    failed: number;
+    force_removed: number;
+  };
+  archive_breakdown: {
+    ready: number;
+    force_removed: number;
   };
 }
 
@@ -606,10 +618,29 @@ export async function getCorpusSummary(env: Env): Promise<CorpusSummaryData> {
     ORDER BY username ASC
   `).all<{ id: string; username: string; display_name: string }>();
 
+  const tableRows = await env.DB.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('ingestion_jobs', 'ingestion_ai_evaluations', 'meme_force_removals', 'meme_curation_final')"
+  ).all<{ name: string }>().catch(() => ({ results: [] as { name: string }[] }));
+  const presentTables = new Set((tableRows.results || []).map((r) => r.name));
+  const hasForceRemovals = presentTables.has("meme_force_removals");
+  const hasFinal = presentTables.has("meme_curation_final");
+  const hasIngestionJobs = presentTables.has("ingestion_jobs");
+  const hasAiEvals = presentTables.has("ingestion_ai_evaluations");
+
   const judgesList = [];
+  const draftFilterSql = hasCol
+    ? "(m.corpus_status = 'draft' OR (m.corpus_status IS NULL AND m.status = 'draft'))"
+    : "m.status = 'draft'";
   const archiveFilterSql = hasCol
     ? "(m.corpus_status = 'archive' OR (m.corpus_status IS NULL AND m.status = 'archived'))"
     : "m.status = 'archived'";
+
+  const ijJoin = hasIngestionJobs ? "LEFT JOIN ingestion_jobs ij ON m.id = ij.meme_id" : "";
+  const frJoin = hasForceRemovals ? "LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id" : "";
+  const frWhere = hasForceRemovals ? "AND fr.meme_id IS NULL" : "";
+  const mcfJoin = hasFinal ? "LEFT JOIN meme_curation_final mcf ON m.id = mcf.meme_id" : "";
+  const mcfWhere = hasFinal ? "AND mcf.corpus_status IS NULL" : "";
+  const humanIntakeWhere = hasIngestionJobs ? "AND (ij.meme_id IS NULL OR ij.state = 'human_ready')" : "";
 
   for (const judge of judgeUsers || []) {
     const votesRes = await env.DB.prepare(`
@@ -629,13 +660,19 @@ export async function getCorpusSummary(env: Env): Promise<CorpusSummaryData> {
       else if (v.corpus_status === "duplicate") duplicate = Number(v.cnt) || 0;
     }
 
-    // High-performance anti-join using primary key index instead of slow NOT IN full scan
+    // Exact parity with /api/curate/next unreviewed human judge queue
     const queueLeftRes = await env.DB.prepare(`
-      SELECT COUNT(*) as cnt
+      SELECT COUNT(DISTINCT m.id) as cnt
       FROM memes m
+      ${ijJoin}
+      ${frJoin}
       LEFT JOIN meme_curation c ON m.id = c.meme_id AND c.user_id = ?
+      ${mcfJoin}
       WHERE ${archiveFilterSql}
-        AND c.id IS NULL
+        ${frWhere}
+        ${humanIntakeWhere}
+        AND c.corpus_status IS NULL
+        ${mcfWhere}
     `).bind(judge.id).first<{ cnt: number }>();
 
     judgesList.push({
@@ -649,13 +686,90 @@ export async function getCorpusSummary(env: Env): Promise<CorpusSummaryData> {
   }
 
   let aiJudged = 0;
+  let aiReady = counts.draft;
+  let aiFailed = 0;
+  let draftForceRemoved = 0;
+  let archiveReady = counts.archive;
+  let archiveForceRemoved = 0;
+
+  if (hasAiEvals) {
+    try {
+      const aiRes = await env.DB.prepare(`
+        SELECT COUNT(DISTINCT meme_id) as cnt
+        FROM ingestion_ai_evaluations
+        WHERE judge_key = 'judge4' AND state = 'succeeded'
+      `).first<{ cnt: number }>();
+      aiJudged = Number(aiRes?.cnt) || 0;
+    } catch {}
+  }
+
+  if (hasIngestionJobs) {
+    try {
+      const readyRes = await env.DB.prepare(`
+        SELECT COUNT(DISTINCT m.id) as cnt
+        FROM memes m
+        ${ijJoin}
+        ${frJoin}
+        WHERE ${draftFilterSql}
+          ${hasCol ? "AND m.content_hash IS NOT NULL" : ""}
+          ${frWhere}
+          AND (ij.job_id IS NULL OR ij.upload_state = 'uploaded')
+          AND (ij.duplicate_of_job_id IS NULL OR ij.duplicate_of_job_id LIKE 'replace:%')
+          ${hasAiEvals ? "AND NOT EXISTS (SELECT 1 FROM ingestion_ai_evaluations aie WHERE aie.meme_id = m.id AND aie.judge_key = 'judge4' AND aie.state IN ('succeeded', 'failed'))" : ""}
+      `).first<{ cnt: number }>();
+      aiReady = Number(readyRes?.cnt) || 0;
+
+      const failedRes = await env.DB.prepare(`
+        SELECT COUNT(DISTINCT m.id) as cnt
+        FROM memes m
+        ${ijJoin}
+        ${frJoin}
+        WHERE ${draftFilterSql}
+          ${frWhere}
+          AND (
+            ${hasCol ? "m.content_hash IS NULL OR " : ""}
+            ij.state = 'failed'
+            OR ij.upload_state = 'failed'
+            ${hasAiEvals ? "OR EXISTS (SELECT 1 FROM ingestion_ai_evaluations aie WHERE aie.meme_id = m.id AND aie.judge_key = 'judge4' AND aie.state = 'failed')" : ""}
+          )
+      `).first<{ cnt: number }>();
+      aiFailed = Number(failedRes?.cnt) || 0;
+    } catch {}
+  }
+
+  if (hasForceRemovals) {
+    try {
+      const draftFrRes = await env.DB.prepare(`
+        SELECT COUNT(DISTINCT m.id) as cnt
+        FROM memes m
+        JOIN meme_force_removals fr ON m.id = fr.meme_id
+        WHERE ${draftFilterSql}
+      `).first<{ cnt: number }>();
+      draftForceRemoved = Number(draftFrRes?.cnt) || 0;
+
+      const archFrRes = await env.DB.prepare(`
+        SELECT COUNT(DISTINCT m.id) as cnt
+        FROM memes m
+        JOIN meme_force_removals fr ON m.id = fr.meme_id
+        WHERE ${archiveFilterSql}
+      `).first<{ cnt: number }>();
+      archiveForceRemoved = Number(archFrRes?.cnt) || 0;
+    } catch {}
+  }
+
   try {
-    const aiRes = await env.DB.prepare(`
-      SELECT COUNT(DISTINCT meme_id) as cnt
-      FROM ingestion_ai_evaluations
-      WHERE judge_key = 'judge4' AND state = 'succeeded'
+    const archReadyRes = await env.DB.prepare(`
+      SELECT COUNT(DISTINCT m.id) as cnt
+      FROM memes m
+      ${ijJoin}
+      ${frJoin}
+      ${mcfJoin}
+      WHERE ${archiveFilterSql}
+        ${frWhere}
+        ${humanIntakeWhere}
+        ${mcfWhere}
     `).first<{ cnt: number }>();
-    aiJudged = Number(aiRes?.cnt) || 0;
+    archiveReady = Number(archReadyRes?.cnt) || 0;
   } catch {}
 
   return {
@@ -673,7 +787,19 @@ export async function getCorpusSummary(env: Env): Promise<CorpusSummaryData> {
     last_maintenance_at: lastMaintenanceAt,
     judges: judgesList,
     ai_judge: {
-      judged: aiJudged
+      judged: aiJudged,
+      ready: aiReady,
+      failed: aiFailed,
+      force_removed: draftForceRemoved
+    },
+    draft_breakdown: {
+      ready: aiReady,
+      failed: aiFailed,
+      force_removed: draftForceRemoved
+    },
+    archive_breakdown: {
+      ready: archiveReady,
+      force_removed: archiveForceRemoved
     }
   };
 }

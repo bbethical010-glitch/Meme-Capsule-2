@@ -63,5 +63,17 @@ export interface CorpusSummaryResponse {
   }>;
   ai_judge: {
     judged: number;
+    ready?: number;
+    failed?: number;
+    force_removed?: number;
+  };
+  draft_breakdown?: {
+    ready: number;
+    failed: number;
+    force_removed: number;
+  };
+  archive_breakdown?: {
+    ready: number;
+    force_removed: number;
   };
 }

@@ -15,7 +15,10 @@ import { transitionMeme } from "../../_shared/corpus";
 
 interface AdvisorySavePayload {
   meme_id: string;
-  corpus_status: "keep" | "excluded" | "duplicate" | "review_later";
+  status?: "succeeded" | "failed";
+  error_code?: string | null;
+  error_message?: string | null;
+  corpus_status?: "keep" | "excluded" | "duplicate" | "review_later";
   duplicate_of?: string | null;
   topics?: string[];
   tone?: string | null;
@@ -86,6 +89,52 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
     const actualMemeId = job?.meme_id || memeId;
     const targetJobId = job?.job_id;
+
+    // 1b. Handle AI evaluation failure cleanly without promoting or fabricating a vote
+    if (payload.status === "failed") {
+      const errorCode = (payload.error_code || "ai_eval_failed").slice(0, 64);
+      const errorMessage = (payload.error_message || payload.curator_note || "AI evaluation failed").slice(0, 500);
+
+      if (targetJobId) {
+        const evalId = `eval-${crypto.randomUUID()}`;
+        await env.DB.prepare(`
+          INSERT INTO ingestion_ai_evaluations (
+            id, job_id, meme_id, judge_key, provider_key, model, state,
+            error_code, error_message, started_at, finished_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, 'browser_runner', ?, 'failed', ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(job_id, judge_key) DO UPDATE SET
+            state = 'failed',
+            provider_key = 'browser_runner',
+            model = excluded.model,
+            error_code = excluded.error_code,
+            error_message = excluded.error_message,
+            finished_at = excluded.finished_at,
+            lease_owner = NULL,
+            lease_expires_at = NULL,
+            updated_at = excluded.updated_at
+        `).bind(
+          evalId,
+          targetJobId,
+          actualMemeId,
+          judgeKey,
+          modelVal,
+          errorCode,
+          errorMessage,
+          now,
+          now,
+          now,
+          now
+        ).run();
+      }
+
+      return json({
+        success: true,
+        meme_id: actualMemeId,
+        judge_key: judgeKey,
+        state: "failed",
+        all_ai_completed: false,
+      });
+    }
 
     // 2. If a durable job exists, record into ingestion_ai_evaluations
     if (targetJobId) {

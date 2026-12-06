@@ -8,13 +8,15 @@ interface UseAiJudgeLoopProps {
   config: AiJudgeConfig;
   onApplyDecision: (decision: AiJudgeDecision) => void;
   onAdvance: (decision?: AiJudgeDecision) => Promise<CurateMemeItem | null>;
+  onFailure?: (meme: CurateMemeItem, errorMessage: string, isFatal: boolean) => void | Promise<void>;
 }
 
 export function useAiJudgeLoop({
   currentMeme,
   config,
   onApplyDecision,
-  onAdvance
+  onAdvance,
+  onFailure
 }: UseAiJudgeLoopProps) {
   const [isRunning, setIsRunning] = useState(false);
   const [loopState, setLoopState] = useState<AiJudgeLoopState>("idle");
@@ -211,9 +213,13 @@ export function useAiJudgeLoop({
         }
       }
 
-      // ADVANCE CLEANLY: Do NOT fabricate a fake review_later decision.
-      // Calling onAdvance(undefined) skips saving to D1 and simply loads the next eligible meme.
-      setStatusMessage(`⚠️ Meme ${meme.id} skipped due to error. Advancing to next draft...`);
+      // ADVANCE CLEANLY: Record the exact failure cleanly and load the next eligible meme.
+      try {
+        await onFailure?.(meme, finalErrText, isFatal);
+      } catch {
+        // Non-fatal UI reporting fallback
+      }
+      setStatusMessage(`⚠️ Meme ${meme.id} recorded as failed. Advancing to next draft...`);
       setLoopState("saving");
       let nextMeme: CurateMemeItem | null = null;
       try {

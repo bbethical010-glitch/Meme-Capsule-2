@@ -126,6 +126,21 @@ export const CorpusCategoryCards: React.FC<CorpusCategoryCardsProps> = ({
               <div style={{ fontSize: "10px", color: "#888", lineHeight: "1.3" }}>
                 {meta.description}
               </div>
+
+              {st === "draft" && summary?.draft_breakdown && (
+                <div style={{ fontSize: "10px", color: "#a1a1aa", marginTop: "6px", fontFamily: "monospace" }}>
+                  {summary.draft_breakdown.ready.toLocaleString()} awaiting AI
+                  {summary.draft_breakdown.failed > 0 ? ` · ${summary.draft_breakdown.failed} failed` : ""}
+                  {summary.draft_breakdown.force_removed > 0 ? ` · ${summary.draft_breakdown.force_removed} removed` : ""}
+                </div>
+              )}
+
+              {st === "archive" && summary?.archive_breakdown && (
+                <div style={{ fontSize: "10px", color: "#d4d4d8", marginTop: "6px", fontFamily: "monospace" }}>
+                  {summary.archive_breakdown.ready.toLocaleString()} live for judges
+                  {summary.archive_breakdown.force_removed > 0 ? ` · ${summary.archive_breakdown.force_removed} removed` : ""}
+                </div>
+              )}
             </button>
           );
         })}

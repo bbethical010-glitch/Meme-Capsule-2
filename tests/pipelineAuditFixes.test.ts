@@ -465,7 +465,7 @@ function createMockDb(initial: {
         );
         return !evaluated;
       });
-      if (sql.startsWith("SELECT COUNT(1)")) {
+      if (sql.startsWith("SELECT COUNT(")) {
         return { results: [{ cnt: verifiedDrafts.length }], meta: { changes: 0 } };
       }
       return { results: verifiedDrafts, meta: { changes: 0 } };

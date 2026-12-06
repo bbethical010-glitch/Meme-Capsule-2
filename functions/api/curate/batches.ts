@@ -24,7 +24,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     const url = new URL(request.url);
     const limit = Math.max(1, Math.min(100, parseInt(url.searchParams.get("limit") || "50", 10)));
 
-    // Aggregate batch metrics directly using indexed joins
+    // Aggregate live queue metrics per batch aligned with /api/curate/next and Admin summary.
     const { results } = await env.DB.prepare(`
       SELECT 
         b.id,
@@ -34,18 +34,51 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
         b.total_items,
         b.total_bytes,
         COUNT(j.job_id) as total_jobs,
-        SUM(CASE WHEN j.upload_state = 'uploaded' AND (j.duplicate_of_job_id IS NULL OR j.duplicate_of_job_id LIKE 'replace:%') THEN 1 ELSE 0 END) AS valid_drafts,
-        SUM(CASE WHEN j.upload_state = 'failed' THEN 1 ELSE 0 END) AS failed_uploads,
-        SUM(CASE WHEN e4.state = 'succeeded' THEN 1 ELSE 0 END) AS j4_completed,
-        SUM(CASE WHEN fr.meme_id IS NULL AND (j.duplicate_of_job_id IS NULL OR j.duplicate_of_job_id LIKE 'replace:%') THEN 1 ELSE 0 END) AS eligible_memes,
-        SUM(CASE WHEN c.id IS NOT NULL THEN 1 ELSE 0 END) AS user_reviewed,
-        SUM(CASE WHEN mcf.meme_id IS NOT NULL THEN 1 ELSE 0 END) AS final_resolved
+        COUNT(DISTINCT CASE
+          WHEN m.corpus_status = 'draft'
+            AND m.content_hash IS NOT NULL
+            AND fr.meme_id IS NULL
+            AND j.upload_state = 'uploaded'
+            AND (j.duplicate_of_job_id IS NULL OR j.duplicate_of_job_id LIKE 'replace:%')
+            AND (e4.state IS NULL OR e4.state NOT IN ('succeeded', 'failed'))
+          THEN m.id
+        END) AS ai_remaining,
+        COUNT(DISTINCT CASE
+          WHEN m.corpus_status = 'draft'
+            AND fr.meme_id IS NULL
+            AND (
+              m.content_hash IS NULL
+              OR j.state = 'failed'
+              OR j.upload_state = 'failed'
+              OR e4.state = 'failed'
+            )
+          THEN m.id
+        END) AS ai_failed,
+        COUNT(DISTINCT CASE WHEN j.upload_state = 'failed' THEN j.job_id END) AS failed_uploads,
+        COUNT(DISTINCT CASE WHEN e4.state = 'succeeded' THEN COALESCE(m.id, j.job_id) END) AS j4_completed,
+        COUNT(DISTINCT CASE
+          WHEN m.corpus_status = 'archive'
+            AND fr.meme_id IS NULL
+            AND j.state = 'human_ready'
+            AND mcf.meme_id IS NULL
+          THEN m.id
+        END) AS archive_pool,
+        COUNT(DISTINCT CASE
+          WHEN m.corpus_status = 'archive'
+            AND fr.meme_id IS NULL
+            AND j.state = 'human_ready'
+            AND mcf.meme_id IS NULL
+            AND c.corpus_status IS NULL
+          THEN m.id
+        END) AS human_remaining,
+        COUNT(DISTINCT CASE WHEN mcf.meme_id IS NOT NULL THEN m.id END) AS final_resolved
       FROM ingestion_batches b
       LEFT JOIN ingestion_jobs j ON b.id = j.batch_id
+      LEFT JOIN memes m ON j.meme_id = m.id
       LEFT JOIN ingestion_ai_evaluations e4 ON j.job_id = e4.job_id AND e4.judge_key = 'judge4'
-      LEFT JOIN meme_curation c ON j.meme_id = c.meme_id AND c.user_id = ?
-      LEFT JOIN meme_curation_final mcf ON j.meme_id = mcf.meme_id
-      LEFT JOIN meme_force_removals fr ON j.meme_id = fr.meme_id
+      LEFT JOIN meme_curation c ON m.id = c.meme_id AND c.user_id = ?
+      LEFT JOIN meme_curation_final mcf ON m.id = mcf.meme_id
+      LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
       WHERE b.status != 'cancelled'
       GROUP BY b.id, b.actor_name, b.status, b.created_at, b.total_items, b.total_bytes
       ORDER BY b.created_at DESC
@@ -53,11 +86,14 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     `).bind(sessionUser.id, limit).all();
 
     const batches = (results || []).map((row: any) => {
-      const validDrafts = Number(row.valid_drafts || 0);
-      const eligibleMemes = Number(row.eligible_memes || 0) || validDrafts;
+      const aiRemaining = Number(row.ai_remaining || 0);
+      const aiFailed = Number(row.ai_failed || 0);
       const j4Completed = Number(row.j4_completed || 0);
-      const userReviewed = Number(row.user_reviewed || 0);
+      const archivePool = Number(row.archive_pool || 0);
+      const humanRemaining = Number(row.human_remaining || 0);
+      const humanReviewed = Math.max(0, archivePool - humanRemaining);
       const finalResolved = Number(row.final_resolved || 0);
+      const aiQueueTotal = aiRemaining + j4Completed;
 
       return {
         id: row.id,
@@ -66,21 +102,26 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
         created_at: row.created_at,
         total_items: Number(row.total_items || 0),
         total_bytes: Number(row.total_bytes || 0),
-        valid_drafts: validDrafts,
-        eligible_memes: eligibleMemes,
+        valid_drafts: aiRemaining,
+        eligible_memes: archivePool,
+        ai_remaining: aiRemaining,
+        ai_failed: aiFailed,
+        archive_pool: archivePool,
         failed_uploads: Number(row.failed_uploads || 0),
         judge4: {
           completed: j4Completed,
-          remaining: Math.max(0, validDrafts - j4Completed),
+          remaining: aiRemaining,
+          failed: aiFailed,
         },
         user_progress: {
-          reviewed: userReviewed,
-          remaining: Math.max(0, eligibleMemes - userReviewed),
-          percent_complete: eligibleMemes > 0 ? Math.min(100, Math.round((userReviewed / eligibleMemes) * 100)) : 0,
+          reviewed: humanReviewed,
+          remaining: humanRemaining,
+          pool_total: archivePool,
+          percent_complete: archivePool > 0 ? Math.min(100, Math.round((humanReviewed / archivePool) * 100)) : 0,
           final_resolved: finalResolved
         },
         both_completed: j4Completed,
-        percent_complete: validDrafts > 0 ? Math.min(100, Math.round((j4Completed / validDrafts) * 100)) : 0,
+        percent_complete: aiQueueTotal > 0 ? Math.min(100, Math.round((j4Completed / aiQueueTotal) * 100)) : 100,
       };
     });
 

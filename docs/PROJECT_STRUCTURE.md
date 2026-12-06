@@ -1573,7 +1573,13 @@ meme application/
 │   │   ├── 022_rename_device_tokens_to_notification_tokens.sql
 │   │   ├── 023_scheduled_notifications.sql
 │   │   ├── 024_notification_content_files.sql
-│   │   └── 025_durable_meme_ingestion.sql                     # D1 migration 025: durable intake state
+│   │   ├── 025_durable_meme_ingestion.sql                     # D1 migration 025: durable intake state
+│   │   ├── 026_notification_content_rotation.sql
+│   │   ├── 026_system_event_logs.sql
+│   │   ├── 027_retire_judge5_rename_ai_judge.sql
+│   │   ├── 028_assign_legacy_batches.sql
+│   │   ├── 029_corpus_restructure.sql
+│   │   └── 030_notification_delivery_content_snapshots.sql
 │   ├── schema.sql                                    # SQLite schema for meme metadata
 │   └── seed.sql
 ├── docs                                              # Dedicated project documentation folder
@@ -1592,6 +1598,7 @@ meme application/
 │   ├── ANDROID_ANALYTICS_DATA_COLLECTION_STANDARD.md
 │   ├── ANDROID_ANALYTICS_IMPLEMENTATION_HISTORY.md
 │   ├── ANDROID_ANALYTICS_RELEASE_CANDIDATE_TEST_PLAN.md
+│   ├── ARCHITECTURE_MEME_LIFECYCLE.md
 │   ├── CAPACITY_ANALYSIS.md
 │   ├── CHANGELOG.md                                  # Version history
 │   ├── CLAUDE.md                                     # Development setup & commands guide
@@ -1610,6 +1617,7 @@ meme application/
 │   ├── report.md
 │   ├── SECURITY_PRIVACY_COMPLIANCE_AND_SCALING_PLAN.md
 │   ├── STATE.md                                      # Current project state and next actions (in docs/)
+│   ├── WALKTHROUGH_ARCHITECTURE_AND_CONVEYOR_BELT.md
 │   └── walkthrough.md
 ├── functions                                         # Cloudflare Pages Functions (serverless API)
 │   ├── _shared                                       # Shared utilities for all API routes
@@ -1618,6 +1626,7 @@ meme application/
 │   │   ├── analyticsFormulas.ts
 │   │   ├── catAuth.ts
 │   │   ├── catConsensus.ts
+│   │   ├── corpus.ts
 │   │   ├── crypto.ts
 │   │   ├── curateDb.ts
 │   │   ├── curationConsensus.ts
@@ -1625,8 +1634,10 @@ meme application/
 │   │   ├── fallbackMemes.ts                          # Static fallback memes for offline/empty DB
 │   │   ├── fcmAuth.ts
 │   │   ├── forceRemove.ts
+│   │   ├── ghosts.ts
 │   │   ├── googleDriveAuth.ts
 │   │   ├── ingestion.ts
+│   │   ├── intake.ts
 │   │   ├── liveAnalytics.ts
 │   │   └── pages.ts                                  # Cloudflare Pages type definitions
 │   ├── api                                           # API route handlers
@@ -1642,12 +1653,23 @@ meme application/
 │   │   │   │   ├── recalculate.ts
 │   │   │   │   ├── reset.ts
 │   │   │   │   └── trends.ts
+│   │   │   ├── corpus
+│   │   │   │   ├── ghosts.ts
+│   │   │   │   ├── migrate-legacy.ts
+│   │   │   │   ├── reconcile-r2.ts
+│   │   │   │   └── summary.ts
 │   │   │   ├── ingestion                             # Durable bulk meme intake API routes
 │   │   │   │   ├── batches.ts                        # Create/read idempotent ingestion batches
 │   │   │   │   ├── drive-cron.ts
 │   │   │   │   ├── process.ts                        # Run bounded Judge 4/5 advisory processing
 │   │   │   │   ├── retry.ts
 │   │   │   │   └── upload.ts                         # POST /api/admin/upload
+│   │   │   ├── intake
+│   │   │   │   ├── backfill.ts
+│   │   │   │   ├── duplicates.ts
+│   │   │   │   ├── rejected.ts
+│   │   │   │   ├── run-ai.ts
+│   │   │   │   └── verify.ts
 │   │   │   ├── memes
 │   │   │   │   └── hard-delete.ts
 │   │   │   ├── notifications
@@ -1664,6 +1686,7 @@ meme application/
 │   │   │   ├── send-push.ts
 │   │   │   ├── sql.ts
 │   │   │   ├── sync-r2.ts                            # POST /api/admin/sync-r2 (R2→D1 sync)
+│   │   │   ├── system-logs.ts
 │   │   │   └── upload.ts                             # POST /api/admin/upload
 │   │   ├── ai-judge
 │   │   │   ├── run
@@ -1717,14 +1740,18 @@ meme application/
 │   │   │   ├── super
 │   │   │   │   ├── bulk-resolve.ts
 │   │   │   │   ├── export.ts
+│   │   │   │   ├── integrity.ts
 │   │   │   │   ├── memes.ts                          # GET/POST/PATCH/DELETE /api/admin/memes
 │   │   │   │   ├── resolve.ts
 │   │   │   │   └── summary.ts
 │   │   │   ├── account.ts
+│   │   │   ├── advisory-save.ts
 │   │   │   ├── ai-presets.ts
 │   │   │   ├── ai-proxy.ts
 │   │   │   ├── approve.ts
+│   │   │   ├── batches.ts                            # Create/read idempotent ingestion batches
 │   │   │   ├── export.ts
+│   │   │   ├── failures.ts
 │   │   │   ├── force-remove.ts
 │   │   │   ├── list.ts
 │   │   │   ├── next.ts
@@ -1759,6 +1786,7 @@ meme application/
 │   │   ├── admin.css                                 # Admin-specific styles
 │   │   ├── AdminApp.tsx                              # Admin UI component
 │   │   ├── AdminGate.tsx
+│   │   ├── AutomationLogsTab.tsx
 │   │   ├── BatchDeleteModal.tsx
 │   │   ├── BatchHistoryDrawer.tsx
 │   │   ├── BatchInfoModal.tsx
@@ -1795,7 +1823,8 @@ meme application/
 │   │   ├── catTypes.ts
 │   │   └── useCatAuth.ts
 │   ├── components
-│   │   └── AutoRefreshControl.tsx
+│   │   ├── AutoRefreshControl.tsx
+│   │   └── CorpusCategoryCards.tsx
 │   ├── curate
 │   │   ├── ai-judge
 │   │   │   ├── aiJudgeClient.ts
@@ -1831,11 +1860,15 @@ meme application/
 │   │   └── useIsMobile.ts
 │   ├── data                                          # Static data
 │   │   └── fallbackMemes.ts                          # Static fallback memes for offline/empty DB
+│   ├── hooks
+│   │   └── useCorpusSummary.ts
 │   ├── lib                                           # Utility modules
 │   │   ├── adminApi.ts                               # Frontend → admin API client
 │   │   ├── adminCollection.ts                        # Local admin collection (localStorage)
 │   │   ├── localState.ts                             # Local device state (favorites, LOLs)
 │   │   └── memeApi.ts                                # Frontend → public meme API client
+│   ├── types
+│   │   └── corpus.ts
 │   ├── base.css
 │   ├── landing.css
 │   ├── LandingPage.tsx
@@ -1843,15 +1876,26 @@ meme application/
 │   ├── types.ts                                      # TypeScript type definitions (Meme, Rarity, etc.)
 │   └── vite-env.d.ts                                 # Vite environment type augmentation
 ├── tests
+│   ├── aiJudgeQueues.test.ts
+│   ├── aiJudgeResilience.test.ts
 │   ├── analytics.test.ts
 │   ├── bulkIngestion.test.ts
+│   ├── corpusConsensus.test.ts
+│   ├── corpusMigration.test.ts
 │   ├── curationConsensus.test.mjs
+│   ├── curationCountersSync.test.ts
 │   ├── editor.test.ts
+│   ├── intakeVerification.test.ts
+│   ├── notificationDeliveryLog.test.ts
+│   ├── pipelineAuditFixes.test.ts
+│   ├── randomMemeDelivery.test.ts
 │   └── vault.test.ts
 ├── workers
 │   ├── analyticsAggregator.ts
+│   ├── curationMaintenance.ts
 │   ├── notificationScheduler.ts
 │   ├── wrangler.analytics.toml
+│   ├── wrangler.curation.toml
 │   └── wrangler.notifications.toml
 ├── .dev.vars
 ├── .dev.vars.example                                 # Environment variable template
@@ -1863,6 +1907,7 @@ meme application/
 ├── ANALYTICS_LIVE.md
 ├── ANDROID_REQUEST.md
 ├── backend_snapshot.zip
+├── CORPUS_TODO.md
 ├── FORCE_REMOVE_IMPLEMENTATION.md
 ├── FORCE_REMOVE_TODO.md
 ├── index.html                                        # HTML entry point
@@ -1870,6 +1915,7 @@ meme application/
 ├── meme_capsule_general_push_notifications.json
 ├── package-lock.json                                 # Locked dependency tree
 ├── package.json                                      # Dependencies and scripts
+├── r2-cors.json
 ├── skills-lock.json
 ├── stitch_admin.html
 ├── tsconfig.functions.json

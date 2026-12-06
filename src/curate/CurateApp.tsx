@@ -7,7 +7,7 @@ import {
   type CorpusStatus,
   type CuratorUser
 } from "./curateTypes";
-import { fetchNextMeme, approveCuration, saveCuration, forceRemoveMeme, updateMemeNsfw, setMemeNsfw, saveAdvisoryEvaluation, fetchCurateBatches, type CurateBatchItem } from "./curateApi";
+import { fetchNextMeme, approveCuration, saveCuration, forceRemoveMeme, updateMemeNsfw, setMemeNsfw, saveAdvisoryEvaluation, fetchCurateBatches, fetchCurationFailures, recoverAiFailure, type CurateBatchItem, type CurationFailureItem } from "./curateApi";
 import EditorialButtons from "./EditorialButtons";
 import CategorizationPanel from "./CategorizationPanel";
 import CurationStatsModal from "./CurationStatsModal";
@@ -69,9 +69,23 @@ export default function CurateApp() {
   const [currentMeme, setCurrentMeme] = useState<CurateMemeItem | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [filterQueue, setFilterQueue] = useState<string>(() => (user?.id === "user-judge4" || user?.username === "ai-judge" || user?.username === "judge4" ? "draft" : "unreviewed"));
-  const [stats, setStats] = useState<{ total: number; reviewed: number; remaining: number; current_index: number; unverified_drafts?: number }>({ total: 0, reviewed: 0, remaining: 0, current_index: 1, unverified_drafts: 0 });
+  const [stats, setStats] = useState<{
+    total: number;
+    reviewed: number;
+    remaining: number;
+    current_index: number;
+    unverified_drafts?: number;
+    failed?: number;
+    pool_total?: number;
+    lifetime_reviewed?: number;
+    mode?: "ai" | "human";
+  }>({ total: 0, reviewed: 0, remaining: 0, current_index: 1, unverified_drafts: 0, failed: 0 });
   const [showStatsModal, setShowStatsModal] = useState<boolean>(false);
   const [showAccountModal, setShowAccountModal] = useState<boolean>(false);
+  const [showFailuresModal, setShowFailuresModal] = useState<boolean>(false);
+  const [failuresLoading, setFailuresLoading] = useState<boolean>(false);
+  const [failuresList, setFailuresList] = useState<CurationFailureItem[]>([]);
+  const [failureActionId, setFailureActionId] = useState<string | null>(null);
 
   const [overrideMode, setOverrideMode] = useState<boolean>(false);
 
@@ -156,6 +170,23 @@ export default function CurateApp() {
     onAdvance: async (decision) => {
       // Passes AI decision to aiAdvanceRef to atomically persist to D1 before advancing
       return aiAdvanceRef.current(decision);
+    },
+    onFailure: async (failedMeme, errMsg, isFatal) => {
+      pendingApprovalIdsRef.current.add(failedMeme.id);
+      prefetchQueueRef.current = prefetchQueueRef.current.filter((m) => m.id !== failedMeme.id);
+      await saveAdvisoryEvaluation({
+        meme_id: failedMeme.id,
+        status: "failed",
+        error_code: isFatal ? "fatal_model_error" : "ai_eval_failed",
+        error_message: errMsg,
+        model: aiConfig.model,
+        judge_key: "judge4"
+      }).catch(() => undefined);
+      setStats((prev) => ({
+        ...prev,
+        remaining: Math.max(0, prev.remaining - 1),
+        failed: (prev.failed ?? 0) + 1
+      }));
     }
   });
 
@@ -227,6 +258,7 @@ export default function CurateApp() {
   }
 
   const prefetchQueueRef = useRef<CurateMemeItem[]>([]);
+  const pendingApprovalIdsRef = useRef<Set<string>>(new Set());
   const historyStackRef = useRef<HistoryEntry[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number>(-1);
   const historyIndexRef = useRef<number>(-1);
@@ -236,13 +268,28 @@ export default function CurateApp() {
   const isPrefetchingRef = useRef<boolean>(false);
   const [reCuratingMemeId, setReCuratingMemeId] = useState<string | null>(null);
 
+  const getExcludedIds = useCallback((extraIds: string[] = []): string[] => {
+    const ids = new Set<string>(extraIds.filter(Boolean));
+    if (stateRef.current.currentMeme?.id) ids.add(stateRef.current.currentMeme.id);
+    for (const id of pendingApprovalIdsRef.current) ids.add(id);
+    for (const m of prefetchQueueRef.current) ids.add(m.id);
+    if (filterQueue === "unreviewed" || filterQueue === "draft" || filterQueue === "batch") {
+      for (const h of historyStackRef.current) {
+        if (h.status !== null || pendingApprovalIdsRef.current.has(h.meme.id)) {
+          ids.add(h.meme.id);
+        }
+      }
+    }
+    return Array.from(ids).slice(-50);
+  }, [filterQueue]);
+
   // Determine if the currently viewed meme has already been curated by this judge
   const currentHistoryEntry = (historyIndex >= 0 && historyIndex < historyStackRef.current.length)
     ? historyStackRef.current[historyIndex]
     : null;
   const isAlreadyCurated = Boolean(
     (currentHistoryEntry && currentHistoryEntry.status !== null) ||
-    (currentMeme?.curation && currentMeme.curation.corpus_status !== null)
+    (!isAiJudge && currentMeme?.curation && currentMeme.curation.corpus_status !== null)
   );
   const savedStatus = currentHistoryEntry?.status || currentMeme?.curation?.corpus_status || "keep";
   const savedTopics = currentHistoryEntry?.topics || currentMeme?.curation?.topics || [];
@@ -296,12 +343,14 @@ export default function CurateApp() {
       const queue = prefetchQueueRef.current;
       const targetId = tailId || (queue.length > 0 ? queue[queue.length - 1].id : stateRef.current.currentMeme?.id);
       const activeBatchId = filterQueue === "batch" ? selectedBatchId : undefined;
+      const excludeIds = getExcludedIds();
 
-      const res = await fetchNextMeme(filterQueue, targetId, "next", false, 4, activeBatchId);
+      const res = await fetchNextMeme(filterQueue, targetId, "next", false, 4, activeBatchId, excludeIds);
       const incoming = (res.memes && res.memes.length > 0) ? res.memes : (res.meme ? [res.meme] : []);
       
       const existingIds = new Set([
         stateRef.current.currentMeme?.id,
+        ...pendingApprovalIdsRef.current,
         ...prefetchQueueRef.current.map((m) => m.id),
         ...historyStackRef.current.map((h) => h.meme.id),
       ]);
@@ -318,13 +367,14 @@ export default function CurateApp() {
     } finally {
       isPrefetchingRef.current = false;
     }
-  }, [token, filterQueue, selectedBatchId]);
+  }, [token, filterQueue, selectedBatchId, getExcludedIds]);
 
   const loadInitialMeme = useCallback(async () => {
     if (!token) return;
     try {
       setLoading(true);
       prefetchQueueRef.current = [];
+      pendingApprovalIdsRef.current.clear();
       historyStackRef.current = [];
       setHistoryIndex(-1);
       historyIndexRef.current = -1;
@@ -434,8 +484,10 @@ export default function CurateApp() {
       try {
         const currentId = stateRef.current.currentMeme?.id;
         const activeBatchId = filterQueue === "batch" ? selectedBatchId : undefined;
-        const res = await fetchNextMeme(filterQueue, currentId, "next", false, 4, activeBatchId);
-        const incoming = (res.memes && res.memes.length > 0) ? res.memes : (res.meme ? [res.meme] : []);
+        const res = await fetchNextMeme(filterQueue, currentId, "next", false, 4, activeBatchId, getExcludedIds());
+        const excluded = new Set(getExcludedIds());
+        const incoming = ((res.memes && res.memes.length > 0) ? res.memes : (res.meme ? [res.meme] : []))
+          .filter((m) => !excluded.has(m.id));
         if (incoming.length > 0) {
           const nextMeme = incoming[0];
           setCurrentMeme(nextMeme);
@@ -468,11 +520,15 @@ export default function CurateApp() {
         setLoading(false);
       }
     }
-  }, [applyMemeToForm, filterQueue, selectedBatchId, refillPrefetchQueue]);
+  }, [applyMemeToForm, filterQueue, selectedBatchId, refillPrefetchQueue, getExcludedIds]);
 
   // Dedicated advisory advance handler: atomically persists AI decisions to D1 and advances
   const handleAiAdvisoryAdvance = useCallback(async (decision?: any): Promise<CurateMemeItem | null> => {
     const memeToSave = stateRef.current.currentMeme;
+    if (memeToSave) {
+      pendingApprovalIdsRef.current.add(memeToSave.id);
+      prefetchQueueRef.current = prefetchQueueRef.current.filter((m) => m.id !== memeToSave.id);
+    }
     if (decision && memeToSave && isAiJudge) {
       try {
         await saveAdvisoryEvaluation({
@@ -539,8 +595,11 @@ export default function CurateApp() {
       setLoading(true);
       try {
         const currentId = stateRef.current.currentMeme?.id;
-        const res = await fetchNextMeme(filterQueue, currentId, "next", false, 4, activeBatchId);
-        const incoming = (res.memes && res.memes.length > 0) ? res.memes : (res.meme ? [res.meme] : []);
+        const excludeIds = getExcludedIds();
+        const res = await fetchNextMeme(filterQueue, currentId, "next", false, 4, activeBatchId, excludeIds);
+        const excludedSet = new Set(excludeIds);
+        const incoming = ((res.memes && res.memes.length > 0) ? res.memes : (res.meme ? [res.meme] : []))
+          .filter((m) => !excludedSet.has(m.id));
         if (incoming.length > 0) {
           const nextMeme = incoming[0];
           setCurrentMeme(nextMeme);
@@ -575,7 +634,92 @@ export default function CurateApp() {
         setLoading(false);
       }
     }
-  }, [applyMemeToForm, filterQueue, isAiJudge, refillPrefetchQueue, selectedBatchId, user?.id]);
+  }, [applyMemeToForm, filterQueue, isAiJudge, refillPrefetchQueue, selectedBatchId, user?.id, getExcludedIds]);
+
+  const reloadBatchesList = useCallback(() => {
+    if (!token) return;
+    fetchCurateBatches()
+      .then((res) => {
+        if (res.batches) {
+          setBatches(res.batches);
+        }
+      })
+      .catch(() => undefined);
+  }, [token]);
+
+  const openFailuresModal = useCallback(async () => {
+    setShowFailuresModal(true);
+    setFailuresLoading(true);
+    try {
+      const activeBatchId = filterQueue === "batch" ? selectedBatchId : undefined;
+      const res = await fetchCurationFailures(filterQueue, activeBatchId);
+      setFailuresList(res.failures || []);
+    } catch (err) {
+      console.error("Failed to fetch failures list:", err);
+      setToast({ message: "Failed to load curation failures", type: "error" });
+    } finally {
+      setFailuresLoading(false);
+    }
+  }, [filterQueue, selectedBatchId]);
+
+  const handleRetryFailure = useCallback(async (item: CurationFailureItem) => {
+    setFailureActionId(item.meme_id);
+    try {
+      await recoverAiFailure({
+        action: "retry_ai",
+        meme_id: item.meme_id,
+        job_id: item.job_id,
+        batch_id: item.batch_id || undefined,
+      });
+      setFailuresList((prev) => prev.filter((f) => f.meme_id !== item.meme_id));
+      pendingApprovalIdsRef.current.delete(item.meme_id);
+      await loadInitialMeme();
+      reloadBatchesList();
+      setToast({ message: "Re-queued meme for AI review", type: "success" });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to re-queue";
+      setToast({ message: msg, type: "error" });
+    } finally {
+      setFailureActionId(null);
+    }
+  }, [loadInitialMeme, reloadBatchesList]);
+
+  const handleRetryAllFailures = useCallback(async () => {
+    setFailureActionId("__all__");
+    try {
+      const activeBatchId = filterQueue === "batch" ? selectedBatchId : undefined;
+      const res = await recoverAiFailure({
+        action: "retry_all_ai",
+        batch_id: activeBatchId,
+      });
+      await openFailuresModal();
+      pendingApprovalIdsRef.current.clear();
+      await loadInitialMeme();
+      reloadBatchesList();
+      setToast({ message: `Re-queued ${res.retried} AI failure(s)`, type: "success" });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to re-queue all";
+      setToast({ message: msg, type: "error" });
+    } finally {
+      setFailureActionId(null);
+    }
+  }, [filterQueue, selectedBatchId, openFailuresModal, loadInitialMeme, reloadBatchesList]);
+
+  const handlePurgeFailure = useCallback(async (item: CurationFailureItem) => {
+    setFailureActionId(item.meme_id);
+    try {
+      await forceRemoveMeme(item.meme_id);
+      setFailuresList((prev) => prev.filter((f) => f.meme_id !== item.meme_id));
+      await loadInitialMeme();
+      reloadBatchesList();
+      setToast({ message: "Duplicate / failed item permanently purged", type: "success" });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Force remove failed";
+      setToast({ message: msg, type: "error" });
+    } finally {
+      setFailureActionId(null);
+    }
+  }, [loadInitialMeme, reloadBatchesList]);
 
   useEffect(() => {
     aiAdvanceRef.current = handleAiAdvisoryAdvance;
@@ -672,6 +816,8 @@ export default function CurateApp() {
 
     const completedMeme = s.currentMeme;
     const currentMemeId = completedMeme.id;
+    pendingApprovalIdsRef.current.add(currentMemeId);
+    prefetchQueueRef.current = prefetchQueueRef.current.filter((m) => m.id !== currentMemeId);
 
     // 1. Snapshot for undo
     const snapshot: UndoHistoryItem = {
@@ -755,8 +901,11 @@ export default function CurateApp() {
       setLoading(true);
       try {
         const activeBatchId = filterQueue === "batch" ? selectedBatchId : undefined;
-        const res = await fetchNextMeme(filterQueue, currentMemeId, "next", false, 4, activeBatchId);
-        const incoming = (res.memes && res.memes.length > 0) ? res.memes : (res.meme ? [res.meme] : []);
+        const excludeIds = getExcludedIds([currentMemeId]);
+        const res = await fetchNextMeme(filterQueue, currentMemeId, "next", false, 4, activeBatchId, excludeIds);
+        const excludedSet = new Set(excludeIds);
+        const incoming = ((res.memes && res.memes.length > 0) ? res.memes : (res.meme ? [res.meme] : []))
+          .filter((m) => !excludedSet.has(m.id));
         if (incoming.length > 0) {
           nextMeme = incoming[0];
           setCurrentMeme(nextMeme);
@@ -791,7 +940,7 @@ export default function CurateApp() {
     }
 
     return nextMeme;
-  }, [user, applyMemeToForm, filterQueue, selectedBatchId, refillPrefetchQueue]);
+  }, [user, applyMemeToForm, filterQueue, selectedBatchId, refillPrefetchQueue, getExcludedIds]);
 
   // Mobile Touch Gesture Actions: both left and right swiping gestures adopt AI Judge evaluation
   const handleAdoptAiSwipe = useCallback(async (direction: "left" | "right") => {
@@ -834,6 +983,8 @@ export default function CurateApp() {
     if (!s.currentMeme) return;
     const memeId = s.currentMeme.id;
 
+    pendingApprovalIdsRef.current.add(memeId);
+    prefetchQueueRef.current = prefetchQueueRef.current.filter((m) => m.id !== memeId);
     setShowForceRemoveModal(false);
     setForceRemoveReason("");
     setUndoStack((prev) => prev.filter((item) => item.meme.id !== memeId));
@@ -1263,9 +1414,11 @@ export default function CurateApp() {
     );
   }
 
-  const percentComplete = stats.total > 0
-    ? Math.min(100, Math.round((stats.reviewed / stats.total) * 100))
+  const poolTotal = stats.pool_total || stats.total;
+  const percentComplete = poolTotal > 0
+    ? Math.min(100, Math.round((stats.reviewed / poolTotal) * 100))
     : 0;
+  const aiFailuresCount = stats.failed ?? 0;
 
   return (
     <div className="curate-root">
@@ -1273,18 +1426,50 @@ export default function CurateApp() {
       <header className="curate-topbar">
         {isMobile ? (
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
               <span className="curate-anton" style={{ fontSize: "17px", color: "#9b30ff" }}>
                 CURATOR
               </span>
-              <span style={{ fontSize: "11px", background: "#262626", padding: "2px 6px", borderRadius: "2px", color: "#f4c300", fontFamily: "monospace" }}>
-                {stats.reviewed}/{stats.total} ({percentComplete}%)
-              </span>
+              {isAiJudge ? (
+                <>
+                  <span style={{ fontSize: "11px", background: "#16262a", border: "1px solid #00f0ff55", padding: "2px 6px", borderRadius: "2px", color: "#00f0ff", fontFamily: "monospace" }}>
+                    {stats.remaining} LEFT
+                  </span>
+                  <button
+                    type="button"
+                    onClick={openFailuresModal}
+                    style={{
+                      fontSize: "11px",
+                      background: aiFailuresCount > 0 ? "#380d0d" : "#222",
+                      border: `1px solid ${aiFailuresCount > 0 ? "#FF3B30" : "#444"}`,
+                      padding: "2px 6px",
+                      borderRadius: "2px",
+                      color: aiFailuresCount > 0 ? "#ff6b6b" : "#999",
+                      fontFamily: "monospace",
+                      cursor: "pointer"
+                    }}
+                  >
+                    {aiFailuresCount} FAIL
+                  </button>
+                </>
+              ) : (
+                <span
+                  style={{ fontSize: "11px", background: "#262626", padding: "2px 6px", borderRadius: "2px", color: "#f4c300", fontFamily: "monospace" }}
+                  title={stats.lifetime_reviewed !== undefined ? `Lifetime votes cast: ${stats.lifetime_reviewed.toLocaleString()}` : undefined}
+                >
+                  {filterQueue === "unreviewed" || filterQueue === "batch" || filterQueue === "review_later"
+                    ? `${stats.remaining} LEFT (${stats.reviewed}/${poolTotal})`
+                    : `${stats.reviewed} REVIEWED`}
+                </span>
+              )}
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
               <button
                 type="button"
-                onClick={() => loadMeme(currentMeme?.id, "next", true)}
+                onClick={() => {
+                  loadInitialMeme();
+                  reloadBatchesList();
+                }}
                 disabled={loading}
                 style={{
                   background: "#222",
@@ -1295,7 +1480,7 @@ export default function CurateApp() {
                   cursor: "pointer",
                   borderRadius: "2px"
                 }}
-                title="Refresh"
+                title="Refresh queue & counts"
               >
                 🔄
               </button>
@@ -1333,13 +1518,56 @@ export default function CurateApp() {
           </div>
         ) : (
           <>
-            <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
               <span className="curate-anton" style={{ fontSize: "20px", color: "#9b30ff" }}>
                 MEME CAPSULE CURATOR
               </span>
-              <span style={{ fontSize: "11px", background: "#262626", padding: "3px 8px", borderRadius: "2px", color: "#f4c300", fontFamily: "monospace" }}>
-                {isAiJudge ? `${stats.reviewed} / ${stats.total} EVALUATED (${percentComplete}%)` : `${stats.reviewed} / ${stats.total} REVIEWED (${percentComplete}%)`}
-              </span>
+              {isAiJudge ? (
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <span
+                    style={{
+                      fontSize: "11px",
+                      background: "#132226",
+                      border: "1px solid #00f0ff66",
+                      padding: "3px 8px",
+                      borderRadius: "2px",
+                      color: "#00f0ff",
+                      fontFamily: "monospace",
+                      fontWeight: "bold"
+                    }}
+                    title={stats.lifetime_reviewed !== undefined ? `Lifetime historical AI evaluations: ${stats.lifetime_reviewed.toLocaleString()}` : undefined}
+                  >
+                    {stats.remaining.toLocaleString()} AWAITING AI
+                  </span>
+                  <button
+                    type="button"
+                    onClick={openFailuresModal}
+                    style={{
+                      fontSize: "11px",
+                      background: aiFailuresCount > 0 ? "#380d0d" : "#202024",
+                      border: `1px solid ${aiFailuresCount > 0 ? "#FF3B30" : "#444"}`,
+                      padding: "3px 8px",
+                      borderRadius: "2px",
+                      color: aiFailuresCount > 0 ? "#ff6b6b" : "#a1a1aa",
+                      fontFamily: "monospace",
+                      fontWeight: "bold",
+                      cursor: "pointer"
+                    }}
+                    title="Inspect failed AI / intake items and retry"
+                  >
+                    {aiFailuresCount > 0 ? `⚠️ ${aiFailuresCount.toLocaleString()} FAILURES` : "0 FAILURES"}
+                  </button>
+                </div>
+              ) : (
+                <span
+                  style={{ fontSize: "11px", background: "#262626", padding: "3px 8px", borderRadius: "2px", color: "#f4c300", fontFamily: "monospace" }}
+                  title={stats.lifetime_reviewed !== undefined ? `Lifetime total votes by you: ${stats.lifetime_reviewed.toLocaleString()}` : undefined}
+                >
+                  {filterQueue === "unreviewed" || filterQueue === "batch" || filterQueue === "review_later"
+                    ? `${stats.remaining.toLocaleString()} LEFT IN ${filterQueue === "batch" ? "BATCH" : "ARCHIVE"} · ${stats.reviewed.toLocaleString()}/${poolTotal.toLocaleString()} (${percentComplete}%)`
+                    : `${stats.reviewed.toLocaleString()} REVIEWED`}
+                </span>
+              )}
             </div>
 
             {/* Center: Queue Selector & Refresh */}
@@ -1392,11 +1620,12 @@ export default function CurateApp() {
                         <option value="">No Ingestion Batches</option>
                       ) : (
                         batches.map((b) => {
-                          const judgeProg = b.judge4;
+                          const rem = b.ai_remaining ?? b.judge4?.remaining ?? 0;
+                          const fail = b.ai_failed ?? b.judge4?.failed ?? 0;
                           const shortId = b.id.replace(/^batch-/, "").slice(0, 8);
                           return (
                             <option key={b.id} value={b.id}>
-                              [{shortId}..] {judgeProg?.completed || 0}/{b.valid_drafts} ({b.percent_complete}%)
+                              [{shortId}..] {rem} awaiting AI{fail > 0 ? ` · ${fail} failed` : ""}
                             </option>
                           );
                         })
@@ -1456,12 +1685,13 @@ export default function CurateApp() {
                         batches.map((b) => {
                           const prog = b.user_progress;
                           const batchLabel = b.name || b.id.replace(/^batch-/, "").slice(0, 8);
-                          const total = b.eligible_memes || b.valid_drafts || b.total_items;
+                          const pool = prog?.pool_total ?? b.archive_pool ?? b.eligible_memes ?? 0;
                           const reviewed = prog ? prog.reviewed : 0;
+                          const remaining = prog ? prog.remaining : 0;
                           const pct = prog ? prog.percent_complete : 0;
                           return (
                             <option key={b.id} value={b.id}>
-                              {batchLabel}: {reviewed}/{total} ({pct}%)
+                              {batchLabel}: {remaining} left ({reviewed}/{pool}, {pct}%)
                             </option>
                           );
                         })
@@ -1494,7 +1724,10 @@ export default function CurateApp() {
               </button>
               <button
                 type="button"
-                onClick={() => loadMeme(currentMeme?.id, "next", true)}
+                onClick={() => {
+                  loadInitialMeme();
+                  reloadBatchesList();
+                }}
                 disabled={loading}
                 style={{
                   background: "#222",
@@ -1638,11 +1871,15 @@ export default function CurateApp() {
                       fontSize: "11px"
                     }}
                   >
-                    {batches.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        [{b.id.replace(/^batch-/, "").slice(0, 8)}..] {b.valid_drafts} items
-                      </option>
-                    ))}
+                    {batches.map((b) => {
+                      const rem = b.ai_remaining ?? b.judge4?.remaining ?? 0;
+                      const fail = b.ai_failed ?? b.judge4?.failed ?? 0;
+                      return (
+                        <option key={b.id} value={b.id}>
+                          [{b.id.replace(/^batch-/, "").slice(0, 8)}..] {rem} awaiting AI{fail > 0 ? ` · ${fail} failed` : ""}
+                        </option>
+                      );
+                    })}
                   </select>
                 )}
               </div>
@@ -1701,12 +1938,13 @@ export default function CurateApp() {
                       batches.map((b) => {
                         const prog = b.user_progress;
                         const batchLabel = b.name || b.id.replace(/^batch-/, "").slice(0, 8);
-                        const total = b.eligible_memes || b.valid_drafts || b.total_items;
+                        const pool = prog?.pool_total ?? b.archive_pool ?? b.eligible_memes ?? 0;
                         const reviewed = prog ? prog.reviewed : 0;
+                        const remaining = prog ? prog.remaining : 0;
                         const pct = prog ? prog.percent_complete : 0;
                         return (
                           <option key={b.id} value={b.id}>
-                            {batchLabel}: {reviewed}/{total} ({pct}%)
+                            {batchLabel}: {remaining} left ({reviewed}/{pool}, {pct}%)
                           </option>
                         );
                       })
@@ -2465,6 +2703,212 @@ export default function CurateApp() {
 
       {/* Stats & Export Modal */}
       {showStatsModal && <CurationStatsModal onClose={() => setShowStatsModal(false)} />}
+
+      {/* Curation Failures Inspection Modal */}
+      {showFailuresModal && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0, 0, 0, 0.85)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 1050,
+            padding: "20px"
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowFailuresModal(false);
+          }}
+        >
+          <div
+            style={{
+              background: "#18181b",
+              border: "2px solid #FF3B30",
+              boxShadow: "6px 6px 0px #FF3B30",
+              padding: "22px",
+              maxWidth: "760px",
+              width: "100%",
+              maxHeight: "82vh",
+              display: "flex",
+              flexDirection: "column",
+              gap: "12px"
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", borderBottom: "1px solid #333", paddingBottom: "10px" }}>
+              <div>
+                <div style={{ color: "#ff6b6b", fontFamily: "Anton, sans-serif", fontSize: "20px", letterSpacing: "0.8px" }}>
+                  CURATION & INTAKE FAILURES ({failuresList.length})
+                </div>
+                <div style={{ fontSize: "11px", color: "#a1a1aa" }}>
+                  {filterQueue === "batch" && selectedBatchId
+                    ? `Filtered to batch: ${selectedBatchId}`
+                    : "All failed AI evaluations, duplicates, and incomplete uploads still in Draft."}
+                </div>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                {failuresList.some((f) => f.can_retry_ai) && (
+                  <button
+                    type="button"
+                    onClick={handleRetryAllFailures}
+                    disabled={failureActionId !== null}
+                    style={{
+                      background: "#00f0ff",
+                      color: "#111",
+                      border: "none",
+                      padding: "6px 12px",
+                      fontFamily: "Anton, sans-serif",
+                      fontSize: "12px",
+                      cursor: "pointer"
+                    }}
+                  >
+                    {failureActionId === "__all__" ? "RE-QUEUING..." : "↻ RETRY ALL AI FAILURES"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowFailuresModal(false)}
+                  style={{
+                    background: "#262626",
+                    border: "1px solid #555",
+                    color: "#fff",
+                    padding: "6px 12px",
+                    fontFamily: "Anton, sans-serif",
+                    fontSize: "12px",
+                    cursor: "pointer"
+                  }}
+                >
+                  CLOSE
+                </button>
+              </div>
+            </div>
+
+            <div style={{ overflowY: "auto", display: "flex", flexDirection: "column", gap: "10px", paddingRight: "4px" }}>
+              {failuresLoading ? (
+                <div style={{ color: "#a1a1aa", padding: "24px", textAlign: "center", fontFamily: "monospace" }}>
+                  Loading failure records...
+                </div>
+              ) : failuresList.length === 0 ? (
+                <div style={{ color: "#34C759", padding: "24px", textAlign: "center", fontFamily: "monospace" }}>
+                  No failures in the selected queue.
+                </div>
+              ) : (
+                failuresList.map((item) => {
+                  const badgeColor =
+                    item.category === "ai_evaluation"
+                      ? "#ff9f0a"
+                      : item.category === "intake_duplicate"
+                      ? "#f4c300"
+                      : "#ff3b30";
+                  const badgeLabel =
+                    item.category === "ai_evaluation"
+                      ? "AI ERROR"
+                      : item.category === "intake_duplicate"
+                      ? "DUPLICATE"
+                      : item.category === "intake_upload_failed"
+                      ? "UPLOAD FAILED"
+                      : "UNVERIFIED";
+
+                  return (
+                    <div
+                      key={item.meme_id}
+                      style={{
+                        display: "flex",
+                        gap: "12px",
+                        alignItems: "center",
+                        background: "#121214",
+                        border: "1px solid #2e2e34",
+                        padding: "10px"
+                      }}
+                    >
+                      <img
+                        src={item.image_url}
+                        alt={item.title}
+                        style={{
+                          width: "64px",
+                          height: "64px",
+                          objectFit: "cover",
+                          background: "#09090b",
+                          border: "1px solid #333",
+                          flexShrink: 0
+                        }}
+                      />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "4px" }}>
+                          <span
+                            style={{
+                              fontSize: "10px",
+                              fontWeight: "bold",
+                              padding: "2px 6px",
+                              background: `${badgeColor}22`,
+                              color: badgeColor,
+                              border: `1px solid ${badgeColor}`,
+                              fontFamily: "monospace"
+                            }}
+                          >
+                            {badgeLabel}
+                          </span>
+                          <span style={{ color: "#fff", fontSize: "13px", fontWeight: "bold" }}>
+                            {item.title}
+                          </span>
+                          <span style={{ color: "#71717a", fontSize: "10px", fontFamily: "monospace" }}>
+                            {item.meme_id}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: "12px", color: "#fca5a5", lineHeight: 1.4 }}>
+                          {item.reason}
+                        </div>
+                        {item.batch_id && (
+                          <div style={{ fontSize: "10px", color: "#71717a", fontFamily: "monospace", marginTop: "3px" }}>
+                            Batch: {item.batch_name || item.batch_id}
+                          </div>
+                        )}
+                      </div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: "6px", flexShrink: 0 }}>
+                        {item.can_retry_ai && (
+                          <button
+                            type="button"
+                            onClick={() => handleRetryFailure(item)}
+                            disabled={failureActionId === item.meme_id}
+                            style={{
+                              background: "#00f0ff",
+                              color: "#111",
+                              border: "none",
+                              padding: "5px 10px",
+                              fontFamily: "Anton, sans-serif",
+                              fontSize: "11px",
+                              cursor: "pointer"
+                            }}
+                          >
+                            {failureActionId === item.meme_id ? "..." : "↻ RETRY AI"}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handlePurgeFailure(item)}
+                          disabled={failureActionId === item.meme_id}
+                          style={{
+                            background: "#380d0d",
+                            color: "#ff6b6b",
+                            border: "1px solid #ff3b30",
+                            padding: "5px 10px",
+                            fontFamily: "Anton, sans-serif",
+                            fontSize: "11px",
+                            cursor: "pointer"
+                          }}
+                          title="Permanently delete this failed/duplicate draft from R2 & D1"
+                        >
+                          {failureActionId === item.meme_id ? "..." : "🗑️ PURGE"}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Force Remove Confirmation Modal */}
       {showForceRemoveModal && currentMeme && (
