@@ -1,12 +1,13 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import type { Env } from "../functions/_shared/d1r2";
-import { extractDriveFolderId, extractStructuredShortcode } from "../functions/_shared/driveConfig";
+import { extractDriveFolderId, extractDriveFolderIds, extractStructuredShortcode, parseMemeFilename } from "../functions/_shared/driveConfig";
 import { encryptApiKey } from "../functions/_shared/crypto";
 import { onRequestGet as driveConfigGet, onRequestPut as driveConfigPut, onRequestPost as driveConfigPost } from "../functions/api/admin/ingestion/drive-config";
 import { onRequestPost as driveCronPost } from "../functions/api/admin/ingestion/drive-cron";
+import { onRequestPost as driveDedupPost } from "../functions/api/admin/ingestion/drive-dedup";
 import { onRequestGet as notifsGet, onRequestPost as notifsPost } from "../functions/api/admin/ingestion/drive-notifications";
-import { runAutonomousDrivePulse } from "../functions/_shared/gdrivePipeline";
+import { formatDriveApiError, runAutonomousDrivePulse } from "../functions/_shared/gdrivePipeline";
 
 const PNG_HEADER = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -593,5 +594,220 @@ describe("Autonomous Google Drive 6-Bot Pipeline & Admin Alerts", () => {
     const secondPulse = await runAutonomousDrivePulse(env, { trigger: "cron", mode: "full", maxFiles: 4, maxAi: 2 });
     expect(secondPulse.ingested_count).toBe(0);
     expect(secondPulse.error_count).toBe(0);
+  });
+
+  it("parses Google Drive API disabled (403 SERVICE_DISABLED) clearly without blaming folder sharing", () => {
+    const rawGoogleErr = JSON.stringify({
+      error: {
+        code: 403,
+        message: "Google Drive API has not been used in project 1063516239305 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/drive.googleapis.com/overview?project=1063516239305 then retry.",
+      },
+    });
+    const info = formatDriveApiError(403, rawGoogleErr, "bot@example.iam.gserviceaccount.com");
+    expect(info.error_code).toBe("drive_api_disabled");
+    expect(info.project_id).toBe("1063516239305");
+    expect(info.enable_api_url).toBe("https://console.developers.google.com/apis/api/drive.googleapis.com/overview?project=1063516239305");
+    expect(info.message).not.toContain("Make sure the folder is shared");
+  });
+
+  it("supports multi-folder scanning, carousel-safe filename parsing, dry-run dedup, and moves only confirmed duplicates", async () => {
+    const { sqlite, env, adminToken } = await createTestHarness();
+    const hdr = { "X-Admin-Token": adminToken, "Content-Type": "application/json" };
+
+    // Verify filename parser handles underscores in shortcodes, carousel slides, and bare timestamps
+    const parsedUnder = parseMemeFilename("Dd0K_OnOZ8j_2026-09-28_03-01-52_UTC.jpg");
+    expect(parsedUnder.shortcode).toBe("Dd0K_OnOZ8j");
+    expect(parsedUnder.slide).toBeNull();
+    expect(parsedUnder.kind).toBe("shortcode_ts");
+
+    const parsedSlide2 = parseMemeFilename("Dd4QYpcFMLH_2026-09-29_17-05-46_UTC_2.jpg");
+    expect(parsedSlide2.shortcode).toBe("Dd4QYpcFMLH");
+    expect(parsedSlide2.slide).toBe("2");
+    expect(parsedSlide2.shortcodeSlideKey).toBe("dd4qypcfmlh#2");
+
+    const parsedBareTs = parseMemeFilename("2026-07-16_17-57-49_UTC.jpg");
+    expect(parsedBareTs.kind).toBe("ts_only");
+    expect(parsedBareTs.shortcode).toBeNull();
+
+    expect(
+      extractDriveFolderIds("https://drive.google.com/drive/folders/SUB_A_123456\nSUB_B_654321, ROOT_9999999999", "ROOT_9999999999")
+    ).toEqual(["SUB_A_123456", "SUB_B_654321"]);
+
+    // Seed existing corpus memes (preserving all votes/rows):
+    const legacyBytes = makePng(555);
+    const legacySha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", legacyBytes)))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    const newSlide2Bytes = makePng(777);
+
+    sqlite.prepare(`
+      INSERT INTO memes (id, title, storage_path, source_link, status, corpus_status, is_active, content_hash, uploaded_at)
+      VALUES
+        ('m-exact-1', 'Dfzrkquom3m', 'memes/existing1.jpg', 'DfzrkQuom3m_2026-11-16_15-30-08_UTC.jpg', 'approved', 'active', 1, 'hash-m1', '2026-11-16T15:30:08Z'),
+        ('m-carousel-1', 'Dd4qypcfmlh 1', 'memes/car1.jpg', 'Dd4QYpcFMLH_2026-09-29_17-05-46_UTC_1.jpg', 'archived', 'archive', 0, 'hash-car1', '2026-09-29T17:05:46Z'),
+        ('m-legacy-uuid', 'Legacy Meme', 'memes/legacy-uuid-name.png', 'manual-upload', 'draft', 'draft', 0, ?, '2026-09-28T03:01:52Z')
+    `).run(legacySha);
+
+    // Save config with parent + explicit extra subfolder
+    await driveConfigPut({
+      request: new Request("https://example.test/api/admin/ingestion/drive-config", {
+        method: "PUT",
+        headers: hdr,
+        body: JSON.stringify({
+          folder_id: "PARENT_FOLDER_111",
+          extra_folder_ids: ["SUBFOLDER_222"],
+          scan_subfolders: true,
+        }),
+      }),
+      env,
+    } as any);
+
+    const driveState = {
+      files: [
+        // 1. Exact filename match in DB -> confirmed_duplicate (lives in parent)
+        { id: "d-confirmed", name: "DfzrkQuom3m_2026-11-16_15-30-08_UTC.jpg", mimeType: "image/jpeg", parents: ["PARENT_FOLDER_111"] },
+        // 2. Carousel slide _2 while only _1 is in DB -> genuinely_new!
+        { id: "d-slide2", name: "Dd4QYpcFMLH_2026-09-29_17-05-46_UTC_2.jpg", mimeType: "image/jpeg", parents: ["SUBFOLDER_222"] },
+        // 3. Bare timestamp -> ALWAYS uncertain_manual_review!
+        { id: "d-ts-only", name: "2026-07-16_17-57-49_UTC.jpg", mimeType: "image/jpeg", parents: ["PARENT_FOLDER_111"] },
+        // 4. In .txt reference list, but filename doesn't match legacy UUID DB row until byte hash-check runs!
+        { id: "d-legacy-ref", name: "Dd0K_OnOZ8j_2026-09-28_03-01-52_UTC.jpg", mimeType: "image/png", parents: ["SUBFOLDER_222"] },
+      ] as Array<{ id: string; name: string; mimeType: string; parents: string[] }>,
+      folders: {
+        PARENT_FOLDER_111: "Main Folder",
+        SUBFOLDER_222: "Batch Two",
+        ALREADY_UP_ID: "already_uploaded",
+      } as Record<string, string>,
+      moves: [] as Array<{ fileId: string; addParents: string; removeParents: string }>,
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://oauth2.googleapis.com/token") {
+        return new Response(JSON.stringify({ access_token: "tok", expires_in: 3600 }), { status: 200 });
+      }
+      if (url.includes("/drive/v3/files/PARENT_FOLDER_111?")) {
+        return new Response(JSON.stringify({ id: "PARENT_FOLDER_111", name: "Main Folder", capabilities: { canAddChildren: true } }), { status: 200 });
+      }
+      if (url.includes("/drive/v3/files/SUBFOLDER_222?")) {
+        return new Response(JSON.stringify({ id: "SUBFOLDER_222", name: "Batch Two", capabilities: { canAddChildren: true } }), { status: 200 });
+      }
+      if (url.includes("/drive/v3/files?q=")) {
+        const q = decodeURIComponent(new URL(url).searchParams.get("q") || "");
+        if (q.includes("mimeType = 'application/vnd.google-apps.folder'")) {
+          if (q.includes("name = 'already_uploaded'")) {
+            return new Response(JSON.stringify({ files: [{ id: "ALREADY_UP_ID", name: "already_uploaded" }] }), { status: 200 });
+          }
+          // Return SUBFOLDER_222 and reserved already_uploaded (must be excluded cleanly)
+          return new Response(JSON.stringify({
+            files: [
+              { id: "SUBFOLDER_222", name: "Batch Two" },
+              { id: "ALREADY_UP_ID", name: "already_uploaded" },
+            ],
+          }), { status: 200 });
+        }
+        const parentMatch = q.match(/'([^']+)' in parents/);
+        const pid = parentMatch?.[1] || "";
+        return new Response(JSON.stringify({
+          files: driveState.files.filter((f) => f.parents.includes(pid)),
+        }), { status: 200 });
+      }
+      const patchMatch = url.match(/\/drive\/v3\/files\/([^?]+)/);
+      if (patchMatch) {
+        const fId = decodeURIComponent(patchMatch[1]);
+        if (init?.method === "PATCH") {
+          const sp = new URL(url).searchParams;
+          const addParents = sp.get("addParents") || "";
+          const removeParents = sp.get("removeParents") || "";
+          const f = driveState.files.find((x) => x.id === fId);
+          if (f) f.parents = [addParents];
+          driveState.moves.push({ fileId: fId, addParents, removeParents });
+          return new Response(JSON.stringify({ id: fId }), { status: 200 });
+        }
+        if (url.includes("alt=media")) {
+          const payload = fId === "d-legacy-ref" ? legacyBytes : newSlide2Bytes;
+          return new Response(payload as BodyInit, { status: 200 });
+        }
+        const fMeta = driveState.files.find((x) => x.id === fId);
+        return new Response(JSON.stringify(fMeta || { id: fId, name: fId }), { status: 200 });
+      }
+      return new Response("Unmocked " + url, { status: 500 });
+    });
+
+    const referenceList = [
+      "DfzrkQuom3m_2026-11-16_15-30-08_UTC.jpg",
+      "2026-07-16_17-57-49_UTC.jpg",
+      "Dd0K_OnOZ8j_2026-09-28_03-01-52_UTC.jpg",
+    ];
+
+    // 1. Offline check (works without Drive)
+    const offRes = await driveDedupPost({
+      request: new Request("https://example.test/api/admin/ingestion/drive-dedup", {
+        method: "POST",
+        headers: hdr,
+        body: JSON.stringify({ action: "offline_reference_check", reference_filenames: referenceList }),
+      }),
+      env,
+    } as any);
+    const offJson = (await offRes.json()) as any;
+    expect(offJson.total_lines).toBe(3);
+    expect(offJson.confirmed_in_db).toBe(1);
+    expect(offJson.uncertain_manual_review).toBe(1);
+    expect(offJson.not_found_in_db).toBe(1);
+
+    // 2. Dry-run live audit across parent + subfolder (must make ZERO moves & ZERO meme mutations)
+    const dryRes = await driveDedupPost({
+      request: new Request("https://example.test/api/admin/ingestion/drive-dedup", {
+        method: "POST",
+        headers: hdr,
+        body: JSON.stringify({ action: "dry_run", reference_filenames: referenceList }),
+      }),
+      env,
+    } as any);
+    expect(dryRes.status).toBe(200);
+    const dryJson = (await dryRes.json()) as any;
+    expect(dryJson.detected_in_drive).toBe(4);
+    expect(dryJson.confirmed_duplicates_count).toBe(1);
+    expect(dryJson.genuinely_new_count).toBe(1); // carousel _2 is NOT false-flagged!
+    expect(dryJson.uncertain_manual_review_count).toBe(2); // bare ts + reference-only legacy file
+    expect(driveState.moves).toHaveLength(0);
+
+    // 3. Bounded SHA-256 verification on uncertain files upgrades d-legacy-ref -> confirmed_duplicate!
+    const hashRes = await driveDedupPost({
+      request: new Request("https://example.test/api/admin/ingestion/drive-dedup", {
+        method: "POST",
+        headers: hdr,
+        body: JSON.stringify({ action: "hash_check_uncertain", drive_file_ids: ["d-legacy-ref", "d-ts-only"] }),
+      }),
+      env,
+    } as any);
+    const hashJson = (await hashRes.json()) as any;
+    expect(hashJson.newly_confirmed).toBe(1);
+
+    // 4. Move confirmed duplicates -> moves d-confirmed (from parent) & d-legacy-ref (from subfolder!), leaves d-ts-only & d-slide2 untouched!
+    const moveRes = await driveDedupPost({
+      request: new Request("https://example.test/api/admin/ingestion/drive-dedup", {
+        method: "POST",
+        headers: hdr,
+        body: JSON.stringify({
+          action: "move_confirmed",
+          reference_filenames: referenceList,
+          target_folder_name: "already_uploaded",
+        }),
+      }),
+      env,
+    } as any);
+    const moveJson = (await moveRes.json()) as any;
+    expect(moveJson.moved_count).toBe(2);
+    expect(driveState.moves).toEqual([
+      { fileId: "d-confirmed", addParents: "ALREADY_UP_ID", removeParents: "PARENT_FOLDER_111" },
+      { fileId: "d-legacy-ref", addParents: "ALREADY_UP_ID", removeParents: "SUBFOLDER_222" },
+    ]);
+    // Uncertain bare timestamp and genuinely new slide _2 remain untouched in their folders!
+    expect(driveState.files.find((f) => f.id === "d-ts-only")?.parents[0]).toBe("PARENT_FOLDER_111");
+    expect(driveState.files.find((f) => f.id === "d-slide2")?.parents[0]).toBe("SUBFOLDER_222");
+    // Existing memes table count strictly unchanged!
+    const memeCount = (sqlite.prepare("SELECT COUNT(*) AS c FROM memes").get() as { c: number }).c;
+    expect(memeCount).toBe(3);
   });
 });

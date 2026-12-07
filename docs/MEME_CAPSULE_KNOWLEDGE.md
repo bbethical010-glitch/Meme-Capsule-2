@@ -1,4 +1,4 @@
-﻿# MEME CAPSULE — MASTER KNOWLEDGE DOCUMENT & CANONICAL SYSTEM SPECIFICATION
+# MEME CAPSULE — MASTER KNOWLEDGE DOCUMENT & CANONICAL SYSTEM SPECIFICATION
 ### The Definitive System Reference for Developers, AI Coding Agents, Curators, Product Teams & Marketers
 
 > **Document Type:** Canonical Master Architecture, Technical & Product Specification  
@@ -1003,11 +1003,11 @@ ECOSYSTEM STRUCTURE:
    - Core Features: Live Drop Simulator (upfront 10-meme FIFO prefetch buffer + lockout bumper with Play Store UTM tracking), 3D interactive phone mockups (5 authentic WebP captures + lightbox zoom), Kage atmospheric UI (Preloader, CustomCursor, GrainOverlay, Vignette, ScrollRail), Section 04.5 Under the Hood, /about Press Kit (copy kit & brand downloads), /privacy policy, Formspree contact form (xwlenwzr with privacy consent), Google AdSense unit meme1 (slot 6291908699, ca-pub-2093403233028868), and SEO/GEO (llms.txt, Schema.org).
 
 3. SERVERLESS EDGE BACKEND & INTERNAL WORKBENCHES (meme-capsule-eww.pages.dev - This Repo):
-   - Tech: Cloudflare Pages Functions + Standalone Cron Workers (`workers/`), Cloudflare D1 (SQLite with additive migrations through 031), Cloudflare R2 (bucket memes, $0.00 egress).
+   - Tech: Cloudflare Pages Functions + Standalone Cron Workers (`workers/`), Cloudflare D1 (SQLite with additive migrations through 032), Cloudflare R2 (bucket memes, $0.00 egress).
    - 5-State Mutually Exclusive Corpus (`draft`, `archive`, `active`, `conflict`, `excluded`):
      * Strictly managed through single authoritative state writer (`functions/_shared/corpus.ts::transitionMeme`) and single intake entry (`functions/_shared/intake.ts::intakeMeme`).
-   - Autonomous 6-Bot Google Drive → Archive Pipeline (`functions/_shared/gdrivePipeline.ts`, `functions/_shared/aiVisionEvaluator.ts`, `workers/driveAutomationWorker.ts`):
-     * Watches a configured Google Drive incoming folder ID, performs hybrid deduplication (Drive File ID, MD5, structured filename shortcodes, SHA-256, and `meme_purge_log` shield), saves valid images to R2 + Draft, moves verified files strictly post-confirmation into `_Uploaded_Memes` (and duplicates into `_Duplicates_Skipped`), runs Judge 4 Vision evaluation with automatic multi-preset failover, promotes passing items cleanly into `archive` for Human Judges 1–3, and streams plain-English status alerts to Admin Notifications & Logs.
+   - Autonomous 6-Bot Google Drive → Archive Pipeline (`functions/_shared/gdrivePipeline.ts`, `functions/_shared/driveDedup.ts`, `functions/_shared/aiVisionEvaluator.ts`, `workers/driveAutomationWorker.ts`):
+     * Watches primary and optional extra Drive source folders, performs strict multi-signal deduplication (SHA-256, MD5, `meme_purge_log`, and carousel-safe filename parsing without auto-skipping ambiguous timestamps), supports dry-run `.txt` reference verification & confirmed cleanup (`/api/admin/ingestion/drive-dedup`), saves valid images to R2 + Draft, moves verified files post-confirmation into `_Uploaded_Memes`, runs Judge 4 Vision evaluation with automatic multi-preset failover into `archive`, and streams plain-English status alerts to Admin Notifications & Logs.
    - Internal Tools (Neo-Brutalist dark theme #121212, Anton/Oswald fonts):
      * /curate & /categorise: Multi-judge consensus curation (3 Human Judges govern consensus; sole active AI Judge `judge4` runs pre-evaluations and Inspectable Failures Modal), Layer 0 keyboard shortcuts, and SuperAdmin conflict arbitration.
      * /admin: Grouped Collection/Curation/Operations navigation, 5-metric corpus breakdown cards, Add Memes (Google Drive Auto-Ingestion Control Panel + Manual Bulk Upload), R2 sync, SQL runner, Push Notifications, and Live Notifications & Automation Logs.

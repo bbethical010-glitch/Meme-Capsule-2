@@ -26,6 +26,8 @@ async function authorize(request: Request, env: Env) {
 function serializeSafeConfig(cfg: Awaited<ReturnType<typeof loadDriveConfig>>) {
   return {
     folder_id: cfg.folderId,
+    extra_folder_ids: cfg.extraFolderIds,
+    scan_subfolders: cfg.scanSubfolders,
     folder_id_source: cfg.folderIdSource,
     uploaded_folder_name: cfg.uploadedFolderName,
     skipped_folder_name: cfg.skippedFolderName,
@@ -111,6 +113,8 @@ export const onRequestPut: PagesFunction<Env> = async ({ request, env }) => {
 
   let body: {
     folder_id?: string | null;
+    extra_folder_ids?: string[] | string | null;
+    scan_subfolders?: boolean;
     uploaded_folder_name?: string;
     skipped_folder_name?: string;
     duplicate_action?: DuplicateAction;
@@ -143,7 +147,12 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return json({ error: "Admin or SuperAdmin authorization required." }, { status: 401 });
   }
 
-  let body: { action?: string; folder_id?: string; service_account_json?: string } = {};
+  let body: {
+    action?: string;
+    folder_id?: string;
+    extra_folder_ids?: string[] | string;
+    service_account_json?: string;
+  } = {};
   try {
     body = await request.json();
   } catch {
@@ -154,7 +163,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     const result = await testDriveFolderConnection(
       env,
       body.folder_id,
-      body.service_account_json
+      body.service_account_json,
+      body.extra_folder_ids
     );
     return json({ success: result.ok, ...result }, { status: result.ok ? 200 : 400 });
   }

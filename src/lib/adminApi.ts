@@ -451,6 +451,8 @@ export const fetchVaultMemes = async (adminToken: string, query?: VaultQuery): P
 
 export interface DriveAutomationConfigData {
   folder_id: string;
+  extra_folder_ids: string[];
+  scan_subfolders: boolean;
   folder_id_source: "db" | "env" | "none";
   uploaded_folder_name: string;
   skipped_folder_name: string;
@@ -543,6 +545,8 @@ export const saveDriveAutomationConfig = async (
   adminToken: string,
   payload: Partial<{
     folder_id: string | null;
+    extra_folder_ids: string[] | string | null;
+    scan_subfolders: boolean;
     uploaded_folder_name: string;
     skipped_folder_name: string;
     duplicate_action: "move_to_skipped" | "leave_in_folder";
@@ -563,9 +567,21 @@ export const saveDriveAutomationConfig = async (
   return parseJsonResponse<{ success: boolean; config: DriveAutomationConfigData }>(response);
 };
 
+export interface DriveFolderScanReport {
+  folder_id: string;
+  folder_name?: string;
+  ok: boolean;
+  can_edit: boolean;
+  pending_images: number;
+  uploaded_subfolder_exists: boolean;
+  error?: string;
+  error_code?: string;
+  enable_api_url?: string;
+}
+
 export const testDriveFolderConnectionApi = async (
   adminToken: string,
-  payload: { folder_id?: string; service_account_json?: string } = {}
+  payload: { folder_id?: string; extra_folder_ids?: string[] | string; service_account_json?: string } = {}
 ) => {
   const response = await fetch("/api/admin/ingestion/drive-config", {
     method: "POST",
@@ -581,8 +597,89 @@ export const testDriveFolderConnectionApi = async (
     pending_images: number;
     sample_files: string[];
     uploaded_subfolder_exists: boolean;
+    scanned_folders_count?: number;
+    folder_reports?: DriveFolderScanReport[];
     error?: string;
+    error_code?: string;
+    enable_api_url?: string;
   }>;
+};
+
+export interface DriveAuditItemData {
+  drive_file_id: string;
+  file_name: string;
+  parent_folder_id: string;
+  parent_folder_name?: string;
+  category: "confirmed_duplicate" | "uncertain_manual_review" | "genuinely_new" | "invalid_or_error";
+  confidence: "confirmed" | "uncertain" | "none";
+  reason_code: string;
+  reason: string;
+  matched_meme_id: string | null;
+  in_reference_list: boolean;
+  moved_to_folder?: string | null;
+}
+
+export interface DriveAuditResponse {
+  success: boolean;
+  ok?: boolean;
+  action?: string;
+  execute_move?: boolean;
+  target_folder_name?: string;
+  scanned_folders_count?: number;
+  folder_reports?: DriveFolderScanReport[];
+  detected_in_drive?: number;
+  confirmed_duplicates_count?: number;
+  genuinely_new_count?: number;
+  uncertain_manual_review_count?: number;
+  invalid_count?: number;
+  moved_count?: number;
+  remaining_to_move?: number;
+  has_more_moves?: boolean;
+  confirmed_duplicates?: DriveAuditItemData[];
+  uncertain_manual_review?: DriveAuditItemData[];
+  genuinely_new_samples?: DriveAuditItemData[];
+  uncertain_file_ids?: string[];
+  // Offline reference audit fields
+  total_lines?: number;
+  confirmed_in_db?: number;
+  not_found_in_db?: number;
+  uncertain_samples?: Array<{ file_name: string; category: string; reason_code: string; reason: string; matched_meme_id: string | null }>;
+  not_found_samples?: Array<{ file_name: string; category: string; reason_code: string; reason: string; matched_meme_id: string | null }>;
+  confirmed_samples?: Array<{ file_name: string; category: string; reason_code: string; reason: string; matched_meme_id: string | null }>;
+  // Bounded hash check fields
+  checked?: number;
+  newly_confirmed?: number;
+  results?: Array<{
+    drive_file_id: string;
+    file_name: string;
+    sha256: string | null;
+    confirmed_duplicate: boolean;
+    matched_meme_id: string | null;
+    reason: string;
+  }>;
+  error?: string;
+  error_code?: string;
+  enable_api_url?: string;
+}
+
+export const runDriveDedupAuditApi = async (
+  adminToken: string,
+  payload: {
+    action: "offline_reference_check" | "dry_run" | "move_confirmed" | "hash_check_uncertain";
+    reference_filenames?: string[] | string;
+    target_folder_name?: string;
+    max_moves?: number;
+    drive_file_ids?: string[];
+    max_checks?: number;
+  }
+) => {
+  const response = await fetch("/api/admin/ingestion/drive-dedup", {
+    method: "POST",
+    headers: ingestionHeaders(adminToken, "application/json"),
+    body: JSON.stringify(payload),
+    cache: "no-store"
+  });
+  return response.json() as Promise<DriveAuditResponse>;
 };
 
 export const retryDriveErrorsApi = async (adminToken: string) => {

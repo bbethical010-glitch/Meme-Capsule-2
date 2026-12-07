@@ -15,7 +15,17 @@ updated: 2026-12-07
 
 This repository serves as the **Serverless Edge Backend, Multi-Judge Curation Engine, Moderation Hub, and Administration Portal** for the Meme Capsule ecosystem. It is deployed on Cloudflare Pages at `https://meme-capsule-eww.pages.dev`.
 
-### Latest Implementation (Autonomous Multi-Bot Google Drive → Archive Pipeline):
+### Latest Implementation (Multi-Folder Drive Control, Duplicate Safety Checker & Clear 403 Diagnostics):
+1. **Multi-Folder Source Configuration & Migration 032 (`d1/migrations/032_drive_multi_folder_and_dedup.sql`, `functions/_shared/driveConfig.ts`)**:
+   - Extended `drive_ingestion_config` (`extra_folder_ids`, `scan_subfolders`) and `drive_file_ledger` (`match_confidence`, `match_reason`, `matched_meme_id`) cleanly on live D1.
+   - Added `parseMemeFilename()` to preserve underscore shortcodes and carousel slide suffixes (`_1`, `_2`, ...) separately from inherently ambiguous timestamp-only filenames.
+2. **Strict Duplicate Checker & API Diagnostics (`functions/_shared/driveDedup.ts`, `functions/_shared/gdrivePipeline.ts`, `functions/api/admin/ingestion/drive-dedup.ts`)**:
+   - Added `formatDriveApiError()` so HTTP 403 responses caused by a disabled Google Cloud Drive API (`SERVICE_DISABLED`) surface the direct Cloud Console Enable link instead of misleading sharing errors.
+   - Added `POST /api/admin/ingestion/drive-dedup` supporting `offline_reference_check` (`.txt` list vs D1 with zero Drive calls), `dry_run` preview, bounded `hash_check_uncertain`, and safe `move_confirmed` (relocates only strictly verified already-uploaded items into `already_uploaded` / configured archive subfolder without touching existing `memes` rows or uncertain items).
+3. **Simplified Admin Control Panel (`src/admin/DriveAutomationPanel.tsx`)**:
+   - Decluttered UI into plain-English Steps (Folders & Access, Everyday Import/Review actions, collapsible Duplicate Safety Checker, and collapsible Advanced Options drawer).
+
+### Earlier Implementation (Autonomous Multi-Bot Google Drive → Archive Pipeline):
 1. **Database Schema & Hybrid Shield (`d1/migrations/031_gdrive_autonomy_and_notifications.sql`, `functions/_shared/driveConfig.ts`, `functions/_shared/intake.ts`)**:
    - Added `drive_ingestion_config`, `drive_file_ledger`, and `admin_notifications` D1 tables with defensive runtime auto-initialization (`ensureDriveAutomationTables`) for Zero Schema Drift.
    - Added URL/ID extraction (`extractDriveFolderId`), false-positive-safe structured shortcode extraction (`extractStructuredShortcode`), optional encrypted custom Google Drive Service Account storage in D1 (`AES-256-GCM`), and extended `intakeMeme()` with `source: "google_drive"`, `initialJobState: "queued"`, and `rejectPreviouslyPurged` checks.

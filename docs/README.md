@@ -139,7 +139,7 @@ Admin backend routes:
 - `GET/POST/PATCH /api/admin/notifications/schedules` - manage recurring schedules; GET also returns the latest 50 detailed delivery runs, including saved entry snapshots after Migration 030
 - `GET/POST/DELETE /api/admin/notifications/content-files` - list, permanently store, and delete validated JSON/CSV/TXT message libraries. JSON uploads may be a flat array of `{ "title": "...", "body": "..." }` entries, an `{ "entries": [...] }` wrapper, or the sectioned catalog shape with `sections[].entries[]`; UTF-8 BOMs are accepted. Deletes are blocked while a library is attached to any schedule.
 - `POST /api/admin/rebalance-random-keys` - authenticated redistribution of active meme random keys.
-- `GET/PUT/POST /api/admin/ingestion/drive-config`, `/api/admin/ingestion/drive-cron`, `/api/admin/ingestion/drive-notifications` - autonomous Google Drive multi-bot ingestion configuration, test connection, bounded ingestion+AI review pulses, and Admin alert inbox (`workers/driveAutomationWorker.ts` / `workers/wrangler.drive.toml`).
+- `GET/PUT/POST /api/admin/ingestion/drive-config`, `/api/admin/ingestion/drive-cron`, `/api/admin/ingestion/drive-dedup`, `/api/admin/ingestion/drive-notifications` - multi-folder Google Drive ingestion config, strict duplicate safety dry-run/cleanup, bounded ingestion+AI review pulses, and Admin alert inbox (`workers/driveAutomationWorker.ts` / `workers/wrangler.drive.toml`).
 
 The admin token is not bundled into the frontend. Type it into the `/admin` backend panel when you want to manage R2/D1 content.
 

@@ -303,13 +303,14 @@ Routes:
 - `POST /api/admin/ingestion/process`: performs one bounded advisory processing
   attempt for an uploaded item.
 - `POST /api/admin/ingestion/retry`: resets only selected failed items.
-- `GET / PUT / POST /api/admin/ingestion/drive-config`: stores Google Drive incoming folder ID, duplicate handling (`_Duplicates_Skipped`), cadence, optional encrypted service account, and tests folder write access.
+- `GET / PUT / POST /api/admin/ingestion/drive-config`: stores Google Drive primary folder ID, optional extra subfolder IDs (`extra_folder_ids`), subfolder scan toggle (`scan_subfolders`), duplicate handling, cadence, optional encrypted service account, and tests folder write access across all configured source folders.
+- `POST /api/admin/ingestion/drive-dedup`: read-safe duplicate verification and cleanup (`offline_reference_check`, `dry_run`, bounded `hash_check_uncertain`, and `move_confirmed` for strictly confirmed duplicates only).
 - `GET / POST /api/admin/ingestion/drive-cron`: executes one Free-Tier bounded multi-bot Google Drive → R2 → Draft → AI Judge → Archive pulse.
 - `GET / POST /api/admin/ingestion/drive-notifications`: lists and marks read persistent pipeline notifications stored in `admin_notifications`.
 
-### Migration 031 Additions (`drive_ingestion_config`, `drive_file_ledger`, `admin_notifications`)
-- `drive_ingestion_config`: singleton configuration (`id = 'default'`) holding `folder_id`, `_Uploaded_Memes` / `_Duplicates_Skipped` subfolder IDs, `duplicate_action`, `enabled`, `cadence_minutes`, `ai_auto_review`, `ai_fallback_enabled`, optional AES-256 `encrypted_service_account`, and distributed lease columns.
-- `drive_file_ledger`: per-file Google Drive tracking (`drive_file_id`, `shortcode`, `md5_checksum`, `sha256`, `status`: `discovered | uploaded | relocated | duplicate | rejected | error`, `meme_id`, `job_id`, `batch_id`, `relocated_folder`).
+### Migration 031 & 032 Additions (`drive_ingestion_config`, `drive_file_ledger`, `admin_notifications`)
+- `drive_ingestion_config`: singleton configuration (`id = 'default'`) holding `folder_id`, `extra_folder_ids`, `scan_subfolders`, `_Uploaded_Memes` / `_Duplicates_Skipped` subfolder IDs, `duplicate_action`, `enabled`, `cadence_minutes`, `ai_auto_review`, `ai_fallback_enabled`, optional AES-256 `encrypted_service_account`, and distributed lease columns.
+- `drive_file_ledger`: per-file Google Drive tracking (`drive_file_id`, `shortcode`, `md5_checksum`, `sha256`, `status`: `discovered | uploaded | relocated | duplicate | rejected | verified_new_candidate | error`, `meme_id`, `job_id`, `batch_id`, `relocated_folder`, `match_confidence`, `match_reason`, `matched_meme_id`).
 - `admin_notifications`: unread/read Admin alerts (`severity`: `success | info | warning | error | fatal`, `category`, `title`, `message`, `batch_id`).
 
 ## Report moderation

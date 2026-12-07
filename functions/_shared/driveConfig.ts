@@ -7,6 +7,8 @@ export type DuplicateAction = "move_to_skipped" | "leave_in_folder";
 export interface DriveIngestionConfigRow {
   id: string;
   folder_id: string | null;
+  extra_folder_ids: string | null;
+  scan_subfolders: number | null;
   uploaded_folder_name: string;
   skipped_folder_name: string;
   uploaded_folder_id: string | null;
@@ -27,6 +29,8 @@ export interface DriveIngestionConfigRow {
 
 export interface ResolvedDriveConfig {
   folderId: string;
+  extraFolderIds: string[];
+  scanSubfolders: boolean;
   folderIdSource: "db" | "env" | "none";
   uploadedFolderName: string;
   skippedFolderName: string;
@@ -52,6 +56,8 @@ export async function ensureDriveAutomationTables(db: D1Database): Promise<void>
       CREATE TABLE IF NOT EXISTS drive_ingestion_config (
         id                        TEXT PRIMARY KEY DEFAULT 'default',
         folder_id                 TEXT,
+        extra_folder_ids          TEXT NOT NULL DEFAULT '[]',
+        scan_subfolders           INTEGER NOT NULL DEFAULT 1,
         uploaded_folder_name      TEXT NOT NULL DEFAULT '_Uploaded_Memes',
         skipped_folder_name       TEXT NOT NULL DEFAULT '_Duplicates_Skipped',
         uploaded_folder_id        TEXT,
@@ -87,6 +93,9 @@ export async function ensureDriveAutomationTables(db: D1Database): Promise<void>
         batch_id         TEXT,
         relocated_folder TEXT,
         error_message    TEXT,
+        match_confidence TEXT,
+        match_reason     TEXT,
+        matched_meme_id  TEXT,
         attempts         INTEGER NOT NULL DEFAULT 0,
         created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
         updated_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
@@ -106,6 +115,30 @@ export async function ensureDriveAutomationTables(db: D1Database): Promise<void>
       )
     `),
   ]).catch(() => undefined);
+
+  // Additive migration 032 column guards for pre-existing tables
+  const ensureColumns = async (table: string, defs: Array<[string, string]>) => {
+    const info = await db.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>().catch(() => ({ results: [] }));
+    const existing = new Set((info.results || []).map((col) => col.name));
+    if (existing.size === 0) return;
+    for (const [name, colDef] of defs) {
+      if (!existing.has(name)) {
+        await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${name} ${colDef}`).run().catch(() => undefined);
+      }
+    }
+  };
+
+  await Promise.all([
+    ensureColumns("drive_ingestion_config", [
+      ["extra_folder_ids", "TEXT NOT NULL DEFAULT '[]'"],
+      ["scan_subfolders", "INTEGER NOT NULL DEFAULT 1"],
+    ]),
+    ensureColumns("drive_file_ledger", [
+      ["match_confidence", "TEXT"],
+      ["match_reason", "TEXT"],
+      ["matched_meme_id", "TEXT"],
+    ]),
+  ]);
 }
 
 /**
@@ -126,10 +159,116 @@ export function extractDriveFolderId(rawInput: string): string {
 }
 
 /**
+ * Normalizes a list or newline/comma-separated string of Drive folder IDs / share links
+ * into deduplicated clean folder IDs.
+ */
+export function extractDriveFolderIds(rawInput: string | string[] | null | undefined, excludeId?: string): string[] {
+  const tokens = Array.isArray(rawInput)
+    ? rawInput
+    : String(rawInput || "").split(/[\r\n,;]+/);
+  const seen = new Set<string>();
+  const exclude = (excludeId || "").trim();
+  const out: string[] = [];
+  for (const token of tokens) {
+    const clean = extractDriveFolderId(String(token || ""));
+    if (!clean || clean === exclude || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+export interface ParsedMemeFilename {
+  lowerBase: string;
+  stemNoExt: string;
+  kind: "shortcode_ts" | "shortcode_only" | "ts_only" | "other";
+  shortcode: string | null;
+  slide: string | null;
+  timestampKey: string | null;
+  shortcodeSlideKey: string | null;
+}
+
+/**
+ * Parses basename, timestamp, Instagram-style shortcode (including underscores),
+ * and carousel slide index so multi-slide posts are never conflated.
+ */
+export function parseMemeFilename(filename: string): ParsedMemeFilename {
+  const trimmed = (filename || "").trim();
+  const slash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  const base = slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
+  const lowerBase = base.toLowerCase();
+  const stemNoExt = lowerBase.replace(/\.[a-z0-9]{2,5}$/i, "");
+  const origNoExt = base.replace(/\.[a-z0-9]{2,5}$/i, "");
+
+  // 1. Shortcode + UTC timestamp (+ optional carousel slide suffix _1.._20)
+  const scTsMatch = origNoExt.match(/^([a-zA-Z0-9_-]{6,20})_(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_UTC)(?:_(\d{1,3}))?$/i);
+  if (scTsMatch) {
+    const shortcode = scTsMatch[1];
+    const ts = scTsMatch[2].toLowerCase();
+    const slide = scTsMatch[3] || null;
+    const timestampKey = slide ? `${ts}_${slide}` : ts;
+    const shortcodeSlideKey = `${shortcode.toLowerCase()}#${slide || "0"}`;
+    return { lowerBase, stemNoExt, kind: "shortcode_ts", shortcode, slide, timestampKey, shortcodeSlideKey };
+  }
+
+  // 2. Timestamp-only filename (+ optional slide suffix) without shortcode — inherently ambiguous!
+  const tsOnlyMatch = origNoExt.match(/^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_UTC)(?:_(\d{1,3}))?$/i);
+  if (tsOnlyMatch) {
+    const ts = tsOnlyMatch[1].toLowerCase();
+    const slide = tsOnlyMatch[2] || null;
+    return {
+      lowerBase,
+      stemNoExt,
+      kind: "ts_only",
+      shortcode: null,
+      slide,
+      timestampKey: slide ? `${ts}_${slide}` : ts,
+      shortcodeSlideKey: null,
+    };
+  }
+
+  // 3. Compact legacy shortcode + optional carousel slide (e.g. C38rd2GroX1.jpg or C-1AoAgSZdK_2.jpg)
+  // Avoid swallowing explicit prefix patterns like meme-abc123_cat or mc_99ab_office
+  const isPrefixedToken = /^(?:meme|mc)[_-]/i.test(origNoExt);
+  const scOnlyMatch = !isPrefixedToken ? origNoExt.match(/^([a-zA-Z0-9_-]{8,16})(?:_(\d{1,3}))?$/) : null;
+  if (
+    scOnlyMatch &&
+    /[0-9]/.test(scOnlyMatch[1]) &&
+    /[a-zA-Z]/.test(scOnlyMatch[1]) &&
+    !/_[a-z]{3,}$/.test(scOnlyMatch[1])
+  ) {
+    const shortcode = scOnlyMatch[1];
+    const slide = scOnlyMatch[2] || null;
+    return {
+      lowerBase,
+      stemNoExt,
+      kind: "shortcode_only",
+      shortcode,
+      slide,
+      timestampKey: null,
+      shortcodeSlideKey: `${shortcode.toLowerCase()}#${slide || "0"}`,
+    };
+  }
+
+  return {
+    lowerBase,
+    stemNoExt,
+    kind: "other",
+    shortcode: null,
+    slide: null,
+    timestampKey: null,
+    shortcodeSlideKey: null,
+  };
+}
+
+/**
  * Parses an explicit shortcode from a Drive filename while avoiding false positives
  * on common English words like "images", "meme", or "download".
  */
 export function extractStructuredShortcode(filename: string): string | null {
+  const parsed = parseMemeFilename(filename);
+  if (parsed.shortcode) return parsed.shortcode;
+
   const base = (filename || "").replace(/\.[^.]+$/, "").trim();
   if (!base) return null;
 
@@ -141,7 +280,7 @@ export function extractStructuredShortcode(filename: string): string | null {
   const prefixMatch = base.match(/(?:^|[_\-\s])((?:meme|mc)[_-][a-zA-Z0-9]{4,20})(?:$|[_\-\s])/i);
   if (prefixMatch?.[1]) return prefixMatch[1];
 
-  // 3. Standalone alphanumeric ID token containing at least one digit (4-20 chars)
+  // 3. Standalone alphanumeric ID token containing at least one digit (6-20 chars)
   const tokens = base.split(/[\s._]+/);
   for (const tok of tokens) {
     if (/^[a-zA-Z0-9-]{6,20}$/.test(tok) && /[0-9]/.test(tok) && /[a-zA-Z]/.test(tok)) {
@@ -174,6 +313,16 @@ export async function loadDriveConfig(env: Env): Promise<ResolvedDriveConfig> {
   const folderId = dbFolder || envFolder;
   const folderIdSource = dbFolder ? "db" : envFolder ? "env" : "none";
 
+  let extraFolderIds: string[] = [];
+  if (row?.extra_folder_ids) {
+    try {
+      const parsed = JSON.parse(row.extra_folder_ids);
+      extraFolderIds = extractDriveFolderIds(Array.isArray(parsed) ? parsed : String(parsed || ""), folderId);
+    } catch {
+      extraFolderIds = extractDriveFolderIds(row.extra_folder_ids, folderId);
+    }
+  }
+
   const saInfo = getDriveServiceAccountInfo(env, decryptedSa);
 
   let parsedSummary: Record<string, unknown> | null = null;
@@ -187,6 +336,8 @@ export async function loadDriveConfig(env: Env): Promise<ResolvedDriveConfig> {
 
   return {
     folderId,
+    extraFolderIds,
+    scanSubfolders: row?.scan_subfolders === undefined || row?.scan_subfolders === null ? true : Number(row.scan_subfolders) !== 0,
     folderIdSource,
     uploadedFolderName: row?.uploaded_folder_name || "_Uploaded_Memes",
     skippedFolderName: row?.skipped_folder_name || "_Duplicates_Skipped",
@@ -211,6 +362,8 @@ export async function saveDriveConfig(
   env: Env,
   patch: {
     folder_id?: string | null;
+    extra_folder_ids?: string[] | string | null;
+    scan_subfolders?: boolean;
     uploaded_folder_name?: string;
     skipped_folder_name?: string;
     duplicate_action?: DuplicateAction;
@@ -231,6 +384,24 @@ export async function saveDriveConfig(
     patch.folder_id !== undefined
       ? extractDriveFolderId(patch.folder_id || "") || null
       : current?.folder_id || null;
+
+  let currentExtra: string[] = [];
+  if (current?.extra_folder_ids) {
+    try {
+      const parsed = JSON.parse(current.extra_folder_ids);
+      currentExtra = extractDriveFolderIds(Array.isArray(parsed) ? parsed : String(parsed || ""), nextFolderId || "");
+    } catch {
+      currentExtra = extractDriveFolderIds(current.extra_folder_ids, nextFolderId || "");
+    }
+  }
+  const nextExtraFolderIds =
+    patch.extra_folder_ids !== undefined
+      ? extractDriveFolderIds(patch.extra_folder_ids || [], nextFolderId || "")
+      : currentExtra;
+  const nextScanSubfolders =
+    patch.scan_subfolders !== undefined
+      ? (patch.scan_subfolders ? 1 : 0)
+      : (current?.scan_subfolders ?? 1);
 
   const folderChanged = nextFolderId !== (current?.folder_id || null);
   const nextUploadedName = (patch.uploaded_folder_name || current?.uploaded_folder_name || "_Uploaded_Memes").trim().slice(0, 80) || "_Uploaded_Memes";
@@ -262,6 +433,8 @@ export async function saveDriveConfig(
   await env.DB.prepare(`
     UPDATE drive_ingestion_config
     SET folder_id = ?,
+        extra_folder_ids = ?,
+        scan_subfolders = ?,
         uploaded_folder_name = ?,
         skipped_folder_name = ?,
         uploaded_folder_id = ?,
@@ -276,6 +449,8 @@ export async function saveDriveConfig(
     WHERE id = 'default'
   `).bind(
     nextFolderId,
+    JSON.stringify(nextExtraFolderIds),
+    nextScanSubfolders,
     nextUploadedName,
     nextSkippedName,
     folderChanged ? null : current?.uploaded_folder_id || null,

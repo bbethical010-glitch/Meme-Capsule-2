@@ -1580,7 +1580,8 @@ meme application/
 │   │   ├── 028_assign_legacy_batches.sql
 │   │   ├── 029_corpus_restructure.sql
 │   │   ├── 030_notification_delivery_content_snapshots.sql
-│   │   └── 031_gdrive_autonomy_and_notifications.sql
+│   │   ├── 031_gdrive_autonomy_and_notifications.sql
+│   │   └── 032_drive_multi_folder_and_dedup.sql
 │   ├── schema.sql                                    # SQLite schema for meme metadata
 │   └── seed.sql
 ├── docs                                              # Dedicated project documentation folder
@@ -1634,6 +1635,7 @@ meme application/
 │   │   ├── curationConsensus.ts
 │   │   ├── d1r2.ts                                   # D1 + R2 helper (NEW — replaces supabase.ts)
 │   │   ├── driveConfig.ts
+│   │   ├── driveDedup.ts
 │   │   ├── fallbackMemes.ts                          # Static fallback memes for offline/empty DB
 │   │   ├── fcmAuth.ts
 │   │   ├── forceRemove.ts
@@ -1666,6 +1668,7 @@ meme application/
 │   │   │   │   ├── batches.ts                        # Create/read idempotent ingestion batches
 │   │   │   │   ├── drive-config.ts
 │   │   │   │   ├── drive-cron.ts
+│   │   │   │   ├── drive-dedup.ts
 │   │   │   │   ├── drive-notifications.ts
 │   │   │   │   ├── process.ts                        # Run bounded Judge 4/5 advisory processing
 │   │   │   │   ├── retry.ts

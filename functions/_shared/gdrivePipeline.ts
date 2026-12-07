@@ -6,11 +6,18 @@ import { runBatchAiReviewPulse } from "./aiVisionEvaluator";
 import {
   createAdminNotification,
   ensureDriveAutomationTables,
+  extractDriveFolderIds,
   extractStructuredShortcode,
   loadDriveConfig,
   writePipelineLog,
   type ResolvedDriveConfig,
 } from "./driveConfig";
+import {
+  buildReferenceLookup,
+  classifyDriveCandidate,
+  loadCorpusLookupIndex,
+  type DuplicateMatchDecision,
+} from "./driveDedup";
 
 export interface DriveFileSummary {
   id: string;
@@ -19,6 +26,27 @@ export interface DriveFileSummary {
   size?: string;
   md5Checksum?: string;
   createdTime?: string;
+  parentFolderId?: string;
+  parentFolderName?: string;
+}
+
+export interface DriveErrorInfo {
+  error_code: "drive_api_disabled" | "permission_denied" | "not_found" | "drive_error";
+  message: string;
+  enable_api_url?: string;
+  project_id?: string;
+}
+
+export interface FolderScanReport {
+  folder_id: string;
+  folder_name?: string;
+  ok: boolean;
+  can_edit: boolean;
+  pending_images: number;
+  uploaded_subfolder_exists: boolean;
+  error?: string;
+  error_code?: DriveErrorInfo["error_code"];
+  enable_api_url?: string;
 }
 
 export interface DrivePulseStepLog {
@@ -60,12 +88,100 @@ const MIME_BY_EXT: Record<string, string> = {
 
 const LEASE_TTL_MS = 90_000;
 
+export function formatDriveApiError(
+  status: number,
+  rawBody: string,
+  email: string | null
+): DriveErrorInfo {
+  let apiMessage = rawBody || "";
+  let enableUrl: string | undefined;
+  let projectId: string | undefined;
+
+  try {
+    const parsed = JSON.parse(rawBody) as {
+      error?: {
+        message?: string;
+        errors?: Array<{ reason?: string; message?: string }>;
+        details?: Array<{ reason?: string; metadata?: Record<string, string>; links?: Array<{ url?: string }> }>;
+      };
+    };
+    if (parsed?.error?.message) {
+      apiMessage = parsed.error.message;
+    }
+    const detailLink = parsed?.error?.details?.find((d) => d.links?.length)?.links?.[0]?.url;
+    if (detailLink) enableUrl = detailLink;
+    const consumer = parsed?.error?.details?.find((d) => d.metadata?.consumer || d.metadata?.containerInfo);
+    projectId = consumer?.metadata?.containerInfo || consumer?.metadata?.consumer?.replace(/^projects\//, "");
+  } catch {
+    // Plain text fallback
+  }
+
+  const urlMatch = apiMessage.match(/https:\/\/console\.(?:developers\.)?google\.com\/[^\s"']+/i);
+  if (!enableUrl && urlMatch?.[0]) {
+    enableUrl = urlMatch[0];
+  }
+  if (!projectId) {
+    const pidMatch = apiMessage.match(/project\s+(\d{6,})/i);
+    if (pidMatch?.[1]) projectId = pidMatch[1];
+  }
+
+  const isApiDisabled =
+    /has not been used in project|API has not been used|SERVICE_DISABLED|accessNotConfigured/i.test(rawBody) ||
+    Boolean(enableUrl);
+
+  if (isApiDisabled) {
+    const cleanUrl =
+      enableUrl ||
+      `https://console.developers.google.com/apis/api/drive.googleapis.com/overview${projectId ? `?project=${projectId}` : ""}`;
+    const projectLabel = projectId ? `Google Cloud project ${projectId}` : "your Google Cloud project";
+    return {
+      error_code: "drive_api_disabled",
+      enable_api_url: cleanUrl,
+      project_id: projectId,
+      message: `Google Drive API is turned off in ${projectLabel}. Open the Enable Drive API link, click Enable, wait ~30 seconds, and click Test Folder Access again (no folder sharing change needed for this step).`,
+    };
+  }
+
+  if (status === 404) {
+    return {
+      error_code: "not_found",
+      message: `Folder not found (404). Make sure the Folder ID is right and shared with "${email || "service account"}" as Editor.`,
+    };
+  }
+
+  if (status === 401 || status === 403) {
+    return {
+      error_code: "permission_denied",
+      message: `Folder permission denied (${status}). Make sure this Drive folder is shared with "${email || "service account"}" as Editor.`,
+    };
+  }
+
+  return {
+    error_code: "drive_error",
+    message: `Google Drive returned HTTP ${status}: ${apiMessage.slice(0, 220)}`,
+  };
+}
+
+function isReservedSystemSubfolder(name: string, cfg: ResolvedDriveConfig): boolean {
+  const norm = (name || "").trim().toLowerCase();
+  if (!norm) return true;
+  if (norm.startsWith("_") || norm.startsWith("already_uploaded")) return true;
+  const reserved = new Set([
+    cfg.uploadedFolderName.trim().toLowerCase(),
+    cfg.skippedFolderName.trim().toLowerCase(),
+    "_uploaded_memes",
+    "_duplicates_skipped",
+    "already_uploaded",
+  ]);
+  return reserved.has(norm);
+}
+
 async function ensureSubfolder(
   rootFolderId: string,
   subfolderName: string,
   cachedId: string | null,
   accessToken: string,
-  cacheColumn: "uploaded_folder_id" | "skipped_folder_id",
+  cacheColumn: "uploaded_folder_id" | "skipped_folder_id" | null,
   env: Env
 ): Promise<string | null> {
   if (cachedId) {
@@ -74,8 +190,10 @@ async function ensureSubfolder(
       { headers: { Authorization: `Bearer ${accessToken}` } }
     ).catch(() => null);
     if (checkRes?.ok) {
-      const meta = (await checkRes.json().catch(() => ({}))) as { id?: string; trashed?: boolean };
-      if (meta.id && !meta.trashed) return meta.id;
+      const meta = (await checkRes.json().catch(() => ({}))) as { id?: string; name?: string; trashed?: boolean };
+      if (meta.id && !meta.trashed && (!meta.name || meta.name.trim().toLowerCase() === subfolderName.trim().toLowerCase())) {
+        return meta.id;
+      }
     }
   }
 
@@ -90,9 +208,11 @@ async function ensureSubfolder(
     const data = (await listRes.json().catch(() => ({}))) as { files?: Array<{ id: string }> };
     if (data.files && data.files.length > 0) {
       const foundId = data.files[0].id;
-      await env.DB.prepare(
-        `UPDATE drive_ingestion_config SET ${cacheColumn} = ?, updated_at = ? WHERE id = 'default'`
-      ).bind(foundId, new Date().toISOString()).run().catch(() => undefined);
+      if (cacheColumn) {
+        await env.DB.prepare(
+          `UPDATE drive_ingestion_config SET ${cacheColumn} = ?, updated_at = ? WHERE id = 'default'`
+        ).bind(foundId, new Date().toISOString()).run().catch(() => undefined);
+      }
       return foundId;
     }
   }
@@ -112,9 +232,11 @@ async function ensureSubfolder(
   if (createRes.ok) {
     const created = (await createRes.json().catch(() => ({}))) as { id?: string };
     if (created.id) {
-      await env.DB.prepare(
-        `UPDATE drive_ingestion_config SET ${cacheColumn} = ?, updated_at = ? WHERE id = 'default'`
-      ).bind(created.id, new Date().toISOString()).run().catch(() => undefined);
+      if (cacheColumn) {
+        await env.DB.prepare(
+          `UPDATE drive_ingestion_config SET ${cacheColumn} = ?, updated_at = ? WHERE id = 'default'`
+        ).bind(created.id, new Date().toISOString()).run().catch(() => undefined);
+      }
       return created.id;
     }
   }
@@ -140,10 +262,177 @@ async function moveDriveFile(
   }
 }
 
+async function scanDriveSourceFolders(
+  cfg: ResolvedDriveConfig,
+  accessToken: string,
+  email: string | null,
+  options: {
+    primaryFolderId?: string;
+    extraFolderIds?: string[];
+    maxPagesPerFolder?: number;
+    pageSize?: number;
+    includeChildSubfolders?: boolean;
+  } = {}
+): Promise<{
+  files: DriveFileSummary[];
+  folderReports: FolderScanReport[];
+  firstError: DriveErrorInfo | null;
+}> {
+  const primaryId = (options.primaryFolderId ?? cfg.folderId ?? "").trim();
+  const explicitExtras = options.extraFolderIds ?? cfg.extraFolderIds ?? [];
+  const queue: string[] = [];
+  const queuedSet = new Set<string>();
+  const enqueueFolder = (fid: string) => {
+    const clean = fid.trim();
+    if (!clean || queuedSet.has(clean)) return;
+    queuedSet.add(clean);
+    queue.push(clean);
+  };
+
+  if (primaryId) enqueueFolder(primaryId);
+  for (const eid of explicitExtras) enqueueFolder(eid);
+
+  const files: DriveFileSummary[] = [];
+  const seenFileIds = new Set<string>();
+  const folderReports: FolderScanReport[] = [];
+  let firstError: DriveErrorInfo | null = null;
+  const maxPages = Math.max(1, Math.min(20, options.maxPagesPerFolder ?? 8));
+  const pageSize = Math.max(10, Math.min(200, options.pageSize ?? 200));
+  const discoverChildren = options.includeChildSubfolders ?? cfg.scanSubfolders;
+
+  for (let idx = 0; idx < queue.length; idx++) {
+    const folderId = queue[idx];
+    const folderRes = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(folderId)}?fields=id,name,capabilities(canAddChildren,canListChildren)&supportsAllDrives=true`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (!folderRes.ok) {
+      const txt = await folderRes.text().catch(() => "");
+      const errInfo = formatDriveApiError(folderRes.status, txt, email);
+      if (!firstError) firstError = errInfo;
+      folderReports.push({
+        folder_id: folderId,
+        ok: false,
+        can_edit: false,
+        pending_images: 0,
+        uploaded_subfolder_exists: false,
+        error: errInfo.message,
+        error_code: errInfo.error_code,
+        enable_api_url: errInfo.enable_api_url,
+      });
+      continue;
+    }
+
+    const folderMeta = (await folderRes.json().catch(() => ({}))) as {
+      id?: string;
+      name?: string;
+      capabilities?: { canAddChildren?: boolean };
+    };
+    const canEdit = folderMeta.capabilities?.canAddChildren !== false;
+
+    let uploadedExists = false;
+    if (folderId === primaryId) {
+      const subFoldersQuery = encodeURIComponent(
+        `'${folderId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
+      );
+      const subRes = await fetch(
+        `https://www.googleapis.com/drive/v3/files?q=${subFoldersQuery}&pageSize=50&fields=files(id,name)&supportsAllDrives=true&includeItemsFromAllDrives=true`,
+        { headers: { Authorization: `Bearer ${accessToken}` } }
+      );
+      if (subRes.ok) {
+        const subData = (await subRes.json().catch(() => ({}))) as {
+          files?: Array<{ id: string; name: string }>;
+        };
+        for (const sf of subData.files || []) {
+          const sfNorm = (sf.name || "").trim().toLowerCase();
+          if (
+            sfNorm === cfg.uploadedFolderName.trim().toLowerCase() ||
+            sfNorm === "already_uploaded" ||
+            sfNorm === "_uploaded_memes"
+          ) {
+            uploadedExists = true;
+          }
+          if (discoverChildren && !isReservedSystemSubfolder(sf.name, cfg)) {
+            enqueueFolder(sf.id);
+          }
+        }
+      }
+    }
+
+    let folderImageCount = 0;
+    let pageToken: string | undefined;
+    for (let page = 0; page < maxPages; page++) {
+      const listQuery = encodeURIComponent(
+        `'${folderId}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false`
+      );
+      const tokenParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : "";
+      const listRes = await fetch(
+        `https://www.googleapis.com/drive/v3/files?q=${listQuery}&orderBy=createdTime asc&pageSize=${pageSize}&fields=nextPageToken,files(id,name,mimeType,size,md5Checksum,createdTime)&supportsAllDrives=true&includeItemsFromAllDrives=true${tokenParam}`,
+        { headers: { Authorization: `Bearer ${accessToken}` } }
+      );
+      if (!listRes.ok) {
+        const errTxt = await listRes.text().catch(() => "");
+        const errInfo = formatDriveApiError(listRes.status, errTxt, email);
+        if (!firstError) firstError = errInfo;
+        folderReports.push({
+          folder_id: folderId,
+          folder_name: folderMeta.name,
+          ok: false,
+          can_edit: canEdit,
+          pending_images: folderImageCount,
+          uploaded_subfolder_exists: uploadedExists,
+          error: errInfo.message,
+          error_code: errInfo.error_code,
+          enable_api_url: errInfo.enable_api_url,
+        });
+        break;
+      }
+
+      const listData = (await listRes.json().catch(() => ({}))) as {
+        nextPageToken?: string;
+        files?: DriveFileSummary[];
+      };
+      const pageFiles = (listData.files || []).filter(
+        (f) => !f.mimeType || f.mimeType.startsWith("image/")
+      );
+      for (const f of pageFiles) {
+        if (!f.mimeType?.startsWith("image/")) continue;
+        folderImageCount++;
+        if (seenFileIds.has(f.id)) continue;
+        seenFileIds.add(f.id);
+        files.push({
+          ...f,
+          parentFolderId: folderId,
+          parentFolderName: folderMeta.name || folderId,
+        });
+      }
+
+      if (!listData.nextPageToken) break;
+      pageToken = listData.nextPageToken;
+    }
+
+    folderReports.push({
+      folder_id: folderId,
+      folder_name: folderMeta.name,
+      ok: canEdit,
+      can_edit: canEdit,
+      pending_images: folderImageCount,
+      uploaded_subfolder_exists: uploadedExists,
+      error: canEdit
+        ? undefined
+        : `Service account "${email || "service account"}" only has Viewer access here. Grant Editor access so files can move safely after processing.`,
+      error_code: canEdit ? undefined : "permission_denied",
+    });
+  }
+
+  return { files, folderReports, firstError };
+}
+
 export async function testDriveFolderConnection(
   env: Env,
   folderIdOverride?: string,
-  serviceAccountOverride?: string
+  serviceAccountOverride?: string,
+  extraFolderIdsOverride?: string[] | string
 ): Promise<{
   ok: boolean;
   folder_id: string;
@@ -152,13 +441,21 @@ export async function testDriveFolderConnection(
   pending_images: number;
   sample_files: string[];
   uploaded_subfolder_exists: boolean;
+  scanned_folders_count: number;
+  folder_reports: FolderScanReport[];
   error?: string;
+  error_code?: DriveErrorInfo["error_code"] | "auth_error" | "no_folder";
+  enable_api_url?: string;
 }> {
   const cfg = await loadDriveConfig(env);
   const targetFolderId = (folderIdOverride || cfg.folderId || "").trim();
+  const extraIds =
+    extraFolderIdsOverride !== undefined
+      ? extractDriveFolderIds(extraFolderIdsOverride, targetFolderId)
+      : cfg.extraFolderIds;
   const saRaw = serviceAccountOverride || cfg.decryptedServiceAccount;
 
-  if (!targetFolderId) {
+  if (!targetFolderId && extraIds.length === 0) {
     return {
       ok: false,
       folder_id: "",
@@ -166,7 +463,10 @@ export async function testDriveFolderConnection(
       pending_images: 0,
       sample_files: [],
       uploaded_subfolder_exists: false,
+      scanned_folders_count: 0,
+      folder_reports: [],
       error: "No Google Drive Folder ID is set.",
+      error_code: "no_folder",
     };
   }
 
@@ -179,80 +479,42 @@ export async function testDriveFolderConnection(
   } catch (err) {
     return {
       ok: false,
-      folder_id: targetFolderId,
+      folder_id: targetFolderId || extraIds[0] || "",
       service_account_email: email,
       pending_images: 0,
       sample_files: [],
       uploaded_subfolder_exists: false,
+      scanned_folders_count: 0,
+      folder_reports: [],
       error: boundError(err, "Google Drive authentication failed."),
+      error_code: "auth_error",
     };
   }
 
-  const folderRes = await fetch(
-    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(targetFolderId)}?fields=id,name,capabilities(canAddChildren,canListChildren)&supportsAllDrives=true`,
-    { headers: { Authorization: `Bearer ${accessToken}` } }
-  );
-  if (!folderRes.ok) {
-    const txt = await folderRes.text().catch(() => "");
-    return {
-      ok: false,
-      folder_id: targetFolderId,
-      service_account_email: email,
-      pending_images: 0,
-      sample_files: [],
-      uploaded_subfolder_exists: false,
-      error: `Cannot access folder (${folderRes.status}). Make sure the folder is shared with "${email}" as Editor. ${txt.slice(0, 180)}`,
-    };
-  }
-  const folderMeta = (await folderRes.json().catch(() => ({}))) as {
-    id?: string;
-    name?: string;
-    capabilities?: { canAddChildren?: boolean };
-  };
+  const scan = await scanDriveSourceFolders(cfg, accessToken, email, {
+    primaryFolderId: targetFolderId || extraIds[0],
+    extraFolderIds: targetFolderId ? extraIds : extraIds.slice(1),
+    maxPagesPerFolder: 2,
+    pageSize: 100,
+  });
 
-  const listQuery = encodeURIComponent(
-    `'${targetFolderId}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false`
-  );
-  const subQuery = encodeURIComponent(
-    `'${targetFolderId}' in parents and name = '${cfg.uploadedFolderName.replace(/'/g, "\\'")}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
-  );
-
-  const [filesRes, subRes] = await Promise.all([
-    fetch(
-      `https://www.googleapis.com/drive/v3/files?q=${listQuery}&pageSize=50&fields=files(id,name,mimeType)&supportsAllDrives=true&includeItemsFromAllDrives=true`,
-      { headers: { Authorization: `Bearer ${accessToken}` } }
-    ),
-    fetch(
-      `https://www.googleapis.com/drive/v3/files?q=${subQuery}&fields=files(id)&supportsAllDrives=true&includeItemsFromAllDrives=true`,
-      { headers: { Authorization: `Bearer ${accessToken}` } }
-    ),
-  ]);
-
-  const filesData = (await filesRes.json().catch(() => ({}))) as { files?: DriveFileSummary[] };
-  const subData = (await subRes.json().catch(() => ({}))) as { files?: Array<{ id: string }> };
-  const pendingImages = (filesData.files || []).filter((f) => f.mimeType?.startsWith("image/"));
-
-  if (folderMeta.capabilities?.canAddChildren === false) {
-    return {
-      ok: false,
-      folder_id: targetFolderId,
-      folder_name: folderMeta.name,
-      service_account_email: email,
-      pending_images: pendingImages.length,
-      sample_files: pendingImages.slice(0, 5).map((f) => f.name),
-      uploaded_subfolder_exists: Boolean(subData.files?.length),
-      error: `Service account "${email}" only has Viewer access. Please grant Editor access so Bot 4 can move files into _Uploaded_Memes.`,
-    };
-  }
+  const primaryReport = scan.folderReports[0];
+  const failedReport = scan.folderReports.find((r) => !r.ok);
+  const allOk = scan.folderReports.length > 0 && !failedReport;
 
   return {
-    ok: true,
-    folder_id: targetFolderId,
-    folder_name: folderMeta.name,
+    ok: allOk,
+    folder_id: targetFolderId || extraIds[0] || "",
+    folder_name: primaryReport?.folder_name,
     service_account_email: email,
-    pending_images: pendingImages.length,
-    sample_files: pendingImages.slice(0, 5).map((f) => f.name),
-    uploaded_subfolder_exists: Boolean(subData.files?.length),
+    pending_images: scan.files.length,
+    sample_files: scan.files.slice(0, 8).map((f) => f.name),
+    uploaded_subfolder_exists: Boolean(primaryReport?.uploaded_subfolder_exists),
+    scanned_folders_count: scan.folderReports.length,
+    folder_reports: scan.folderReports,
+    error: failedReport?.error || scan.firstError?.message,
+    error_code: failedReport?.error_code || scan.firstError?.error_code,
+    enable_api_url: failedReport?.enable_api_url || scan.firstError?.enable_api_url,
   };
 }
 
@@ -384,15 +646,17 @@ export async function runAutonomousDrivePulse(
     // PART A: Drive Discovery, Deduplication, Storage & Relocation
     // ---------------------------------------------------------------
     if (mode !== "ai_only") {
-      if (!config.folderId) {
+      if (!config.folderId && config.extraFolderIds.length === 0) {
         finalStatus = "unconfigured";
         finalMessage = "Google Drive Folder ID is not set yet. Paste it in Admin -> Add Memes -> Google Drive Automation.";
         stepLog("driveWatcherBot", finalMessage, "warning");
       } else {
         let accessToken = "";
+        let authEmail = config.serviceAccountEmail || "";
         try {
           const auth = await getGoogleDriveAuth(env, config.decryptedServiceAccount);
           accessToken = auth.accessToken;
+          authEmail = auth.email;
           stepLog("driveWatcherBot", `Connected to Google Drive as ${auth.email}.`);
         } catch (authErr) {
           finalStatus = "auth_error";
@@ -430,30 +694,30 @@ export async function runAutonomousDrivePulse(
           };
         }
 
-        // Bot 1: List top-level image files in configured folder
-        const listQuery = encodeURIComponent(
-          `'${config.folderId}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false`
-        );
-        const listRes = await fetch(
-          `https://www.googleapis.com/drive/v3/files?q=${listQuery}&orderBy=createdTime asc&pageSize=50&fields=files(id,name,mimeType,size,md5Checksum,createdTime)&supportsAllDrives=true&includeItemsFromAllDrives=true`,
-          { headers: { Authorization: `Bearer ${accessToken}` } }
-        );
+        // Bot 1: Scan root folder + extra subfolder IDs + optional child subfolders
+        const primaryRoot = (config.folderId || config.extraFolderIds[0] || "").trim();
+        const scanResult = await scanDriveSourceFolders(config, accessToken, authEmail, {
+          primaryFolderId: primaryRoot,
+          extraFolderIds: config.folderId ? config.extraFolderIds : config.extraFolderIds.slice(1),
+          maxPagesPerFolder: 4,
+          pageSize: 200,
+        });
 
-        if (!listRes.ok) {
-          const errTxt = await listRes.text().catch(() => "");
+        if (scanResult.files.length === 0 && scanResult.firstError) {
           finalStatus = "drive_error";
-          finalMessage = `Google Drive list failed (${listRes.status}): ${errTxt.slice(0, 220)}`;
+          finalMessage = scanResult.firstError.message;
           stepLog("driveWatcherBot", finalMessage, "error");
           await writePipelineLog(env, {
             severity: "error",
             actor: "driveWatcherBot",
-            statusCode: listRes.status,
             message: finalMessage,
           });
           await createAdminNotification(env, {
             severity: "error",
             category: "drive_api",
-            title: "Google Drive Folder Scan Failed",
+            title: scanResult.firstError.error_code === "drive_api_disabled"
+              ? "Google Drive API Not Enabled"
+              : "Google Drive Folder Scan Failed",
             message: finalMessage,
           });
           return {
@@ -477,16 +741,16 @@ export async function runAutonomousDrivePulse(
           };
         }
 
-        const listData = (await listRes.json().catch(() => ({}))) as { files?: DriveFileSummary[] };
-        const allCandidates = (listData.files || []).filter(
-          (f) => f.mimeType && f.mimeType.startsWith("image/")
-        );
+        const allCandidates = scanResult.files;
         discoveredCount = allCandidates.length;
-        stepLog("driveWatcherBot", `Found ${discoveredCount} top-level image file(s) waiting in Drive.`);
+        stepLog(
+          "driveWatcherBot",
+          `Found ${discoveredCount} image file(s) across ${scanResult.folderReports.length} Drive folder(s).`
+        );
 
         if (allCandidates.length > 0) {
           const uploadedFolderId = await ensureSubfolder(
-            config.folderId,
+            primaryRoot,
             config.uploadedFolderName,
             config.uploadedFolderId,
             accessToken,
@@ -496,7 +760,7 @@ export async function runAutonomousDrivePulse(
           const skippedFolderId =
             config.duplicateAction === "move_to_skipped"
               ? await ensureSubfolder(
-                  config.folderId,
+                  primaryRoot,
                   config.skippedFolderName,
                   config.skippedFolderId,
                   accessToken,
@@ -507,8 +771,8 @@ export async function runAutonomousDrivePulse(
 
           // Filter out repeatedly failing files (>=3 attempts) unless force=true so fresh uploads are never starved
           const existingLedgerRes = await env.DB.prepare(
-            "SELECT drive_file_id, status, attempts FROM drive_file_ledger WHERE folder_id = ?"
-          ).bind(config.folderId).all<{ drive_file_id: string; status: string; attempts: number }>().catch(() => ({ results: [] as any[] }));
+            "SELECT drive_file_id, status, attempts FROM drive_file_ledger"
+          ).all<{ drive_file_id: string; status: string; attempts: number }>().catch(() => ({ results: [] as any[] }));
           const ledgerMeta = new Map((existingLedgerRes.results || []).map((r) => [r.drive_file_id, r]));
 
           const actionableCandidates = allCandidates.filter((f) => {
@@ -522,6 +786,9 @@ export async function runAutonomousDrivePulse(
           // Process bounded slice to respect Cloudflare Free Tier CPU & subrequests
           const slice = actionableCandidates.slice(0, maxFiles);
           remainingInFolder = Math.max(0, actionableCandidates.length - slice.length);
+
+          // Load read-only corpus index once for strict zero-egress pre-dedup checks
+          const corpusIndex = await loadCorpusLookupIndex(env.DB);
 
           // Bot 3: Reuse/create one crisp batch for this Drive pulse when files need intake
           const pulseTag = nowIso.slice(0, 16).replace(/[:T]/g, "-");
@@ -547,10 +814,11 @@ export async function runAutonomousDrivePulse(
           let batchBytes = 0;
 
           for (const file of slice) {
+            const sourceFolderId = file.parentFolderId || primaryRoot;
             const shortcode = extractStructuredShortcode(file.name);
             const ledgerNow = new Date().toISOString();
 
-            // Bot 2 (Level 1): Ledger, Drive ID & MD5 check before downloading
+            // Bot 2 (Level 1): Ledger, Drive ID & multi-signal DB check before downloading
             const ledgerRow = await env.DB.prepare(
               "SELECT drive_file_id, status, meme_id, job_id, error_message FROM drive_file_ledger WHERE drive_file_id = ?"
             ).bind(file.id).first<{
@@ -563,7 +831,7 @@ export async function runAutonomousDrivePulse(
 
             if (ledgerRow?.status === "uploaded") {
               // Recovery path: already uploaded to R2 + D1 Draft, just move in Drive
-              if (uploadedFolderId && (await moveDriveFile(file.id, config.folderId, uploadedFolderId, accessToken))) {
+              if (uploadedFolderId && (await moveDriveFile(file.id, sourceFolderId, uploadedFolderId, accessToken))) {
                 relocatedCount++;
                 await env.DB.prepare(
                   "UPDATE drive_file_ledger SET status = 'relocated', relocated_folder = ?, updated_at = ? WHERE drive_file_id = ?"
@@ -574,7 +842,7 @@ export async function runAutonomousDrivePulse(
             }
 
             if (ledgerRow?.status === "duplicate" || ledgerRow?.status === "rejected") {
-              if (skippedFolderId && (await moveDriveFile(file.id, config.folderId, skippedFolderId, accessToken))) {
+              if (skippedFolderId && (await moveDriveFile(file.id, sourceFolderId, skippedFolderId, accessToken))) {
                 await env.DB.prepare(
                   "UPDATE drive_file_ledger SET relocated_folder = ?, updated_at = ? WHERE drive_file_id = ?"
                 ).bind(config.skippedFolderName, ledgerNow, file.id).run();
@@ -588,24 +856,26 @@ export async function runAutonomousDrivePulse(
             ).bind(`gdrive-${file.id}`).first<{ job_id: string; meme_id: string }>().catch(() => null);
 
             if (existingJobByKey) {
-              if (uploadedFolderId && (await moveDriveFile(file.id, config.folderId, uploadedFolderId, accessToken))) {
-                relocatedCount++;
-              }
+              const moved = uploadedFolderId
+                ? await moveDriveFile(file.id, sourceFolderId, uploadedFolderId, accessToken)
+                : false;
+              if (moved) relocatedCount++;
               await env.DB.prepare(`
                 INSERT INTO drive_file_ledger (
-                  drive_file_id, folder_id, file_name, shortcode, md5_checksum, status, meme_id, job_id, relocated_folder, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  drive_file_id, folder_id, file_name, shortcode, md5_checksum, status, meme_id, job_id, relocated_folder, match_confidence, match_reason, matched_meme_id, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', 'idempotency_key', ?, ?)
                 ON CONFLICT(drive_file_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at
               `).bind(
                 file.id,
-                config.folderId,
+                sourceFolderId,
                 file.name,
                 shortcode,
                 file.md5Checksum || null,
-                uploadedFolderId ? "relocated" : "uploaded",
+                moved ? "relocated" : "uploaded",
                 existingJobByKey.meme_id,
                 existingJobByKey.job_id,
-                uploadedFolderId ? config.uploadedFolderName : null,
+                moved ? config.uploadedFolderName : null,
+                existingJobByKey.meme_id,
                 ledgerNow
               ).run();
               skippedDuplicates++;
@@ -613,40 +883,53 @@ export async function runAutonomousDrivePulse(
               continue;
             }
 
-            // MD5 zero-egress pre-check against Drive ledger
-            if (file.md5Checksum) {
-              const md5Dup = await env.DB.prepare(
-                "SELECT drive_file_id, meme_id FROM drive_file_ledger WHERE md5_checksum = ? AND status IN ('uploaded', 'relocated') LIMIT 1"
-              ).bind(file.md5Checksum).first<{ drive_file_id: string; meme_id: string | null }>().catch(() => null);
+            // Strict confirmed duplicate check against D1 corpus & Drive ledger (never auto-skips ambiguous timestamps)
+            const preDecision = classifyDriveCandidate(
+              {
+                fileName: file.name,
+                mimeType: file.mimeType,
+                md5Checksum: file.md5Checksum,
+                driveFileId: file.id,
+              },
+              corpusIndex
+            );
 
-              if (md5Dup) {
-                skippedDuplicates++;
-                const dupMsg = `Exact Drive MD5 match (${shortcode ? `[${shortcode}] ` : ""}matches ${md5Dup.meme_id || md5Dup.drive_file_id})`;
-                await env.DB.prepare(`
-                  INSERT INTO drive_file_ledger (
-                    drive_file_id, folder_id, file_name, shortcode, md5_checksum, status, error_message, relocated_folder, updated_at
-                  ) VALUES (?, ?, ?, ?, ?, 'duplicate', ?, ?, ?)
-                  ON CONFLICT(drive_file_id) DO UPDATE SET status = 'duplicate', error_message = excluded.error_message, updated_at = excluded.updated_at
-                `).bind(
-                  file.id,
-                  config.folderId,
-                  file.name,
-                  shortcode,
-                  file.md5Checksum,
-                  dupMsg,
-                  skippedFolderId ? config.skippedFolderName : null,
-                  ledgerNow
-                ).run();
-                if (skippedFolderId) {
-                  await moveDriveFile(file.id, config.folderId, skippedFolderId, accessToken);
-                }
-                stepLog("dedupSecurityBot", `Skipped duplicate (zero download): ${file.name} — ${dupMsg}.`, "warning");
-                continue;
+            if (preDecision.category === "confirmed_duplicate") {
+              skippedDuplicates++;
+              let moved = false;
+              if (skippedFolderId) {
+                moved = await moveDriveFile(file.id, sourceFolderId, skippedFolderId, accessToken);
               }
+              await env.DB.prepare(`
+                INSERT INTO drive_file_ledger (
+                  drive_file_id, folder_id, file_name, shortcode, md5_checksum, status, error_message, relocated_folder, match_confidence, match_reason, matched_meme_id, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'duplicate', ?, ?, 'confirmed', ?, ?, ?)
+                ON CONFLICT(drive_file_id) DO UPDATE SET
+                  status = 'duplicate',
+                  error_message = excluded.error_message,
+                  relocated_folder = COALESCE(excluded.relocated_folder, drive_file_ledger.relocated_folder),
+                  match_confidence = excluded.match_confidence,
+                  match_reason = excluded.match_reason,
+                  matched_meme_id = excluded.matched_meme_id,
+                  updated_at = excluded.updated_at
+              `).bind(
+                file.id,
+                sourceFolderId,
+                file.name,
+                shortcode,
+                file.md5Checksum || null,
+                preDecision.reasonText,
+                moved ? config.skippedFolderName : null,
+                preDecision.reasonCode,
+                preDecision.matchedMemeId,
+                ledgerNow
+              ).run();
+              stepLog("dedupSecurityBot", `Skipped confirmed duplicate (zero download): ${file.name} — ${preDecision.reasonText}`, "warning");
+              continue;
             }
 
             if (shortcode) {
-              stepLog("dedupSecurityBot", `Shortcode detected [${shortcode}] on ${file.name}; confirming byte fingerprint...`);
+              stepLog("dedupSecurityBot", `Shortcode [${shortcode}] on ${file.name} appears new by name; verifying byte fingerprint...`);
             }
 
             // Stream bytes & run Bot 2 Level 2 + Bot 3 R2 + intakeMeme + Bot 4 Relocate
@@ -722,20 +1005,22 @@ export async function runAutonomousDrivePulse(
 
                 let movedToSkipped = false;
                 if (skippedFolderId) {
-                  movedToSkipped = await moveDriveFile(file.id, config.folderId, skippedFolderId, accessToken);
+                  movedToSkipped = await moveDriveFile(file.id, sourceFolderId, skippedFolderId, accessToken);
                 }
 
                 await env.DB.prepare(`
                   INSERT INTO drive_file_ledger (
                     drive_file_id, folder_id, file_name, shortcode, md5_checksum, sha256, byte_size, mime_type,
-                    status, error_message, relocated_folder, batch_id, updated_at
-                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    status, error_message, relocated_folder, batch_id, match_confidence, match_reason, matched_meme_id, updated_at
+                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                   ON CONFLICT(drive_file_id) DO UPDATE SET
                     sha256 = excluded.sha256, status = excluded.status, error_message = excluded.error_message,
-                    relocated_folder = excluded.relocated_folder, updated_at = excluded.updated_at
+                    relocated_folder = excluded.relocated_folder,
+                    match_confidence = excluded.match_confidence, match_reason = excluded.match_reason,
+                    matched_meme_id = excluded.matched_meme_id, updated_at = excluded.updated_at
                 `).bind(
                   file.id,
-                  config.folderId,
+                  sourceFolderId,
                   file.name,
                   shortcode,
                   file.md5Checksum || null,
@@ -746,6 +1031,9 @@ export async function runAutonomousDrivePulse(
                   reasonText,
                   movedToSkipped ? config.skippedFolderName : null,
                   activeBatchId,
+                  isDup ? "confirmed" : "none",
+                  intake.rejectReason || "rejected",
+                  intake.matchedMemeId || null,
                   new Date().toISOString()
                 ).run();
 
@@ -769,7 +1057,7 @@ export async function runAutonomousDrivePulse(
               // Bot 4: Relocate to _Uploaded_Memes strictly AFTER R2 + D1 Draft confirmation
               let relocated = false;
               if (uploadedFolderId) {
-                relocated = await moveDriveFile(file.id, config.folderId, uploadedFolderId, accessToken);
+                relocated = await moveDriveFile(file.id, sourceFolderId, uploadedFolderId, accessToken);
                 if (relocated) {
                   relocatedCount++;
                   stepLog("driveRelocatorBot", `Moved ${file.name} -> '${config.uploadedFolderName}'.`);
@@ -781,8 +1069,8 @@ export async function runAutonomousDrivePulse(
               await env.DB.prepare(`
                 INSERT INTO drive_file_ledger (
                   drive_file_id, folder_id, file_name, shortcode, md5_checksum, sha256, byte_size, mime_type,
-                  status, meme_id, job_id, batch_id, relocated_folder, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  status, meme_id, job_id, batch_id, relocated_folder, match_confidence, match_reason, matched_meme_id, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'none', 'ingested_new', ?, ?)
                 ON CONFLICT(drive_file_id) DO UPDATE SET
                   sha256 = excluded.sha256,
                   status = excluded.status,
@@ -790,11 +1078,14 @@ export async function runAutonomousDrivePulse(
                   job_id = excluded.job_id,
                   batch_id = excluded.batch_id,
                   relocated_folder = excluded.relocated_folder,
+                  match_confidence = excluded.match_confidence,
+                  match_reason = excluded.match_reason,
+                  matched_meme_id = excluded.matched_meme_id,
                   error_message = NULL,
                   updated_at = excluded.updated_at
               `).bind(
                 file.id,
-                config.folderId,
+                sourceFolderId,
                 file.name,
                 shortcode,
                 file.md5Checksum || null,
@@ -806,6 +1097,7 @@ export async function runAutonomousDrivePulse(
                 intake.jobId || null,
                 activeBatchId,
                 relocated ? config.uploadedFolderName : null,
+                intake.memeId || null,
                 new Date().toISOString()
               ).run();
             } catch (fileErr) {
@@ -827,7 +1119,7 @@ export async function runAutonomousDrivePulse(
                   updated_at = excluded.updated_at
               `).bind(
                 file.id,
-                config.folderId,
+                sourceFolderId,
                 file.name,
                 shortcode,
                 file.md5Checksum || null,
@@ -986,4 +1278,433 @@ export async function runAutonomousDrivePulse(
       WHERE id = 'default' AND lease_owner = ?
     `).bind(leaseOwner).run().catch(() => undefined);
   }
+}
+
+export interface DriveAuditItem {
+  drive_file_id: string;
+  file_name: string;
+  parent_folder_id: string;
+  parent_folder_name?: string;
+  category: DuplicateMatchDecision["category"];
+  confidence: DuplicateMatchDecision["confidence"];
+  reason_code: string;
+  reason: string;
+  matched_meme_id: string | null;
+  in_reference_list: boolean;
+  moved_to_folder?: string | null;
+}
+
+export interface DriveAuditResult {
+  success: boolean;
+  ok: boolean;
+  execute_move: boolean;
+  target_folder_name: string;
+  scanned_folders_count: number;
+  folder_reports: FolderScanReport[];
+  detected_in_drive: number;
+  confirmed_duplicates_count: number;
+  genuinely_new_count: number;
+  uncertain_manual_review_count: number;
+  invalid_count: number;
+  moved_count: number;
+  remaining_to_move: number;
+  has_more_moves: boolean;
+  confirmed_duplicates: DriveAuditItem[];
+  uncertain_manual_review: DriveAuditItem[];
+  genuinely_new_samples: DriveAuditItem[];
+  uncertain_file_ids: string[];
+  error?: string;
+  error_code?: DriveErrorInfo["error_code"] | "auth_error" | "no_folder";
+  enable_api_url?: string;
+}
+
+/**
+ * Safely compares live Google Drive folder contents against D1 (memes, ingestion_jobs,
+ * meme_purge_log, drive_file_ledger) and an optional .txt filename reference list.
+ * Never alters existing memes, R2 objects, or curation votes, and moves ONLY confirmed duplicates
+ * when executeMove === true.
+ */
+export async function runDriveDuplicateAudit(
+  env: Env,
+  options: {
+    referenceFilenames?: string[];
+    executeMove?: boolean;
+    targetFolderName?: string;
+    maxMoves?: number;
+  } = {}
+): Promise<DriveAuditResult> {
+  await ensureDriveAutomationTables(env.DB);
+  const cfg = await loadDriveConfig(env);
+  const targetFolderName = (options.targetFolderName || "already_uploaded").trim().slice(0, 80) || "already_uploaded";
+  const executeMove = Boolean(options.executeMove);
+  const maxMoves = Math.max(1, Math.min(35, options.maxMoves ?? 25));
+
+  const primaryRoot = (cfg.folderId || cfg.extraFolderIds[0] || "").trim();
+  if (!primaryRoot) {
+    return {
+      success: false,
+      ok: false,
+      execute_move: executeMove,
+      target_folder_name: targetFolderName,
+      scanned_folders_count: 0,
+      folder_reports: [],
+      detected_in_drive: 0,
+      confirmed_duplicates_count: 0,
+      genuinely_new_count: 0,
+      uncertain_manual_review_count: 0,
+      invalid_count: 0,
+      moved_count: 0,
+      remaining_to_move: 0,
+      has_more_moves: false,
+      confirmed_duplicates: [],
+      uncertain_manual_review: [],
+      genuinely_new_samples: [],
+      uncertain_file_ids: [],
+      error: "No Google Drive Folder ID is configured.",
+      error_code: "no_folder",
+    };
+  }
+
+  let accessToken = "";
+  let email = cfg.serviceAccountEmail;
+  try {
+    const auth = await getGoogleDriveAuth(env, cfg.decryptedServiceAccount);
+    accessToken = auth.accessToken;
+    email = auth.email;
+  } catch (err) {
+    return {
+      success: false,
+      ok: false,
+      execute_move: executeMove,
+      target_folder_name: targetFolderName,
+      scanned_folders_count: 0,
+      folder_reports: [],
+      detected_in_drive: 0,
+      confirmed_duplicates_count: 0,
+      genuinely_new_count: 0,
+      uncertain_manual_review_count: 0,
+      invalid_count: 0,
+      moved_count: 0,
+      remaining_to_move: 0,
+      has_more_moves: false,
+      confirmed_duplicates: [],
+      uncertain_manual_review: [],
+      genuinely_new_samples: [],
+      uncertain_file_ids: [],
+      error: boundError(err, "Google Drive authentication failed."),
+      error_code: "auth_error",
+    };
+  }
+
+  const scan = await scanDriveSourceFolders(cfg, accessToken, email, {
+    primaryFolderId: primaryRoot,
+    extraFolderIds: cfg.folderId ? cfg.extraFolderIds : cfg.extraFolderIds.slice(1),
+    maxPagesPerFolder: 10,
+    pageSize: 200,
+  });
+
+  if (scan.files.length === 0 && scan.firstError) {
+    return {
+      success: false,
+      ok: false,
+      execute_move: executeMove,
+      target_folder_name: targetFolderName,
+      scanned_folders_count: scan.folderReports.length,
+      folder_reports: scan.folderReports,
+      detected_in_drive: 0,
+      confirmed_duplicates_count: 0,
+      genuinely_new_count: 0,
+      uncertain_manual_review_count: 0,
+      invalid_count: 0,
+      moved_count: 0,
+      remaining_to_move: 0,
+      has_more_moves: false,
+      confirmed_duplicates: [],
+      uncertain_manual_review: [],
+      genuinely_new_samples: [],
+      uncertain_file_ids: [],
+      error: scan.firstError.message,
+      error_code: scan.firstError.error_code,
+      enable_api_url: scan.firstError.enable_api_url,
+    };
+  }
+
+  const corpusIndex = await loadCorpusLookupIndex(env.DB);
+  const refLookup = options.referenceFilenames?.length
+    ? buildReferenceLookup(options.referenceFilenames)
+    : undefined;
+
+  const confirmed: DriveAuditItem[] = [];
+  const uncertain: DriveAuditItem[] = [];
+  const genuinelyNew: DriveAuditItem[] = [];
+  let invalidCount = 0;
+
+  for (const file of scan.files) {
+    const decision = classifyDriveCandidate(
+      {
+        fileName: file.name,
+        mimeType: file.mimeType,
+        md5Checksum: file.md5Checksum,
+        driveFileId: file.id,
+      },
+      corpusIndex,
+      refLookup
+    );
+
+    const item: DriveAuditItem = {
+      drive_file_id: file.id,
+      file_name: file.name,
+      parent_folder_id: file.parentFolderId || primaryRoot,
+      parent_folder_name: file.parentFolderName,
+      category: decision.category,
+      confidence: decision.confidence,
+      reason_code: decision.reasonCode,
+      reason: decision.reasonText,
+      matched_meme_id: decision.matchedMemeId,
+      in_reference_list: decision.inReferenceList,
+    };
+
+    if (decision.category === "confirmed_duplicate") confirmed.push(item);
+    else if (decision.category === "uncertain_manual_review") uncertain.push(item);
+    else if (decision.category === "genuinely_new") genuinelyNew.push(item);
+    else invalidCount++;
+  }
+
+  let movedCount = 0;
+  let remainingToMove = confirmed.length;
+
+  if (executeMove && confirmed.length > 0) {
+    const destFolderId = await ensureSubfolder(
+      primaryRoot,
+      targetFolderName,
+      null,
+      accessToken,
+      null,
+      env
+    );
+
+    if (!destFolderId) {
+      return {
+        success: false,
+        ok: false,
+        execute_move: true,
+        target_folder_name: targetFolderName,
+        scanned_folders_count: scan.folderReports.length,
+        folder_reports: scan.folderReports,
+        detected_in_drive: scan.files.length,
+        confirmed_duplicates_count: confirmed.length,
+        genuinely_new_count: genuinelyNew.length,
+        uncertain_manual_review_count: uncertain.length,
+        invalid_count: invalidCount,
+        moved_count: 0,
+        remaining_to_move: confirmed.length,
+        has_more_moves: true,
+        confirmed_duplicates: confirmed.slice(0, 100),
+        uncertain_manual_review: uncertain.slice(0, 100),
+        genuinely_new_samples: genuinelyNew.slice(0, 60),
+        uncertain_file_ids: uncertain.map((u) => u.drive_file_id),
+        error: `Could not locate or create target folder "${targetFolderName}" inside parent Drive folder (Editor access needed).`,
+        error_code: "permission_denied",
+      };
+    }
+
+    const toMove = confirmed.slice(0, maxMoves);
+    for (const item of toMove) {
+      const okMove = await moveDriveFile(item.drive_file_id, item.parent_folder_id, destFolderId, accessToken);
+      if (okMove) {
+        movedCount++;
+        item.moved_to_folder = targetFolderName;
+        await env.DB.prepare(`
+          INSERT INTO drive_file_ledger (
+            drive_file_id, folder_id, file_name, shortcode, status, relocated_folder,
+            match_confidence, match_reason, matched_meme_id, error_message, updated_at
+          ) VALUES (?, ?, ?, ?, 'duplicate', ?, 'confirmed', ?, ?, ?, ?)
+          ON CONFLICT(drive_file_id) DO UPDATE SET
+            status = 'duplicate',
+            relocated_folder = excluded.relocated_folder,
+            match_confidence = excluded.match_confidence,
+            match_reason = excluded.match_reason,
+            matched_meme_id = excluded.matched_meme_id,
+            error_message = excluded.error_message,
+            updated_at = excluded.updated_at
+        `).bind(
+          item.drive_file_id,
+          item.parent_folder_id,
+          item.file_name,
+          extractStructuredShortcode(item.file_name),
+          targetFolderName,
+          item.reason_code,
+          item.matched_meme_id,
+          item.reason,
+          new Date().toISOString()
+        ).run().catch(() => undefined);
+      }
+    }
+    remainingToMove = Math.max(0, confirmed.length - movedCount);
+  }
+
+  return {
+    success: true,
+    ok: true,
+    execute_move: executeMove,
+    target_folder_name: targetFolderName,
+    scanned_folders_count: scan.folderReports.length,
+    folder_reports: scan.folderReports,
+    detected_in_drive: scan.files.length,
+    confirmed_duplicates_count: confirmed.length,
+    genuinely_new_count: genuinelyNew.length,
+    uncertain_manual_review_count: uncertain.length,
+    invalid_count: invalidCount,
+    moved_count: movedCount,
+    remaining_to_move: remainingToMove,
+    has_more_moves: executeMove && remainingToMove > 0,
+    confirmed_duplicates: confirmed.slice(0, 120),
+    uncertain_manual_review: uncertain.slice(0, 120),
+    genuinely_new_samples: genuinelyNew.slice(0, 80),
+    uncertain_file_ids: uncertain.map((u) => u.drive_file_id).slice(0, 200),
+  };
+}
+
+/**
+ * Bounded byte SHA-256 verification for uncertain Drive files (read-only against R2 & memes).
+ * Caches computed SHA-256 into drive_file_ledger so subsequent dry-runs automatically promote
+ * legacy hash matches to confirmed_duplicate without ever writing to memes or R2.
+ */
+export async function hashCheckUncertainDriveFiles(
+  env: Env,
+  options: { driveFileIds: string[]; maxChecks?: number }
+): Promise<{
+  success: boolean;
+  checked: number;
+  newly_confirmed: number;
+  results: Array<{
+    drive_file_id: string;
+    file_name: string;
+    sha256: string | null;
+    confirmed_duplicate: boolean;
+    matched_meme_id: string | null;
+    reason: string;
+  }>;
+  error?: string;
+}> {
+  await ensureDriveAutomationTables(env.DB);
+  const cfg = await loadDriveConfig(env);
+  const ids = (options.driveFileIds || []).map((s) => String(s || "").trim()).filter(Boolean);
+  const limit = Math.max(1, Math.min(10, options.maxChecks ?? 8));
+  const slice = ids.slice(0, limit);
+  if (slice.length === 0) {
+    return { success: true, checked: 0, newly_confirmed: 0, results: [] };
+  }
+
+  const auth = await getGoogleDriveAuth(env, cfg.decryptedServiceAccount);
+  const corpusIndex = await loadCorpusLookupIndex(env.DB);
+  const results: Array<{
+    drive_file_id: string;
+    file_name: string;
+    sha256: string | null;
+    confirmed_duplicate: boolean;
+    matched_meme_id: string | null;
+    reason: string;
+  }> = [];
+  let newlyConfirmed = 0;
+
+  for (const fileId of slice) {
+    try {
+      const metaRes = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,md5Checksum,parents&supportsAllDrives=true`,
+        { headers: { Authorization: `Bearer ${auth.accessToken}` } }
+      );
+      if (!metaRes.ok) {
+        results.push({
+          drive_file_id: fileId,
+          file_name: fileId,
+          sha256: null,
+          confirmed_duplicate: false,
+          matched_meme_id: null,
+          reason: `Metadata check failed (HTTP ${metaRes.status})`,
+        });
+        continue;
+      }
+      const meta = (await metaRes.json()) as { id: string; name: string; md5Checksum?: string; parents?: string[] };
+      const dlRes = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
+        { headers: { Authorization: `Bearer ${auth.accessToken}` } }
+      );
+      if (!dlRes.ok) {
+        results.push({
+          drive_file_id: fileId,
+          file_name: meta.name,
+          sha256: null,
+          confirmed_duplicate: false,
+          matched_meme_id: null,
+          reason: `Download failed (HTTP ${dlRes.status})`,
+        });
+        continue;
+      }
+      const bytes = new Uint8Array(await dlRes.arrayBuffer());
+      const sha256 = await computeSha256(bytes);
+      const decision = classifyDriveCandidate(
+        {
+          fileName: meta.name,
+          md5Checksum: meta.md5Checksum,
+          sha256,
+          driveFileId: meta.id,
+        },
+        corpusIndex
+      );
+
+      const isConfirmed = decision.category === "confirmed_duplicate";
+      if (isConfirmed) newlyConfirmed++;
+
+      await env.DB.prepare(`
+        INSERT INTO drive_file_ledger (
+          drive_file_id, folder_id, file_name, shortcode, md5_checksum, sha256,
+          status, match_confidence, match_reason, matched_meme_id, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(drive_file_id) DO UPDATE SET
+          sha256 = excluded.sha256,
+          match_confidence = excluded.match_confidence,
+          match_reason = excluded.match_reason,
+          matched_meme_id = excluded.matched_meme_id,
+          updated_at = excluded.updated_at
+      `).bind(
+        meta.id,
+        meta.parents?.[0] || cfg.folderId || "unknown",
+        meta.name,
+        extractStructuredShortcode(meta.name),
+        meta.md5Checksum || null,
+        sha256,
+        isConfirmed ? "duplicate" : "verified_new_candidate",
+        decision.confidence,
+        decision.reasonCode,
+        decision.matchedMemeId,
+        new Date().toISOString()
+      ).run().catch(() => undefined);
+
+      results.push({
+        drive_file_id: meta.id,
+        file_name: meta.name,
+        sha256,
+        confirmed_duplicate: isConfirmed,
+        matched_meme_id: decision.matchedMemeId,
+        reason: decision.reasonText,
+      });
+    } catch (err) {
+      results.push({
+        drive_file_id: fileId,
+        file_name: fileId,
+        sha256: null,
+        confirmed_duplicate: false,
+        matched_meme_id: null,
+        reason: boundError(err, "Hash check failed"),
+      });
+    }
+  }
+
+  return {
+    success: true,
+    checked: results.length,
+    newly_confirmed: newlyConfirmed,
+    results,
+  };
 }
