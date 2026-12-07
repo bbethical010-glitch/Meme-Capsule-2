@@ -882,12 +882,14 @@ export async function runAutonomousDrivePulse(
     if (aiSucceeded > 0) parts.push(`${aiSucceeded} promoted to Archive for Human Judges`);
     if (aiFailed > 0) parts.push(`${aiFailed} AI review error(s)`);
     if (errorCount > 0) parts.push(`${errorCount} Drive transfer error(s)`);
-    finalMessage =
-      parts.length > 0
-        ? parts.join(" · ")
-        : remainingInFolder === 0 && remainingDraftsForAi === 0
-        ? "Folder & AI Draft queue are all caught up."
-        : "Pulse finished.";
+    if (finalStatus !== "unconfigured" || parts.length > 0) {
+      finalMessage =
+        parts.length > 0
+          ? parts.join(" · ")
+          : remainingInFolder === 0 && remainingDraftsForAi === 0
+          ? "Folder & AI Draft queue are all caught up."
+          : "Pulse finished.";
+    }
 
     const didMeaningfulWork =
       ingestedCount > 0 ||
