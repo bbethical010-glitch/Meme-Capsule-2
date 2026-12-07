@@ -1,4 +1,9 @@
 import React, { useState, useEffect, useCallback } from "react";
+import {
+  actOnDriveNotificationApi,
+  fetchDriveNotificationsApi,
+  type AdminNotificationItem,
+} from "../lib/adminApi";
 
 interface SystemLogEntry {
   id: string;
@@ -17,10 +22,13 @@ interface SystemLogEntry {
 
 interface AutomationLogsTabProps {
   adminToken: string;
+  onUnreadCountChange?: (count: number) => void;
 }
 
-export default function AutomationLogsTab({ adminToken }: AutomationLogsTabProps) {
+export default function AutomationLogsTab({ adminToken, onUnreadCountChange }: AutomationLogsTabProps) {
   const [logs, setLogs] = useState<SystemLogEntry[]>([]);
+  const [notifications, setNotifications] = useState<AdminNotificationItem[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
   const [total, setTotal] = useState(0);
   const [errors24h, setErrors24h] = useState(0);
   const [fatalCount, setFatalCount] = useState(0);
@@ -42,20 +50,39 @@ export default function AutomationLogsTab({ adminToken }: AutomationLogsTabProps
       const headers: Record<string, string> = {};
       if (adminToken) headers["Authorization"] = `Bearer ${adminToken}`;
 
-      const res = await fetch(`/api/admin/system-logs?${params.toString()}`, { headers });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
+      const [logsRes, notifsData] = await Promise.all([
+        fetch(`/api/admin/system-logs?${params.toString()}`, { headers }),
+        fetchDriveNotificationsApi(adminToken, 25).catch(() => null),
+      ]);
+
+      if (!logsRes.ok) throw new Error(`HTTP ${logsRes.status}`);
+      const data = await logsRes.json();
       setLogs(data.logs || []);
       setTotal(data.total || 0);
       setErrors24h(data.errors_24h || 0);
       setFatalCount(data.fatal_count || 0);
+
+      if (notifsData) {
+        setNotifications(notifsData.notifications || []);
+        setUnreadCount(notifsData.unread_count || 0);
+        onUnreadCountChange?.(notifsData.unread_count || 0);
+      }
     } catch (err: unknown) {
       console.error("Failed to fetch system logs:", err);
       setStatusNotice("Failed to load logs from server.");
     } finally {
       setLoading(false);
     }
-  }, [adminToken, workflowFilter, severityFilter]);
+  }, [adminToken, workflowFilter, severityFilter, onUnreadCountChange]);
+
+  const handleMarkNotification = async (action: "mark_read" | "mark_all_read" | "clear_read", id?: string) => {
+    try {
+      await actOnDriveNotificationApi(adminToken, { action, id });
+      await fetchLogs();
+    } catch (err) {
+      console.error("Notification update error:", err);
+    }
+  };
 
   useEffect(() => {
     fetchLogs();
@@ -146,7 +173,98 @@ export default function AutomationLogsTab({ adminToken }: AutomationLogsTabProps
         </div>
       )}
 
-      {/* 2. Top Metric Cards */}
+      {/* 2. Live Pipeline Notifications Inbox */}
+      <div style={{ background: "#141418", border: `2px solid ${unreadCount > 0 ? "#f4c300" : "#333"}`, padding: "14px 16px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap", marginBottom: "10px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <span style={{ fontFamily: "Anton", fontSize: "16px", color: "#fff", letterSpacing: "0.6px" }}>
+              🔔 LIVE PIPELINE NOTIFICATIONS
+            </span>
+            {unreadCount > 0 && (
+              <span style={{ background: "#ff3b30", color: "#fff", padding: "2px 8px", fontSize: "11px", fontWeight: "bold", fontFamily: "monospace" }}>
+                {unreadCount} UNREAD
+              </span>
+            )}
+          </div>
+          <div style={{ display: "flex", gap: "8px" }}>
+            {unreadCount > 0 && (
+              <button
+                type="button"
+                onClick={() => handleMarkNotification("mark_all_read")}
+                style={{ background: "#262626", border: "1px solid #34C759", color: "#34C759", padding: "4px 10px", fontSize: "11px", cursor: "pointer" }}
+              >
+                ✓ Mark All Read
+              </button>
+            )}
+            {notifications.some((n) => n.read_at) && (
+              <button
+                type="button"
+                onClick={() => handleMarkNotification("clear_read")}
+                style={{ background: "#1a1a1a", border: "1px solid #444", color: "#888", padding: "4px 10px", fontSize: "11px", cursor: "pointer" }}
+              >
+                Clear Read
+              </button>
+            )}
+          </div>
+        </div>
+
+        {notifications.length === 0 ? (
+          <div style={{ fontSize: "12px", color: "#71717a", fontFamily: "monospace", padding: "8px 0" }}>
+            No pipeline alerts yet. Autonomous Drive scans and Archive completions will appear here.
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: "8px", maxHeight: "220px", overflowY: "auto" }}>
+            {notifications.map((n) => {
+              const color =
+                n.severity === "success"
+                  ? "#34C759"
+                  : n.severity === "warning"
+                  ? "#f4c300"
+                  : n.severity === "error" || n.severity === "fatal"
+                  ? "#ff3b30"
+                  : "#00f0ff";
+              return (
+                <div
+                  key={n.id}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "12px",
+                    padding: "8px 10px",
+                    background: n.read_at ? "#101012" : "#1c1b22",
+                    border: `1px solid ${n.read_at ? "#27272a" : color}`,
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                      <span style={{ fontSize: "10px", fontWeight: "bold", padding: "1px 6px", background: `${color}22`, color, border: `1px solid ${color}`, fontFamily: "monospace", textTransform: "uppercase" }}>
+                        {n.severity}
+                      </span>
+                      <strong style={{ color: "#fff", fontSize: "12px" }}>{n.title}</strong>
+                      <span style={{ color: "#71717a", fontSize: "10px", fontFamily: "monospace" }}>
+                        {new Date(n.created_at).toLocaleString()}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: "12px", color: "#d4d4d8", marginTop: "3px" }}>{n.message}</div>
+                  </div>
+                  {!n.read_at && (
+                    <button
+                      type="button"
+                      onClick={() => handleMarkNotification("mark_read", n.id)}
+                      style={{ background: "#222", border: "1px solid #555", color: "#ddd", padding: "4px 8px", fontSize: "10px", cursor: "pointer", flexShrink: 0 }}
+                    >
+                      Mark Read
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* 3. Top Metric Cards */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "14px" }}>
         <div style={{ background: "var(--card-bg, #1a1a1a)", border: "2px solid #ff4400", padding: "16px", boxShadow: "3px 3px 0px #ff4400" }}>
           <div style={{ fontSize: "11px", color: "#aaa", fontFamily: "monospace" }}>ERRORS (LAST 24H)</div>

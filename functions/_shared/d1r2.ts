@@ -15,6 +15,9 @@ export type Env = {
   FIREBASE_PRIVATE_KEY?: string;
   FIREBASE_SERVICE_ACCOUNT?: string;
   NOTIFICATION_WORKER_TOKEN?: string;
+  GOOGLE_DRIVE_FOLDER_ID?: string;
+  GOOGLE_DRIVE_SERVICE_ACCOUNT?: string;
+  DRIVE_WORKER_TOKEN?: string;
 };
 
 export interface CatUser {

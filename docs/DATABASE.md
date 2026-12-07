@@ -2,7 +2,7 @@
 
 ## Current Storage
 
-The project uses Cloudflare R2 + D1 as its production edge database and storage layer. The repository includes additive migrations through `030`, including Android analytics, notifications, and durable bulk-ingestion state; apply each migration to every D1 environment before deploying code that uses its tables.
+The project uses Cloudflare R2 + D1 as its production edge database and storage layer. The repository includes additive migrations through `031`, including Android analytics, notifications, durable bulk-ingestion state, and autonomous Google Drive pipeline config/ledger/alerts (`031_gdrive_autonomy_and_notifications.sql`); apply each migration to every D1 environment before deploying code that uses its tables.
 
 Current storage layers:
 
@@ -303,6 +303,14 @@ Routes:
 - `POST /api/admin/ingestion/process`: performs one bounded advisory processing
   attempt for an uploaded item.
 - `POST /api/admin/ingestion/retry`: resets only selected failed items.
+- `GET / PUT / POST /api/admin/ingestion/drive-config`: stores Google Drive incoming folder ID, duplicate handling (`_Duplicates_Skipped`), cadence, optional encrypted service account, and tests folder write access.
+- `GET / POST /api/admin/ingestion/drive-cron`: executes one Free-Tier bounded multi-bot Google Drive → R2 → Draft → AI Judge → Archive pulse.
+- `GET / POST /api/admin/ingestion/drive-notifications`: lists and marks read persistent pipeline notifications stored in `admin_notifications`.
+
+### Migration 031 Additions (`drive_ingestion_config`, `drive_file_ledger`, `admin_notifications`)
+- `drive_ingestion_config`: singleton configuration (`id = 'default'`) holding `folder_id`, `_Uploaded_Memes` / `_Duplicates_Skipped` subfolder IDs, `duplicate_action`, `enabled`, `cadence_minutes`, `ai_auto_review`, `ai_fallback_enabled`, optional AES-256 `encrypted_service_account`, and distributed lease columns.
+- `drive_file_ledger`: per-file Google Drive tracking (`drive_file_id`, `shortcode`, `md5_checksum`, `sha256`, `status`: `discovered | uploaded | relocated | duplicate | rejected | error`, `meme_id`, `job_id`, `batch_id`, `relocated_folder`).
+- `admin_notifications`: unread/read Admin alerts (`severity`: `success | info | warning | error | fatal`, `category`, `title`, `message`, `batch_id`).
 
 ## Report moderation
 

@@ -448,3 +448,193 @@ export const fetchVaultMemes = async (adminToken: string, query?: VaultQuery): P
   });
   return parseJsonResponse<VaultResponse>(response);
 };
+
+export interface DriveAutomationConfigData {
+  folder_id: string;
+  folder_id_source: "db" | "env" | "none";
+  uploaded_folder_name: string;
+  skipped_folder_name: string;
+  duplicate_action: "move_to_skipped" | "leave_in_folder";
+  enabled: boolean;
+  cadence_minutes: number;
+  ai_auto_review: boolean;
+  ai_fallback_enabled: boolean;
+  service_account_configured: boolean;
+  service_account_email: string | null;
+  service_account_source: "custom_db" | "drive_secret" | "firebase_secret" | "none";
+  last_run_at: string | null;
+  last_run_status: string | null;
+  last_run_summary: Record<string, unknown> | null;
+  updated_at: string | null;
+}
+
+export interface DriveConfigOverviewResponse {
+  success: boolean;
+  config: DriveAutomationConfigData;
+  ledger_stats: {
+    total: number;
+    relocated: number;
+    awaiting_move: number;
+    duplicate: number;
+    rejected: number;
+    error: number;
+  };
+  pending_drafts_for_ai: number;
+  unread_notifications: number;
+  recent_files: Array<{
+    drive_file_id: string;
+    file_name: string;
+    shortcode: string | null;
+    status: string;
+    meme_id: string | null;
+    relocated_folder: string | null;
+    error_message: string | null;
+    attempts: number;
+    updated_at: string;
+  }>;
+}
+
+export interface DrivePulseResponse {
+  success: boolean;
+  status: string;
+  batch_id: string | null;
+  discovered_in_folder: number;
+  ingested_count: number;
+  relocated_count: number;
+  skipped_duplicates: number;
+  rejected_count: number;
+  error_count: number;
+  ai_reviewed_succeeded: number;
+  ai_retry_scheduled: number;
+  ai_failed: number;
+  remaining_in_folder: number;
+  remaining_drafts_for_ai: number;
+  has_more: boolean;
+  message: string;
+  logs: Array<{
+    timestamp: string;
+    bot: string;
+    severity: "info" | "warning" | "error";
+    message: string;
+  }>;
+}
+
+export interface AdminNotificationItem {
+  id: string;
+  created_at: string;
+  read_at: string | null;
+  severity: "success" | "info" | "warning" | "error" | "fatal";
+  category: string;
+  title: string;
+  message: string;
+  batch_id: string | null;
+  details_json: string | null;
+}
+
+export const getDriveAutomationOverview = async (adminToken: string) => {
+  const response = await fetch("/api/admin/ingestion/drive-config", {
+    headers: ingestionHeaders(adminToken),
+    cache: "no-store"
+  });
+  return parseJsonResponse<DriveConfigOverviewResponse>(response);
+};
+
+export const saveDriveAutomationConfig = async (
+  adminToken: string,
+  payload: Partial<{
+    folder_id: string | null;
+    uploaded_folder_name: string;
+    skipped_folder_name: string;
+    duplicate_action: "move_to_skipped" | "leave_in_folder";
+    enabled: boolean;
+    cadence_minutes: number;
+    ai_auto_review: boolean;
+    ai_fallback_enabled: boolean;
+    service_account_json: string | null;
+    clear_service_account: boolean;
+  }>
+) => {
+  const response = await fetch("/api/admin/ingestion/drive-config", {
+    method: "PUT",
+    headers: ingestionHeaders(adminToken, "application/json"),
+    body: JSON.stringify(payload),
+    cache: "no-store"
+  });
+  return parseJsonResponse<{ success: boolean; config: DriveAutomationConfigData }>(response);
+};
+
+export const testDriveFolderConnectionApi = async (
+  adminToken: string,
+  payload: { folder_id?: string; service_account_json?: string } = {}
+) => {
+  const response = await fetch("/api/admin/ingestion/drive-config", {
+    method: "POST",
+    headers: ingestionHeaders(adminToken, "application/json"),
+    body: JSON.stringify({ action: "test_connection", ...payload }),
+    cache: "no-store"
+  });
+  return response.json() as Promise<{
+    ok: boolean;
+    folder_id: string;
+    folder_name?: string;
+    service_account_email: string | null;
+    pending_images: number;
+    sample_files: string[];
+    uploaded_subfolder_exists: boolean;
+    error?: string;
+  }>;
+};
+
+export const retryDriveErrorsApi = async (adminToken: string) => {
+  const response = await fetch("/api/admin/ingestion/drive-config", {
+    method: "POST",
+    headers: ingestionHeaders(adminToken, "application/json"),
+    body: JSON.stringify({ action: "retry_ledger_errors" }),
+    cache: "no-store"
+  });
+  return parseJsonResponse<{ success: boolean; reset_count: number }>(response);
+};
+
+export const runDriveAutomationPulseApi = async (
+  adminToken: string,
+  options: {
+    mode?: "full" | "ingest_only" | "ai_only";
+    max_files?: number;
+    max_ai?: number;
+    force?: boolean;
+  } = {}
+) => {
+  const response = await fetch("/api/admin/ingestion/drive-cron", {
+    method: "POST",
+    headers: ingestionHeaders(adminToken, "application/json"),
+    body: JSON.stringify({ trigger: "manual_admin", ...options }),
+    cache: "no-store"
+  });
+  return response.json() as Promise<DrivePulseResponse>;
+};
+
+export const fetchDriveNotificationsApi = async (adminToken: string, limit = 30) => {
+  const response = await fetch(`/api/admin/ingestion/drive-notifications?limit=${limit}`, {
+    headers: ingestionHeaders(adminToken),
+    cache: "no-store"
+  });
+  return parseJsonResponse<{
+    success: boolean;
+    notifications: AdminNotificationItem[];
+    unread_count: number;
+    total: number;
+  }>(response);
+};
+
+export const actOnDriveNotificationApi = async (
+  adminToken: string,
+  payload: { action: "mark_read" | "mark_all_read" | "clear_read"; id?: string }
+) => {
+  const response = await fetch("/api/admin/ingestion/drive-notifications", {
+    method: "POST",
+    headers: ingestionHeaders(adminToken, "application/json"),
+    body: JSON.stringify(payload),
+    cache: "no-store"
+  });
+  return parseJsonResponse<{ success: boolean }>(response);
+};

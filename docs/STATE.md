@@ -6,7 +6,7 @@ architecture: Cloudflare Pages + Functions + D1 (SQLite) + R2 Media CDN
 deployed_url: https://meme-capsule-eww.pages.dev
 mobile_companion_app: com.meme.capsule (v3.8 / versionCode 29; v3.7 / versionCode 28 on Google Play)
 web_companion_platform: https://memecapsule.wtf
-updated: 2026-12-06
+updated: 2026-12-07
 ---
 
 # Project State: Meme Capsule (Serverless Edge Backend & Curation Engine)
@@ -14,6 +14,18 @@ updated: 2026-12-06
 ## 1. Executive Snapshot
 
 This repository serves as the **Serverless Edge Backend, Multi-Judge Curation Engine, Moderation Hub, and Administration Portal** for the Meme Capsule ecosystem. It is deployed on Cloudflare Pages at `https://meme-capsule-eww.pages.dev`.
+
+### Latest Implementation (Autonomous Multi-Bot Google Drive → Archive Pipeline):
+1. **Database Schema & Hybrid Shield (`d1/migrations/031_gdrive_autonomy_and_notifications.sql`, `functions/_shared/driveConfig.ts`, `functions/_shared/intake.ts`)**:
+   - Added `drive_ingestion_config`, `drive_file_ledger`, and `admin_notifications` D1 tables with defensive runtime auto-initialization (`ensureDriveAutomationTables`) for Zero Schema Drift.
+   - Added URL/ID extraction (`extractDriveFolderId`), false-positive-safe structured shortcode extraction (`extractStructuredShortcode`), optional encrypted custom Google Drive Service Account storage in D1 (`AES-256-GCM`), and extended `intakeMeme()` with `source: "google_drive"`, `initialJobState: "queued"`, and `rejectPreviouslyPurged` checks.
+2. **Modular 6-Bot Conveyor & AI Failover (`functions/_shared/gdrivePipeline.ts`, `functions/_shared/aiVisionEvaluator.ts`)**:
+   - `driveWatcherBot`, `dedupSecurityBot`, `storageBatchPackerBot`, `driveRelocatorBot`, `autoAiReviewerBot`, and `watchdogNotifierBot` run in bounded Cloudflare Free-Tier micro-pulses (`maxFiles = 4`, `maxAi = 2`) with lease locking and starvation prevention.
+   - Files move to `_Uploaded_Memes` **only after** R2 write and D1 Draft creation succeed; duplicates and previously purged files move to `_Duplicates_Skipped` (configurable) with temp R2 cleanup.
+   - Bot 5 evaluates verified Drafts using Judge 4's `cat_judge_ai_presets` with automatic multi-model failover, promotes passing items cleanly into `archive` via `transitionMeme()`, and stops strictly before human judging.
+3. **Standalone Cron Worker, API Endpoints & Live Admin UI**:
+   - Added `/api/admin/ingestion/drive-config`, `/api/admin/ingestion/drive-notifications`, upgraded `/api/admin/ingestion/drive-cron`, and standalone cron Worker (`workers/driveAutomationWorker.ts`, `workers/wrangler.drive.toml`).
+   - Added `DriveAutomationPanel` in Admin **Add Memes** (zero-Wrangler Folder ID config, Service Account email copy, live folder connection test, one-click auto-loop runner, and per-bot step feed) plus live unread alerts & notifications inbox in **Notifications & Logs** (`AutomationLogsTab.tsx`, `AdminApp.tsx`).
 
 ### Recent Critical Fixes (Curation Counter, Queue & Failures Synchronization):
 1. **Unified Counter Alignment (`getCorpusSummary`, `/api/curate/next`, `/api/curate/batches`)**:

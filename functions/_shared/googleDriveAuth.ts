@@ -15,7 +15,7 @@ interface OAuthTokenResponse {
   expires_in?: number;
 }
 
-let cachedDriveToken: { accessToken: string; expiresAt: number } | null = null;
+let cachedDriveToken: { email: string; accessToken: string; expiresAt: number } | null = null;
 
 const base64Url = (value: string | Uint8Array): string => {
   const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
@@ -38,8 +38,16 @@ const pemToBytes = (pem: string): Uint8Array => {
   return bytes;
 };
 
-const readDriveServiceAccount = (env: Env): GoogleServiceAccount => {
-  const raw = (env as any).GOOGLE_DRIVE_SERVICE_ACCOUNT || env.FIREBASE_SERVICE_ACCOUNT;
+const readDriveServiceAccount = (
+  env: Env,
+  overrideRaw?: string
+): { account: GoogleServiceAccount; source: "custom_db" | "drive_secret" | "firebase_secret" } => {
+  const custom = (overrideRaw || "").trim();
+  const driveSecret = ((env as any).GOOGLE_DRIVE_SERVICE_ACCOUNT || "").trim();
+  const firebaseSecret = (env.FIREBASE_SERVICE_ACCOUNT || "").trim();
+
+  const raw = custom || driveSecret || firebaseSecret;
+  const source = custom ? "custom_db" : driveSecret ? "drive_secret" : "firebase_secret";
   if (!raw) {
     throw new Error("GOOGLE_DRIVE_SERVICE_ACCOUNT or FIREBASE_SERVICE_ACCOUNT is not configured");
   }
@@ -56,17 +64,39 @@ const readDriveServiceAccount = (env: Env): GoogleServiceAccount => {
   }
 
   return {
-    client_email: account.client_email,
-    private_key: account.private_key,
-    project_id: account.project_id
+    account: {
+      client_email: account.client_email,
+      private_key: account.private_key,
+      project_id: account.project_id
+    },
+    source
   };
 };
 
-export const getGoogleDriveAuth = async (env: Env): Promise<{ accessToken: string }> => {
-  const account = readDriveServiceAccount(env);
+export const getDriveServiceAccountInfo = (
+  env: Env,
+  overrideRaw?: string
+): { email: string | null; source: "custom_db" | "drive_secret" | "firebase_secret" | "none" } => {
+  try {
+    const { account, source } = readDriveServiceAccount(env, overrideRaw);
+    return { email: account.client_email, source };
+  } catch {
+    return { email: null, source: "none" };
+  }
+};
+
+export const getGoogleDriveAuth = async (
+  env: Env,
+  overrideRaw?: string
+): Promise<{ accessToken: string; email: string }> => {
+  const { account } = readDriveServiceAccount(env, overrideRaw);
   const now = Math.floor(Date.now() / 1000);
-  if (cachedDriveToken && cachedDriveToken.expiresAt > now) {
-    return { accessToken: cachedDriveToken.accessToken };
+  if (
+    cachedDriveToken &&
+    cachedDriveToken.email === account.client_email &&
+    cachedDriveToken.expiresAt > now
+  ) {
+    return { accessToken: cachedDriveToken.accessToken, email: account.client_email };
   }
 
   const key = await crypto.subtle.importKey(
@@ -114,8 +144,9 @@ export const getGoogleDriveAuth = async (env: Env): Promise<{ accessToken: strin
   }
 
   cachedDriveToken = {
+    email: account.client_email,
     accessToken: payload.access_token,
     expiresAt: now + Math.min(payload.expires_in || 3600, 3000)
   };
-  return { accessToken: payload.access_token };
+  return { accessToken: payload.access_token, email: account.client_email };
 };

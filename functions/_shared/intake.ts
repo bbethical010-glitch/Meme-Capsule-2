@@ -19,7 +19,7 @@ export const ALLOWED_MEDIA: Record<string, string> = {
 
 export const MAX_BYTES = 20 * 1024 * 1024; // 20 MiB
 
-export type IntakeSource = "admin_upload" | "r2_sync" | "legacy";
+export type IntakeSource = "admin_upload" | "r2_sync" | "legacy" | "google_drive";
 
 export interface VerifyObjectOptions {
   declaredName?: string;
@@ -32,7 +32,7 @@ export interface VerificationResult {
   sizeBytes: number;
   sha256: string;
   checks: string[];
-  rejectReason?: "unsupported_extension" | "mime_mismatch" | "size_zero" | "size_exceeded" | "hash_mismatch" | "duplicate" | "object_not_found";
+  rejectReason?: "unsupported_extension" | "mime_mismatch" | "size_zero" | "size_exceeded" | "hash_mismatch" | "duplicate" | "previously_purged" | "object_not_found";
   matchedMemeId?: string;
   previouslyPurged?: boolean;
 }
@@ -42,8 +42,14 @@ export interface IntakeOptions {
   source: IntakeSource;
   batchId?: string;
   originalFilename?: string;
+  title?: string;
   clientHash?: string;
   actor: string;
+  idempotencyKey?: string;
+  initialJobState?: "queued" | "human_ready";
+  inputMethod?: "upload" | "google-drive" | "url" | "seed";
+  createPendingAiEval?: boolean;
+  rejectPreviouslyPurged?: boolean;
 }
 
 export interface IntakeResult {
@@ -335,11 +341,15 @@ export async function intakeMeme(
   const filename = options.originalFilename || cleanPath.split("/").pop() || "meme-file";
   const sanitized = sanitizeFilename(filename);
   const cleanTitle = sanitized.replace(/\.[^.]+$/, "").replace(/[-_]+/g, " ");
-  const title = cleanTitle.charAt(0).toUpperCase() + cleanTitle.slice(1);
+  const derivedTitle = cleanTitle.charAt(0).toUpperCase() + cleanTitle.slice(1);
+  const title = (options.title || "").trim() || derivedTitle;
 
   const batchId = options.batchId || `batch-${options.source}-${Date.now()}`;
   const jobId = `job-${crypto.randomUUID().slice(0, 18)}`;
   const memeId = `meme-${crypto.randomUUID().slice(0, 12)}`;
+  const jobIdempotencyKey = (options.idempotencyKey || "").trim() || `key-${jobId}`;
+  const initialJobState = options.initialJobState === "queued" ? "queued" : "human_ready";
+  const inputMethod = options.inputMethod || "upload";
 
   // Ensure ingestion_batches exists
   await env.DB.prepare(`
@@ -356,7 +366,12 @@ export async function intakeMeme(
     nowIso
   ).run().catch(() => {});
 
-  if (!verification.ok) {
+  const effectiveOk = verification.ok && !(options.rejectPreviouslyPurged && verification.previouslyPurged);
+  const effectiveRejectReason = !verification.ok
+    ? (verification.rejectReason || "unknown")
+    : "previously_purged";
+
+  if (!effectiveOk) {
     // Record rejected job; NO memes row is created
     await env.DB.prepare(`
       INSERT OR IGNORE INTO ingestion_jobs (
@@ -367,7 +382,7 @@ export async function intakeMeme(
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'image', 'failed', 'failed', ?, ?, ?, ?, ?, ?, ?, ?)
     `).bind(
       jobId,
-      `key-${jobId}`,
+      jobIdempotencyKey,
       batchId,
       memeId,
       filename,
@@ -379,7 +394,7 @@ export async function intakeMeme(
       options.source,
       verification.sniffedMime || null,
       JSON.stringify(verification.checks),
-      verification.rejectReason || "unknown",
+      effectiveRejectReason,
       verification.matchedMemeId || null,
       nowIso,
       nowIso
@@ -387,13 +402,14 @@ export async function intakeMeme(
 
     return {
       ok: false,
-      rejectReason: verification.rejectReason,
+      rejectReason: effectiveRejectReason,
       matchedMemeId: verification.matchedMemeId,
-      sha256: verification.sha256
+      sha256: verification.sha256,
+      previouslyPurged: verification.previouslyPurged
     };
   }
 
-  // Verified: Write ingestion_jobs + memes + meme_state_log in one atomic D1 batch
+  // Verified: Write ingestion_jobs + memes + optional ai eval + meme_state_log in one atomic D1 batch
   const publicUrl = toPublicUrl(env, cleanPath);
   const randomKey = Math.random();
 
@@ -407,10 +423,10 @@ export async function intakeMeme(
         content_hash, byte_size, mime_type, media_type, upload_state, state,
         storage_path, source, sniffed_mime, checks_json, verified_at,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'image', 'uploaded', 'human_ready', ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'image', 'uploaded', ?, ?, ?, ?, ?, ?, ?, ?)
     `).bind(
       jobId,
-      `key-${jobId}`,
+      jobIdempotencyKey,
       batchId,
       memeId,
       filename,
@@ -418,6 +434,7 @@ export async function intakeMeme(
       verification.sha256,
       verification.sizeBytes,
       verification.sniffedMime,
+      initialJobState,
       cleanPath,
       options.source,
       verification.sniffedMime,
@@ -435,20 +452,38 @@ export async function intakeMeme(
         id, title, image_url, storage_path, source_link, category, tags,
         rarity, status, corpus_status, media_type, input_method, is_active,
         rights_note, share_text, random_key, content_hash, uploaded_at
-      ) VALUES (?, ?, ?, ?, ?, 'Unsorted', '[]', 'Common', 'draft', 'draft', 'image', 'upload', 0, 'reviewed', 'Spawned from Meme Capsule', ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, 'Unsorted', '[]', 'Common', 'draft', 'draft', 'image', ?, 0, 'reviewed', 'Spawned from Meme Capsule', ?, ?, ?)
     `).bind(
       memeId,
       title,
       publicUrl,
       cleanPath,
       filename,
+      inputMethod,
       randomKey,
       verification.sha256,
       nowIso
     )
   );
 
-  // 3. meme_state_log row
+  // 3. Optional pending AI evaluation placeholder for autonomous AI Judge Bot
+  if (options.createPendingAiEval) {
+    stmts.push(
+      env.DB.prepare(`
+        INSERT OR IGNORE INTO ingestion_ai_evaluations (
+          id, job_id, meme_id, judge_key, state, created_at, updated_at
+        ) VALUES (?, ?, ?, 'judge4', 'pending', ?, ?)
+      `).bind(
+        `eval-${crypto.randomUUID().slice(0, 16)}`,
+        jobId,
+        memeId,
+        nowIso,
+        nowIso
+      )
+    );
+  }
+
+  // 4. meme_state_log row
   stmts.push(
     env.DB.prepare(`
       INSERT INTO meme_state_log (meme_id, from_state, to_state, actor, reason, at)

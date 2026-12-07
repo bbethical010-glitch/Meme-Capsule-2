@@ -29,6 +29,7 @@ import {
 } from "./intakeStorage";
 import DuplicateConflictModal from "./DuplicateConflictModal";
 import BatchHistoryDrawer from "./BatchHistoryDrawer";
+import DriveAutomationPanel from "./DriveAutomationPanel";
 
 const SESSION_KEY = "meme-capsule:admin-ingestion-session";
 const UPLOAD_CONCURRENCY = 6;
@@ -756,7 +757,14 @@ export default function BulkIngestionWorkspace({
 
   return (
     <div style={{ display: "flex", gap: "16px", alignItems: "flex-start", width: "100%" }}>
-      <section className="bulk-ingestion-panel brutalist-border brutalist-shadow-black-lg" style={{ flex: 1, minWidth: 0 }} aria-labelledby="bulk-ingestion-heading">
+      <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "14px" }}>
+        <DriveAutomationPanel
+          adminToken={adminToken}
+          backendMode={backendMode}
+          onNotice={onNotice}
+          onBackendChanged={onBackendChanged}
+        />
+        <section className="bulk-ingestion-panel brutalist-border brutalist-shadow-black-lg" style={{ width: "100%", minWidth: 0 }} aria-labelledby="bulk-ingestion-heading">
       <div className="bulk-ingestion-heading">
         <div>
           <p className="bulk-kicker">INGESTION & UPLOAD PIPELINE</p>
@@ -1235,7 +1243,8 @@ export default function BulkIngestionWorkspace({
         </div>
       )}
       <p className="bulk-footnote">Images only · max {formatBytes(BULK_MAX_FILE_BYTES)} per file · no upload publishes content or creates a human vote.</p>
-    </section>
+        </section>
+      </div>
 
     {/* Batch History Drawer */}
     <BatchHistoryDrawer

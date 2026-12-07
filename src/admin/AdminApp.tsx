@@ -12,6 +12,7 @@ import {
   uploadBackendMemeFile,
   hardDeleteBackendMemes,
   fetchVaultMemes,
+  fetchDriveNotificationsApi,
   type VaultViewMode,
   type VaultStats
 } from "../lib/adminApi";
@@ -210,6 +211,7 @@ export default function AdminApp() {
   const [backendActiveCount, setBackendActiveCount] = useState<number | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [activeTab, setActiveTab] = useState<"vault" | "add" | "logs" | "sql" | "notifications">("vault");
+  const [unreadAlertsCount, setUnreadAlertsCount] = useState(0);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
 
@@ -611,6 +613,9 @@ export default function AdminApp() {
 
       setNotice(`Backend connected. ${data.memes.length} memes loaded (Total matching: ${data.pagination.total_count}).`);
       refreshCorpusSummary();
+      fetchDriveNotificationsApi(adminToken, 5)
+        .then((n) => setUnreadAlertsCount(n.unread_count || 0))
+        .catch(() => undefined);
     } catch (error) {
       setBackendMode(false);
       setNotice(error instanceof Error ? error.message : "Unable to load backend collection.");
@@ -1211,7 +1216,14 @@ export default function AdminApp() {
                 <li>
                   <button type="button" className={activeTab === "logs" ? "active" : ""} onClick={() => selectAdminView("logs")} title="Notifications & Logs" aria-label="Notifications & Logs" aria-current={activeTab === "logs" ? "page" : undefined}>
                     <span className="material-symbols-outlined" aria-hidden="true">monitor_heart</span>
-                    <span className="nav-label">Notifications & Logs</span>
+                    <span className="nav-label">
+                      Notifications & Logs
+                      {unreadAlertsCount > 0 && (
+                        <span style={{ marginLeft: "6px", background: "#ff3b30", color: "#fff", padding: "1px 6px", fontSize: "10px", borderRadius: "99px", fontWeight: 900 }}>
+                          {unreadAlertsCount}
+                        </span>
+                      )}
+                    </span>
                   </button>
                 </li>
                 <li>
@@ -1323,7 +1335,7 @@ export default function AdminApp() {
             </div>
           ) : activeTab === "logs" ? (
             <div className="brutalist-border brutalist-shadow-black" style={{ background: "var(--background)", flex: 1, minHeight: "600px" }}>
-              <AutomationLogsTab adminToken={adminToken} />
+              <AutomationLogsTab adminToken={adminToken} onUnreadCountChange={setUnreadAlertsCount} />
             </div>
           ) : activeTab === "notifications" ? (
             <div className="brutalist-border brutalist-shadow-black" style={{ background: "var(--background)", flex: 1, minHeight: "600px" }}>

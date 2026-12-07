@@ -1579,7 +1579,8 @@ meme application/
 │   │   ├── 027_retire_judge5_rename_ai_judge.sql
 │   │   ├── 028_assign_legacy_batches.sql
 │   │   ├── 029_corpus_restructure.sql
-│   │   └── 030_notification_delivery_content_snapshots.sql
+│   │   ├── 030_notification_delivery_content_snapshots.sql
+│   │   └── 031_gdrive_autonomy_and_notifications.sql
 │   ├── schema.sql                                    # SQLite schema for meme metadata
 │   └── seed.sql
 ├── docs                                              # Dedicated project documentation folder
@@ -1622,6 +1623,7 @@ meme application/
 ├── functions                                         # Cloudflare Pages Functions (serverless API)
 │   ├── _shared                                       # Shared utilities for all API routes
 │   │   ├── aiJudgeAuth.ts
+│   │   ├── aiVisionEvaluator.ts
 │   │   ├── analyticsCache.ts
 │   │   ├── analyticsFormulas.ts
 │   │   ├── catAuth.ts
@@ -1631,9 +1633,11 @@ meme application/
 │   │   ├── curateDb.ts
 │   │   ├── curationConsensus.ts
 │   │   ├── d1r2.ts                                   # D1 + R2 helper (NEW — replaces supabase.ts)
+│   │   ├── driveConfig.ts
 │   │   ├── fallbackMemes.ts                          # Static fallback memes for offline/empty DB
 │   │   ├── fcmAuth.ts
 │   │   ├── forceRemove.ts
+│   │   ├── gdrivePipeline.ts
 │   │   ├── ghosts.ts
 │   │   ├── googleDriveAuth.ts
 │   │   ├── ingestion.ts
@@ -1660,7 +1664,9 @@ meme application/
 │   │   │   │   └── summary.ts
 │   │   │   ├── ingestion                             # Durable bulk meme intake API routes
 │   │   │   │   ├── batches.ts                        # Create/read idempotent ingestion batches
+│   │   │   │   ├── drive-config.ts
 │   │   │   │   ├── drive-cron.ts
+│   │   │   │   ├── drive-notifications.ts
 │   │   │   │   ├── process.ts                        # Run bounded Judge 4/5 advisory processing
 │   │   │   │   ├── retry.ts
 │   │   │   │   └── upload.ts                         # POST /api/admin/upload
@@ -1792,6 +1798,7 @@ meme application/
 │   │   ├── BatchInfoModal.tsx
 │   │   ├── bulkIngestion.ts                          # Bulk intake validation and content hashing
 │   │   ├── BulkIngestionWorkspace.tsx                     # Admin durable bulk image intake UI
+│   │   ├── DriveAutomationPanel.tsx
 │   │   ├── DuplicateConflictModal.tsx
 │   │   ├── intakeStorage.ts
 │   │   ├── PushNotifications.tsx
@@ -1885,6 +1892,7 @@ meme application/
 │   ├── curationConsensus.test.mjs
 │   ├── curationCountersSync.test.ts
 │   ├── editor.test.ts
+│   ├── gdriveAutonomyPipeline.test.ts
 │   ├── intakeVerification.test.ts
 │   ├── notificationDeliveryLog.test.ts
 │   ├── pipelineAuditFixes.test.ts
@@ -1893,9 +1901,11 @@ meme application/
 ├── workers
 │   ├── analyticsAggregator.ts
 │   ├── curationMaintenance.ts
+│   ├── driveAutomationWorker.ts
 │   ├── notificationScheduler.ts
 │   ├── wrangler.analytics.toml
 │   ├── wrangler.curation.toml
+│   ├── wrangler.drive.toml
 │   └── wrangler.notifications.toml
 ├── .dev.vars
 ├── .dev.vars.example                                 # Environment variable template
