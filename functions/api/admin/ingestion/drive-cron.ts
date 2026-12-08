@@ -42,6 +42,7 @@ const handleTrigger = async (request: Request, env: Env) => {
     max_files?: number;
     max_ai?: number;
     force?: boolean;
+    lock_owner?: string;
   } = {};
 
   if (request.method === "POST") {
@@ -66,6 +67,7 @@ const handleTrigger = async (request: Request, env: Env) => {
     maxFiles: Number.isFinite(maxFilesRaw) ? maxFilesRaw : 4,
     maxAi: Number.isFinite(maxAiRaw) ? maxAiRaw : 2,
     force,
+    lockOwner: body.lock_owner,
   });
 
   const httpStatus =

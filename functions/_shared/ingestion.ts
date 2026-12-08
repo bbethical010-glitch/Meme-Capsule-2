@@ -365,9 +365,17 @@ export const refreshBatchStatus = async (db: D1Database, batchId: string) => {
   const aiFailed = Number(counts?.ai_failed_items || 0);
   const busy = Number(counts?.busy_items || 0);
 
+  const rollingMeta = await db
+    .prepare("SELECT batch_kind, batch_sealed, max_items FROM ingestion_batches WHERE id = ?")
+    .bind(batchId)
+    .first<{ batch_kind?: string; batch_sealed?: number; max_items?: number }>()
+    .catch(() => null);
+  const isOpenRollingBatch =
+    rollingMeta?.batch_kind === "rolling_drive" && Number(rollingMeta?.batch_sealed || 0) === 0;
+
   // Decoupled batch status calculation:
-  // If all items to be uploaded were uploaded or accounted for as skipped duplicates, status is "complete".
-  const isAllUploaded = total > 0 && (uploaded + skipped) >= total;
+  // Open rolling batches remain 'processing' until sealed at 1,000 items or by Admin.
+  const isAllUploaded = !isOpenRollingBatch && total > 0 && (uploaded + skipped) >= total;
   const isPartiallyUploaded = uploaded > 0 && (uploaded + skipped + uploadFailed) >= total;
 
   const status = isAllUploaded
@@ -376,7 +384,7 @@ export const refreshBatchStatus = async (db: D1Database, batchId: string) => {
     ? "processing"
     : uploadFailed === total && total > 0
     ? "failed"
-    : uploadFailed > 0 || isPartiallyUploaded
+    : uploadFailed > 0 || (!isOpenRollingBatch && isPartiallyUploaded)
     ? "partial"
     : uploaded > 0
     ? "processing"

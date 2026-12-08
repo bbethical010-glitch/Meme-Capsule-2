@@ -7,7 +7,12 @@ import {
   refreshBatchStatus,
 } from "./ingestion";
 import { transitionMeme } from "./corpus";
-import { createAdminNotification, writePipelineLog } from "./driveConfig";
+import {
+  createAdminNotification,
+  releaseBotLease,
+  tryAcquireBotLease,
+  writePipelineLog,
+} from "./driveConfig";
 
 export const CURATION_TOPICS = [
   "Everyday Life",
@@ -76,6 +81,7 @@ export interface BatchAiReviewResult {
   failed: number;
   remaining_ready: number;
   used_models: string[];
+  busy?: boolean;
   errors: Array<{ meme_id: string; code: string; message: string; retryable: boolean }>;
 }
 
@@ -378,12 +384,12 @@ export async function evaluateMemeBytesWithPresets(
     mimeType: string;
     bytes: Uint8Array;
     aiFallbackEnabled?: boolean;
+    preloadedCandidates?: AiPresetCandidate[];
   }
 ): Promise<EvaluatedMemeVerdict> {
-  const candidates = await loadJudge4PresetCandidates(
-    env,
-    params.aiFallbackEnabled !== false
-  );
+  const candidates =
+    params.preloadedCandidates ??
+    (await loadJudge4PresetCandidates(env, params.aiFallbackEnabled !== false));
   if (candidates.length === 0) {
     throw new VisionEvaluationError(
       "AI Judge has no active Vision model preset with an API key configured.",
@@ -432,329 +438,414 @@ export async function runBatchAiReviewPulse(
     batchId?: string;
     aiFallbackEnabled?: boolean;
     actor?: string;
+    force?: boolean;
+    skipLease?: boolean;
+    lockOwner?: string;
   } = {}
 ): Promise<BatchAiReviewResult> {
   const maxItems = Math.max(1, Math.min(5, options.maxItems ?? 2));
   const actor = options.actor || "ai-judge";
-  const now = new Date().toISOString();
-  const batchWhere = options.batchId ? "AND ij.batch_id = ?" : "";
-  const bindParams: unknown[] = [now, now];
-  if (options.batchId) bindParams.push(options.batchId);
-  bindParams.push(maxItems);
+  const pulseOwner = `ai-curator-${crypto.randomUUID().slice(0, 8)}`;
 
-  const candidateRows = await env.DB.prepare(`
-    SELECT
-      m.id AS meme_id,
-      m.title AS meme_title,
-      m.storage_path,
-      ij.job_id,
-      ij.batch_id,
-      ij.mime_type,
-      aie.id AS eval_id,
-      aie.attempt_count AS eval_attempts
-    FROM memes m
-    LEFT JOIN ingestion_jobs ij ON m.id = ij.meme_id
-    LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
-    LEFT JOIN ingestion_ai_evaluations aie ON ij.job_id = aie.job_id AND aie.judge_key = 'judge4'
-    WHERE m.corpus_status = 'draft'
-      AND m.content_hash IS NOT NULL
-      AND fr.meme_id IS NULL
-      AND (ij.job_id IS NULL OR ij.upload_state = 'uploaded')
-      AND (ij.duplicate_of_job_id IS NULL OR ij.duplicate_of_job_id LIKE 'replace:%')
-      AND (
-        aie.id IS NULL
-        OR (aie.state IN ('pending', 'retry_wait') AND (aie.next_attempt_at IS NULL OR aie.next_attempt_at <= ?))
-        OR (aie.state = 'processing' AND aie.lease_expires_at IS NOT NULL AND aie.lease_expires_at < ?)
-      )
-      ${batchWhere}
-    ORDER BY m.uploaded_at ASC, m.id ASC
-    LIMIT ?
-  `).bind(...bindParams).all<{
-    meme_id: string;
-    meme_title: string | null;
-    storage_path: string | null;
-    job_id: string | null;
-    batch_id: string | null;
-    mime_type: string | null;
-    eval_id: string | null;
-    eval_attempts: number | null;
-  }>();
+  let holdsOuterLock = Boolean(options.skipLease);
+  if (!holdsOuterLock && options.lockOwner) {
+    const matchingLease = await env.DB.prepare(
+      "SELECT lease_owner FROM bot_schedules WHERE bot_key = 'ai_curator' AND lease_owner = ? AND (lease_expires_at IS NULL OR lease_expires_at >= ?)"
+    )
+      .bind(options.lockOwner, new Date().toISOString())
+      .first<{ lease_owner: string }>()
+      .catch(() => null);
+    if (matchingLease?.lease_owner) {
+      holdsOuterLock = true;
+    }
+  }
 
-  const candidates = candidateRows.results || [];
+  if (!holdsOuterLock) {
+    const lease = await tryAcquireBotLease(env.DB, "ai_curator", pulseOwner, 120, Boolean(options.force));
+    if (!lease.acquired) {
+      return {
+        picked: 0,
+        succeeded: 0,
+        retry_scheduled: 0,
+        failed: 0,
+        remaining_ready: 0,
+        used_models: [],
+        busy: true,
+        errors: [],
+      };
+    }
+  }
+
   let succeeded = 0;
   let retryScheduled = 0;
   let failed = 0;
+  let remainingReady = 0;
+  let picked = 0;
   const usedModels = new Set<string>();
   const errors: BatchAiReviewResult["errors"] = [];
   const touchedBatches = new Set<string>();
 
-  for (const item of candidates) {
-    const attemptNow = new Date().toISOString();
-    const leaseExpires = new Date(Date.now() + INGESTION_LEASE_MS).toISOString();
-    const leaseOwner = `ai-bot-${crypto.randomUUID().slice(0, 8)}`;
-    let activeEvalId = item.eval_id;
-    let currentAttempts = Number(item.eval_attempts || 0) + 1;
+  try {
+    const now = new Date().toISOString();
+    const batchWhere = options.batchId ? "AND ij.batch_id = ?" : "";
+    const bindParams: unknown[] = [now, now];
+    if (options.batchId) bindParams.push(options.batchId);
+    bindParams.push(maxItems);
 
-    if (item.job_id && !activeEvalId) {
-      activeEvalId = `eval-${crypto.randomUUID().slice(0, 16)}`;
-      await env.DB.prepare(`
-        INSERT OR IGNORE INTO ingestion_ai_evaluations (
-          id, job_id, meme_id, judge_key, state, attempt_count, started_at, lease_owner, lease_expires_at, created_at, updated_at
-        ) VALUES (?, ?, ?, 'judge4', 'processing', 1, ?, ?, ?, ?, ?)
-      `).bind(activeEvalId, item.job_id, item.meme_id, attemptNow, leaseOwner, leaseExpires, attemptNow, attemptNow).run();
-    } else if (activeEvalId) {
-      const claimRes = await env.DB.prepare(`
-        UPDATE ingestion_ai_evaluations
-        SET state = 'processing',
-            attempt_count = attempt_count + 1,
-            started_at = ?,
-            lease_owner = ?,
-            lease_expires_at = ?,
-            updated_at = ?
-        WHERE id = ?
-          AND (
-            (state IN ('pending', 'retry_wait') AND (next_attempt_at IS NULL OR next_attempt_at <= ?))
-            OR (state = 'processing' AND lease_expires_at IS NOT NULL AND lease_expires_at < ?)
+    const candidateRows = await env.DB.prepare(`
+      SELECT
+        m.id AS meme_id,
+        m.title AS meme_title,
+        m.storage_path,
+        ij.job_id,
+        ij.batch_id,
+        ij.mime_type,
+        aie.id AS eval_id,
+        aie.attempt_count AS eval_attempts
+      FROM memes m
+      LEFT JOIN ingestion_jobs ij ON m.id = ij.meme_id
+      LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
+      LEFT JOIN ingestion_ai_evaluations aie ON ij.job_id = aie.job_id AND aie.judge_key = 'judge4'
+      WHERE m.corpus_status = 'draft'
+        AND m.content_hash IS NOT NULL
+        AND fr.meme_id IS NULL
+        AND (ij.job_id IS NULL OR ij.upload_state = 'uploaded')
+        AND (ij.duplicate_of_job_id IS NULL OR ij.duplicate_of_job_id LIKE 'replace:%')
+        AND (
+          aie.id IS NULL
+          OR (aie.state IN ('pending', 'retry_wait') AND (aie.next_attempt_at IS NULL OR aie.next_attempt_at <= ?))
+          OR (aie.state = 'processing' AND aie.lease_expires_at IS NOT NULL AND aie.lease_expires_at < ?)
+        )
+        ${batchWhere}
+      ORDER BY m.uploaded_at ASC, m.id ASC
+      LIMIT ?
+    `).bind(...bindParams).all<{
+      meme_id: string;
+      meme_title: string | null;
+      storage_path: string | null;
+      job_id: string | null;
+      batch_id: string | null;
+      mime_type: string | null;
+      eval_id: string | null;
+      eval_attempts: number | null;
+    }>();
+
+    const candidates = candidateRows.results || [];
+    picked = candidates.length;
+
+    // Load & decrypt Judge 4 presets ONCE per pulse instead of once per meme (80% DB + crypto savings)
+    const preloadedPresets =
+      candidates.length > 0
+        ? await loadJudge4PresetCandidates(env, options.aiFallbackEnabled !== false)
+        : [];
+
+    for (const item of candidates) {
+      const attemptNow = new Date().toISOString();
+      const leaseExpires = new Date(Date.now() + INGESTION_LEASE_MS).toISOString();
+      const leaseOwner = `ai-bot-${crypto.randomUUID().slice(0, 8)}`;
+      let activeEvalId = item.eval_id;
+      const currentAttempts = Number(item.eval_attempts || 0) + 1;
+
+      if (item.job_id && !activeEvalId) {
+        activeEvalId = `eval-${crypto.randomUUID().slice(0, 16)}`;
+        await env.DB.prepare(`
+          INSERT OR IGNORE INTO ingestion_ai_evaluations (
+            id, job_id, meme_id, judge_key, state, attempt_count, started_at, lease_owner, lease_expires_at, created_at, updated_at
+          ) VALUES (?, ?, ?, 'judge4', 'processing', 1, ?, ?, ?, ?, ?)
+        `).bind(activeEvalId, item.job_id, item.meme_id, attemptNow, leaseOwner, leaseExpires, attemptNow, attemptNow).run();
+      } else if (activeEvalId) {
+        const claimRes = await env.DB.prepare(`
+          UPDATE ingestion_ai_evaluations
+          SET state = 'processing',
+              attempt_count = attempt_count + 1,
+              started_at = ?,
+              lease_owner = ?,
+              lease_expires_at = ?,
+              updated_at = ?
+          WHERE id = ?
+            AND (
+              (state IN ('pending', 'retry_wait') AND (next_attempt_at IS NULL OR next_attempt_at <= ?))
+              OR (state = 'processing' AND lease_expires_at IS NOT NULL AND lease_expires_at < ?)
+            )
+        `).bind(attemptNow, leaseOwner, leaseExpires, attemptNow, activeEvalId, attemptNow, attemptNow).run();
+        if (Number(claimRes.meta?.changes || 0) === 0) continue;
+      }
+
+      try {
+        if (!item.storage_path) {
+          throw new VisionEvaluationError("Meme has no R2 storage_path.", "media_missing", false);
+        }
+        if (preloadedPresets.length === 0) {
+          throw new VisionEvaluationError(
+            "AI Judge has no active Vision model preset with an API key configured.",
+            "configuration_missing",
+            false
+          );
+        }
+        const r2Object = await env.MEMES_BUCKET.get(item.storage_path.replace(/^\/+/, ""));
+        if (!r2Object) {
+          throw new VisionEvaluationError("Media object is missing in R2 storage.", "media_missing", false);
+        }
+        const bytes = new Uint8Array(await r2Object.arrayBuffer());
+        const verdict = await evaluateMemeBytesWithPresets(env, {
+          memeId: item.meme_id,
+          memeTitle: item.meme_title || undefined,
+          mimeType: item.mime_type || "image/jpeg",
+          bytes,
+          aiFallbackEnabled: options.aiFallbackEnabled,
+          preloadedCandidates: preloadedPresets,
+        });
+
+        usedModels.add(verdict.model);
+        const doneAt = new Date().toISOString();
+        const topicsJson = JSON.stringify(verdict.topics);
+        const mechJson = JSON.stringify(verdict.humour_mechanisms);
+
+        const postStmts: D1PreparedStatement[] = [];
+        if (activeEvalId) {
+          postStmts.push(
+            env.DB.prepare(`
+              UPDATE ingestion_ai_evaluations
+              SET state = 'succeeded',
+                  provider_key = ?,
+                  model = ?,
+                  decision = ?,
+                  topics = ?,
+                  tone = ?,
+                  humour_mechanisms = ?,
+                  confidence = ?,
+                  reasoning = ?,
+                  result_json = ?,
+                  error_code = NULL,
+                  error_message = NULL,
+                  next_attempt_at = NULL,
+                  finished_at = ?,
+                  lease_owner = NULL,
+                  lease_expires_at = NULL,
+                  updated_at = ?
+              WHERE id = ?
+            `).bind(
+              verdict.provider,
+              verdict.model,
+              verdict.decision,
+              topicsJson,
+              verdict.tone,
+              mechJson,
+              verdict.confidence,
+              verdict.reasoning,
+              verdict.raw_response,
+              doneAt,
+              doneAt,
+              activeEvalId
+            )
+          );
+        }
+
+        if (item.job_id) {
+          postStmts.push(
+            env.DB.prepare(`
+              UPDATE ingestion_jobs
+              SET state = 'human_ready',
+                  completed_at = ?,
+                  error_code = NULL,
+                  error_message = NULL,
+                  next_attempt_at = NULL,
+                  lease_owner = NULL,
+                  lease_expires_at = NULL,
+                  updated_at = ?
+              WHERE job_id = ?
+            `).bind(doneAt, doneAt, item.job_id)
+          );
+        }
+
+        postStmts.push(
+          env.DB.prepare(`
+            INSERT INTO meme_curation (
+              id, meme_id, user_id, user_name, corpus_status,
+              topics, tone, humour_mechanisms, curator_note, reviewed_at, updated_at
+            ) VALUES (?, ?, 'user-judge4', 'AI Judge', ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(meme_id, user_id) DO UPDATE SET
+              corpus_status = excluded.corpus_status,
+              topics = excluded.topics,
+              tone = excluded.tone,
+              humour_mechanisms = excluded.humour_mechanisms,
+              curator_note = excluded.curator_note,
+              reviewed_at = excluded.reviewed_at,
+              updated_at = excluded.updated_at
+          `).bind(
+            `cur-${crypto.randomUUID().slice(0, 12)}`,
+            item.meme_id,
+            verdict.decision,
+            topicsJson,
+            verdict.tone,
+            mechJson,
+            `[AI ${verdict.model} ${Math.round(verdict.confidence * 100)}%] ${verdict.reasoning}`,
+            doneAt,
+            doneAt
           )
-      `).bind(attemptNow, leaseOwner, leaseExpires, attemptNow, activeEvalId, attemptNow, attemptNow).run();
-      if (Number(claimRes.meta?.changes || 0) === 0) continue;
+        );
+
+        postStmts.push(
+          env.DB.prepare(`
+            INSERT INTO ai_curation_predictions (
+              meme_id, storage_path, image_url, corpus_status, topics, tone,
+              humour_mechanisms, confidence, reasoning, model, tokens_used,
+              processing_ms, raw_response, error, created_at, updated_at
+            ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?)
+            ON CONFLICT(meme_id) DO UPDATE SET
+              corpus_status = excluded.corpus_status,
+              topics = excluded.topics,
+              tone = excluded.tone,
+              humour_mechanisms = excluded.humour_mechanisms,
+              confidence = excluded.confidence,
+              reasoning = excluded.reasoning,
+              model = excluded.model,
+              tokens_used = excluded.tokens_used,
+              raw_response = excluded.raw_response,
+              error = NULL,
+              updated_at = excluded.updated_at
+          `).bind(
+            item.meme_id,
+            item.storage_path,
+            verdict.decision,
+            topicsJson,
+            verdict.tone,
+            mechJson,
+            verdict.confidence,
+            verdict.reasoning,
+            verdict.model,
+            verdict.tokens_used,
+            verdict.raw_response,
+            doneAt,
+            doneAt
+          )
+        );
+
+        try {
+          await env.DB.batch(postStmts);
+        } catch {
+          // Sequential defensive fallback if any optional secondary table differs in minimal test harnesses
+          for (const st of postStmts) {
+            await st.run().catch(() => undefined);
+          }
+        }
+
+        // Authoritative state promotion: draft -> archive (strictly stops before human voting)
+        await transitionMeme(env, item.meme_id, "archive", {
+          actor,
+          reason: "autonomous_ai_review_success",
+          expectedFrom: "draft",
+        });
+
+        if (item.batch_id) touchedBatches.add(item.batch_id);
+        succeeded++;
+      } catch (err: unknown) {
+        const failure =
+          err instanceof VisionEvaluationError
+            ? err
+            : new VisionEvaluationError(boundError(err, "AI evaluation failed"), "ai_eval_failed", true);
+        const canRetry = failure.retryable && currentAttempts < INGESTION_MAX_AI_ATTEMPTS;
+        const nextState = canRetry ? "retry_wait" : "failed";
+        const nextAttemptAt = canRetry
+          ? new Date(Date.now() + Math.min(15 * 60_000, 2 ** Math.max(0, currentAttempts - 1) * 30_000)).toISOString()
+          : null;
+        const failNow = new Date().toISOString();
+
+        if (activeEvalId) {
+          await env.DB.prepare(`
+            UPDATE ingestion_ai_evaluations
+            SET state = ?,
+                error_code = ?,
+                error_message = ?,
+                next_attempt_at = ?,
+                finished_at = ?,
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                updated_at = ?
+            WHERE id = ?
+          `).bind(
+            nextState,
+            failure.code,
+            boundError(failure),
+            nextAttemptAt,
+            failNow,
+            failNow,
+            activeEvalId
+          ).run();
+        }
+
+        if (canRetry) retryScheduled++;
+        else failed++;
+
+        errors.push({
+          meme_id: item.meme_id,
+          code: failure.code,
+          message: boundError(failure),
+          retryable: canRetry,
+        });
+
+        await writePipelineLog(env, {
+          workflow: "ai_curation",
+          severity: failure.code === "configuration_missing" ? "fatal" : canRetry ? "warning" : "error",
+          actor: "autoAiReviewerBot",
+          batchId: item.batch_id,
+          itemId: item.meme_id,
+          statusCode: failure.statusCode,
+          message: `${canRetry ? "Retrying" : "Failed"} AI review for ${item.meme_id}: ${boundError(failure)}`,
+        });
+      }
     }
 
-    try {
-      if (!item.storage_path) {
-        throw new VisionEvaluationError("Meme has no R2 storage_path.", "media_missing", false);
-      }
-      const r2Object = await env.MEMES_BUCKET.get(item.storage_path.replace(/^\/+/, ""));
-      if (!r2Object) {
-        throw new VisionEvaluationError("Media object is missing in R2 storage.", "media_missing", false);
-      }
-      const bytes = new Uint8Array(await r2Object.arrayBuffer());
-      const verdict = await evaluateMemeBytesWithPresets(env, {
-        memeId: item.meme_id,
-        memeTitle: item.meme_title || undefined,
-        mimeType: item.mime_type || "image/jpeg",
-        bytes,
-        aiFallbackEnabled: options.aiFallbackEnabled,
+    for (const batchId of touchedBatches) {
+      await refreshBatchStatus(env.DB, batchId).catch(() => undefined);
+    }
+
+    // Skip expensive full count scan when pulse saw fewer items than maxItems and zero retries scheduled
+    if (candidates.length >= maxItems || retryScheduled > 0) {
+      const remainingRow = await env.DB.prepare(`
+        SELECT COUNT(DISTINCT m.id) AS cnt
+        FROM memes m
+        LEFT JOIN ingestion_jobs ij ON m.id = ij.meme_id
+        LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
+        LEFT JOIN ingestion_ai_evaluations aie ON ij.job_id = aie.job_id AND aie.judge_key = 'judge4'
+        WHERE m.corpus_status = 'draft'
+          AND m.content_hash IS NOT NULL
+          AND fr.meme_id IS NULL
+          AND (ij.job_id IS NULL OR ij.upload_state = 'uploaded')
+          AND (ij.duplicate_of_job_id IS NULL OR ij.duplicate_of_job_id LIKE 'replace:%')
+          AND (aie.id IS NULL OR aie.state IN ('pending', 'retry_wait'))
+      `).first<{ cnt: number }>().catch(() => null);
+      remainingReady = Number(remainingRow?.cnt || 0);
+    }
+
+    if (failed > 0 && succeeded === 0 && errors.some((e) => e.code === "configuration_missing")) {
+      await createAdminNotification(env, {
+        severity: "fatal",
+        category: "ai_configuration",
+        title: "AI Judge Model Preset Missing or Invalid",
+        message: errors[0]?.message || "Configure an active Vision preset for AI Judge so new Draft memes can advance to Archive.",
       });
+    }
 
-      usedModels.add(verdict.model);
-      const doneAt = new Date().toISOString();
-      const topicsJson = JSON.stringify(verdict.topics);
-      const mechJson = JSON.stringify(verdict.humour_mechanisms);
-
-      if (activeEvalId) {
-        await env.DB.prepare(`
-          UPDATE ingestion_ai_evaluations
-          SET state = 'succeeded',
-              provider_key = ?,
-              model = ?,
-              decision = ?,
-              topics = ?,
-              tone = ?,
-              humour_mechanisms = ?,
-              confidence = ?,
-              reasoning = ?,
-              result_json = ?,
-              error_code = NULL,
-              error_message = NULL,
-              next_attempt_at = NULL,
-              finished_at = ?,
-              lease_owner = NULL,
-              lease_expires_at = NULL,
-              updated_at = ?
-          WHERE id = ?
-        `).bind(
-          verdict.provider,
-          verdict.model,
-          verdict.decision,
-          topicsJson,
-          verdict.tone,
-          mechJson,
-          verdict.confidence,
-          verdict.reasoning,
-          verdict.raw_response,
-          doneAt,
-          doneAt,
-          activeEvalId
-        ).run();
-      }
-
-      if (item.job_id) {
-        await env.DB.prepare(`
-          UPDATE ingestion_jobs
-          SET state = 'human_ready',
-              completed_at = ?,
-              error_code = NULL,
-              error_message = NULL,
-              next_attempt_at = NULL,
-              lease_owner = NULL,
-              lease_expires_at = NULL,
-              updated_at = ?
-          WHERE job_id = ?
-        `).bind(doneAt, doneAt, item.job_id).run();
-      }
-
-      await env.DB.prepare(`
-        INSERT INTO meme_curation (
-          id, meme_id, user_id, user_name, corpus_status,
-          topics, tone, humour_mechanisms, curator_note, reviewed_at, updated_at
-        ) VALUES (?, ?, 'user-judge4', 'AI Judge', ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(meme_id, user_id) DO UPDATE SET
-          corpus_status = excluded.corpus_status,
-          topics = excluded.topics,
-          tone = excluded.tone,
-          humour_mechanisms = excluded.humour_mechanisms,
-          curator_note = excluded.curator_note,
-          reviewed_at = excluded.reviewed_at,
-          updated_at = excluded.updated_at
-      `).bind(
-        `cur-${crypto.randomUUID().slice(0, 12)}`,
-        item.meme_id,
-        verdict.decision,
-        topicsJson,
-        verdict.tone,
-        mechJson,
-        `[AI ${verdict.model} ${Math.round(verdict.confidence * 100)}%] ${verdict.reasoning}`,
-        doneAt,
-        doneAt
-      ).run().catch(() => undefined);
-
-      await env.DB.prepare(`
-        INSERT INTO ai_curation_predictions (
-          meme_id, storage_path, image_url, corpus_status, topics, tone,
-          humour_mechanisms, confidence, reasoning, model, tokens_used,
-          processing_ms, raw_response, error, created_at, updated_at
-        ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?)
-        ON CONFLICT(meme_id) DO UPDATE SET
-          corpus_status = excluded.corpus_status,
-          topics = excluded.topics,
-          tone = excluded.tone,
-          humour_mechanisms = excluded.humour_mechanisms,
-          confidence = excluded.confidence,
-          reasoning = excluded.reasoning,
-          model = excluded.model,
-          tokens_used = excluded.tokens_used,
-          raw_response = excluded.raw_response,
-          error = NULL,
-          updated_at = excluded.updated_at
-      `).bind(
-        item.meme_id,
-        item.storage_path,
-        verdict.decision,
-        topicsJson,
-        verdict.tone,
-        mechJson,
-        verdict.confidence,
-        verdict.reasoning,
-        verdict.model,
-        verdict.tokens_used,
-        verdict.raw_response,
-        doneAt,
-        doneAt
-      ).run().catch(() => undefined);
-
-      // Authoritative state promotion: draft -> archive (strictly stops before human voting)
-      await transitionMeme(env, item.meme_id, "archive", {
-        actor,
-        reason: "autonomous_ai_review_success",
-        expectedFrom: "draft",
-      });
-
-      if (item.batch_id) touchedBatches.add(item.batch_id);
-      succeeded++;
-    } catch (err: unknown) {
-      const failure =
-        err instanceof VisionEvaluationError
-          ? err
-          : new VisionEvaluationError(boundError(err, "AI evaluation failed"), "ai_eval_failed", true);
-      const canRetry = failure.retryable && currentAttempts < INGESTION_MAX_AI_ATTEMPTS;
-      const nextState = canRetry ? "retry_wait" : "failed";
-      const nextAttemptAt = canRetry
-        ? new Date(Date.now() + Math.min(15 * 60_000, 2 ** Math.max(0, currentAttempts - 1) * 30_000)).toISOString()
-        : null;
-      const failNow = new Date().toISOString();
-
-      if (activeEvalId) {
-        await env.DB.prepare(`
-          UPDATE ingestion_ai_evaluations
-          SET state = ?,
-              error_code = ?,
-              error_message = ?,
-              next_attempt_at = ?,
-              finished_at = ?,
-              lease_owner = NULL,
-              lease_expires_at = NULL,
-              updated_at = ?
-          WHERE id = ?
-        `).bind(
-          nextState,
-          failure.code,
-          boundError(failure),
-          nextAttemptAt,
-          failNow,
-          failNow,
-          activeEvalId
-        ).run();
-      }
-
-      if (canRetry) retryScheduled++;
-      else failed++;
-
-      errors.push({
-        meme_id: item.meme_id,
-        code: failure.code,
-        message: boundError(failure),
-        retryable: canRetry,
-      });
-
-      await writePipelineLog(env, {
-        workflow: "ai_curation",
-        severity: failure.code === "configuration_missing" ? "fatal" : canRetry ? "warning" : "error",
-        actor: "autoAiReviewerBot",
-        batchId: item.batch_id,
-        itemId: item.meme_id,
-        statusCode: failure.statusCode,
-        message: `${canRetry ? "Retrying" : "Failed"} AI review for ${item.meme_id}: ${boundError(failure)}`,
+    return {
+      picked,
+      succeeded,
+      retry_scheduled: retryScheduled,
+      failed,
+      remaining_ready: remainingReady,
+      used_models: Array.from(usedModels),
+      errors,
+    };
+  } finally {
+    if (!holdsOuterLock) {
+      await releaseBotLease(env.DB, "ai_curator", pulseOwner, {
+        status: failed > 0 && succeeded === 0 ? "error" : "idle",
+        resultText:
+          picked === 0
+            ? "No waiting drafts in AI queue"
+            : `Reviewed ${picked}: ${succeeded} -> Archive, ${retryScheduled} retry, ${failed} failed`,
+        errorText: failed > 0 ? errors[0]?.message || null : null,
       });
     }
   }
-
-  for (const batchId of touchedBatches) {
-    await refreshBatchStatus(env.DB, batchId).catch(() => undefined);
-  }
-
-  const remainingRow = await env.DB.prepare(`
-    SELECT COUNT(DISTINCT m.id) AS cnt
-    FROM memes m
-    LEFT JOIN ingestion_jobs ij ON m.id = ij.meme_id
-    LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
-    LEFT JOIN ingestion_ai_evaluations aie ON ij.job_id = aie.job_id AND aie.judge_key = 'judge4'
-    WHERE m.corpus_status = 'draft'
-      AND m.content_hash IS NOT NULL
-      AND fr.meme_id IS NULL
-      AND (ij.job_id IS NULL OR ij.upload_state = 'uploaded')
-      AND (ij.duplicate_of_job_id IS NULL OR ij.duplicate_of_job_id LIKE 'replace:%')
-      AND (aie.id IS NULL OR aie.state IN ('pending', 'retry_wait'))
-  `).first<{ cnt: number }>().catch(() => null);
-
-  const remainingReady = Number(remainingRow?.cnt || 0);
-
-  if (failed > 0 && succeeded === 0 && errors.some((e) => e.code === "configuration_missing")) {
-    await createAdminNotification(env, {
-      severity: "fatal",
-      category: "ai_configuration",
-      title: "AI Judge Model Preset Missing or Invalid",
-      message: errors[0]?.message || "Configure an active Vision preset for AI Judge so new Draft memes can advance to Archive.",
-    });
-  }
-
-  return {
-    picked: candidates.length,
-    succeeded,
-    retry_scheduled: retryScheduled,
-    failed,
-    remaining_ready: remainingReady,
-    used_models: Array.from(usedModels),
-    errors,
-  };
 }

@@ -735,3 +735,75 @@ export const actOnDriveNotificationApi = async (
   });
   return parseJsonResponse<{ success: boolean }>(response);
 };
+
+export interface BotScheduleStatusItem {
+  bot_key: string;
+  display_name: string;
+  runner_platform: string;
+  enabled: boolean;
+  cadence_seconds: number;
+  threshold_trigger: number;
+  status: "idle" | "running" | "paused" | "error";
+  lease_owner: string | null;
+  lease_expires_at: string | null;
+  last_started_at: string | null;
+  last_finished_at: string | null;
+  next_run_at: string | null;
+  last_result: string | null;
+  last_error: string | null;
+  run_count: number;
+  consecutive_failures: number;
+}
+
+export interface RollingBatchStatusData {
+  batch_id: string;
+  label: string;
+  total_items: number;
+  max_items: number;
+  remaining_slots: number;
+  sealed: boolean;
+  ready_items: number;
+  failed_items: number;
+  status: string;
+  created_at: string;
+}
+
+export interface BotStatusOverviewResponse {
+  success: boolean;
+  server_now_utc: string;
+  bots: BotScheduleStatusItem[];
+  rolling_batch: RollingBatchStatusData | null;
+  drafts_awaiting_ai: number;
+  ai_threshold: number;
+  should_trigger_ai: boolean;
+}
+
+export const getBotStatusApi = async (adminToken: string) => {
+  const response = await fetch("/api/admin/ingestion/bot-status", {
+    headers: ingestionHeaders(adminToken),
+    cache: "no-store"
+  });
+  return parseJsonResponse<BotStatusOverviewResponse>(response);
+};
+
+export const postBotControlApi = async (
+  adminToken: string,
+  payload: {
+    action: "configure" | "seal_batch" | "dispatch_github";
+    bot_key?: string;
+    enabled?: boolean;
+    cadence_seconds?: number;
+    threshold_trigger?: number;
+    reset_next_run?: boolean;
+    batch_id?: string;
+    mode?: "ai_only" | "watchdog_only";
+  }
+) => {
+  const response = await fetch("/api/admin/ingestion/bot-status", {
+    method: "POST",
+    headers: ingestionHeaders(adminToken, "application/json"),
+    body: JSON.stringify(payload),
+    cache: "no-store"
+  });
+  return response.json() as Promise<{ success: boolean; error?: string; configured?: boolean; rolling_batch?: RollingBatchStatusData | null }>;
+};

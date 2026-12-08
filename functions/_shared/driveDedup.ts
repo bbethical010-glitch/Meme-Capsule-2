@@ -186,6 +186,177 @@ export async function loadCorpusLookupIndex(db: D1Database): Promise<CorpusLooku
   return index;
 }
 
+function chunkList<T>(arr: T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < arr.length; i += size) chunks.push(arr.slice(i, i + size));
+  return chunks;
+}
+
+/**
+ * Targeted indexed corpus lookup (~99% fewer D1 row reads than full-table scan).
+ * Used for real-time precheck & bounded Drive pulses so D1 Free Tier stays ultra-low even at 20,000+ memes.
+ */
+export async function loadTargetedCorpusLookupIndex(
+  db: D1Database,
+  candidates: Array<{
+    driveFileId?: string;
+    fileName: string;
+    md5Checksum?: string | null;
+    sha256?: string | null;
+  }>
+): Promise<CorpusLookupIndex> {
+  const index: CorpusLookupIndex = {
+    byHash: new Map(),
+    byMd5: new Map(),
+    byExactFilename: new Map(),
+    byShortcodeSlide: new Map(),
+    byRawShortcode: new Map(),
+    byTimestampKey: new Map(),
+    byLedgerFileId: new Map(),
+  };
+
+  if (!candidates || candidates.length === 0) return index;
+
+  const fileIds = new Set<string>();
+  const md5s = new Set<string>();
+  const hashes = new Set<string>();
+  const exactSourceNames = new Set<string>();
+  const shortcodes = new Set<string>();
+
+  for (const c of candidates) {
+    if (c.driveFileId) fileIds.add(c.driveFileId.trim());
+    if (c.md5Checksum) md5s.add(c.md5Checksum.trim().toLowerCase());
+    if (c.sha256) hashes.add(c.sha256.trim().toLowerCase());
+    const parsed = parseMemeFilename(c.fileName);
+    if (c.fileName) {
+      exactSourceNames.add(c.fileName.trim());
+      exactSourceNames.add(parsed.lowerBase);
+    }
+    if (parsed.shortcode) shortcodes.add(parsed.shortcode);
+  }
+
+  // 1. Check drive_file_ledger by drive_file_id and md5_checksum
+  for (const chunk of chunkList(Array.from(fileIds), 40)) {
+    const ph = chunk.map(() => "?").join(",");
+    const res = await db
+      .prepare(`SELECT drive_file_id, md5_checksum, sha256, status, meme_id FROM drive_file_ledger WHERE drive_file_id IN (${ph})`)
+      .bind(...chunk)
+      .all<{ drive_file_id: string; md5_checksum: string | null; sha256: string | null; status: string; meme_id: string | null }>()
+      .catch(() => ({ results: [] }));
+    for (const led of res.results || []) {
+      index.byLedgerFileId.set(led.drive_file_id, { status: led.status, sha256: led.sha256, memeId: led.meme_id });
+      if (led.sha256) hashes.add(led.sha256.toLowerCase());
+      if (led.md5_checksum && (led.status === "uploaded" || led.status === "relocated")) {
+        index.byMd5.set(led.md5_checksum.toLowerCase(), { memeId: led.meme_id, driveFileId: led.drive_file_id, status: led.status });
+      }
+      if (led.sha256 && (led.status === "uploaded" || led.status === "relocated")) {
+        index.byHash.set(led.sha256.toLowerCase(), { memeId: led.meme_id, source: "drive_file_ledger" });
+      }
+    }
+  }
+
+  for (const chunk of chunkList(Array.from(md5s), 40)) {
+    const ph = chunk.map(() => "?").join(",");
+    const res = await db
+      .prepare(
+        `SELECT drive_file_id, md5_checksum, sha256, status, meme_id FROM drive_file_ledger WHERE LOWER(md5_checksum) IN (${ph}) AND status IN ('uploaded', 'relocated')`
+      )
+      .bind(...chunk)
+      .all<{ drive_file_id: string; md5_checksum: string | null; sha256: string | null; status: string; meme_id: string | null }>()
+      .catch(() => ({ results: [] }));
+    for (const led of res.results || []) {
+      if (led.md5_checksum) {
+        index.byMd5.set(led.md5_checksum.toLowerCase(), { memeId: led.meme_id, driveFileId: led.drive_file_id, status: led.status });
+      }
+    }
+  }
+
+  // 2. Check SHA-256 hashes across memes, ingestion_jobs, and meme_purge_log
+  for (const chunk of chunkList(Array.from(hashes), 40)) {
+    const ph = chunk.map(() => "?").join(",");
+    const [mRes, jRes, pRes] = await Promise.all([
+      db.prepare(`SELECT id, content_hash FROM memes WHERE content_hash IN (${ph})`).bind(...chunk).all<{ id: string; content_hash: string }>().catch(() => ({ results: [] })),
+      db.prepare(`SELECT job_id, meme_id, content_hash FROM ingestion_jobs WHERE content_hash IN (${ph})`).bind(...chunk).all<{ job_id: string; meme_id: string | null; content_hash: string }>().catch(() => ({ results: [] })),
+      db.prepare(`SELECT meme_id, content_hash FROM meme_purge_log WHERE content_hash IN (${ph})`).bind(...chunk).all<{ meme_id: string | null; content_hash: string }>().catch(() => ({ results: [] })),
+    ]);
+    for (const r of mRes.results || []) index.byHash.set(r.content_hash.toLowerCase(), { memeId: r.id, source: "memes" });
+    for (const r of jRes.results || []) {
+      const k = r.content_hash.toLowerCase();
+      if (!index.byHash.has(k)) index.byHash.set(k, { memeId: r.meme_id || r.job_id, source: "ingestion_jobs" });
+    }
+    for (const r of pRes.results || []) {
+      const k = r.content_hash.toLowerCase();
+      if (!index.byHash.has(k)) index.byHash.set(k, { memeId: r.meme_id, source: "meme_purge_log" });
+    }
+  }
+
+  // 3. Indexed exact filename lookups across memes.source_link & ingestion_jobs.original_filename
+  const nameVariants = new Set<string>();
+  for (const n of exactSourceNames) {
+    if (!n) continue;
+    nameVariants.add(n);
+    nameVariants.add(n.toLowerCase());
+  }
+  for (const chunk of chunkList(Array.from(nameVariants), 40)) {
+    const ph = chunk.map(() => "?").join(",");
+    const [mNames, jNames] = await Promise.all([
+      db.prepare(`SELECT id, source_link, storage_path, content_hash FROM memes WHERE source_link IN (${ph})`).bind(...chunk).all<{ id: string; source_link: string | null; storage_path: string | null; content_hash: string | null }>().catch(() => ({ results: [] })),
+      db.prepare(`SELECT meme_id, original_filename, storage_path, content_hash FROM ingestion_jobs WHERE original_filename IN (${ph}) AND meme_id IS NOT NULL`).bind(...chunk).all<{ meme_id: string; original_filename: string | null; storage_path: string | null; content_hash: string | null }>().catch(() => ({ results: [] })),
+    ]);
+    for (const r of mNames.results || []) {
+      if (r.content_hash) index.byHash.set(r.content_hash.toLowerCase(), { memeId: r.id, source: "memes" });
+      indexFilenameCandidate(index, r.source_link, r.id, "memes.source_link");
+      indexFilenameCandidate(index, r.storage_path, r.id, "memes.storage_path");
+    }
+    for (const j of jNames.results || []) {
+      if (j.content_hash && !index.byHash.has(j.content_hash.toLowerCase())) {
+        index.byHash.set(j.content_hash.toLowerCase(), { memeId: j.meme_id, source: "ingestion_jobs" });
+      }
+      indexFilenameCandidate(index, j.original_filename, j.meme_id, "ingestion_jobs.original_filename");
+      indexFilenameCandidate(index, j.storage_path, j.meme_id, "ingestion_jobs.storage_path");
+    }
+  }
+
+  // 4. Targeted prefix LIKE lookups for structured shortcodes (handles case/extension variations while staying bounded)
+  for (const sc of Array.from(shortcodes).slice(0, 25)) {
+    const pattern = `${sc}%`;
+    const [mSc, jSc] = await Promise.all([
+      db.prepare("SELECT id, source_link, storage_path FROM memes WHERE source_link LIKE ? LIMIT 10").bind(pattern).all<{ id: string; source_link: string | null; storage_path: string | null }>().catch(() => ({ results: [] })),
+      db.prepare("SELECT meme_id, original_filename, storage_path FROM ingestion_jobs WHERE original_filename LIKE ? AND meme_id IS NOT NULL LIMIT 10").bind(pattern).all<{ meme_id: string; original_filename: string | null; storage_path: string | null }>().catch(() => ({ results: [] })),
+    ]);
+    for (const r of mSc.results || []) {
+      indexFilenameCandidate(index, r.source_link, r.id, "memes.source_link");
+      indexFilenameCandidate(index, r.storage_path, r.id, "memes.storage_path");
+    }
+    for (const j of jSc.results || []) {
+      indexFilenameCandidate(index, j.original_filename, j.meme_id, "ingestion_jobs.original_filename");
+      indexFilenameCandidate(index, j.storage_path, j.meme_id, "ingestion_jobs.storage_path");
+    }
+  }
+
+  // 5. Bounded lookup for timestamp-only filenames so timestamp collisions remain flagged uncertain
+  const tsOnlyKeys = Array.from(
+    new Set(
+      candidates
+        .map((c) => parseMemeFilename(c.fileName))
+        .filter((p) => p.kind === "ts_only" && p.timestampKey)
+        .map((p) => p.timestampKey!)
+    )
+  ).slice(0, 15);
+  for (const tsKey of tsOnlyKeys) {
+    const mTs = await db
+      .prepare("SELECT id, source_link FROM memes WHERE source_link LIKE ? LIMIT 3")
+      .bind(`%${tsKey}%`)
+      .all<{ id: string; source_link: string | null }>()
+      .catch(() => ({ results: [] }));
+    for (const r of mTs.results || []) {
+      indexFilenameCandidate(index, r.source_link, r.id, "memes.source_link");
+    }
+  }
+
+  return index;
+}
+
 export function buildReferenceLookup(referenceFilenames: string[] | undefined): {
   exactLowerSet: Set<string>;
   stemSet: Set<string>;

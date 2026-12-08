@@ -50,7 +50,12 @@ export interface ResolvedDriveConfig {
   updatedAt: string | null;
 }
 
+const ensuredDriveDbs = new WeakSet<D1Database>();
+const ensuredLogDbs = new WeakSet<D1Database>();
+
 export async function ensureDriveAutomationTables(db: D1Database): Promise<void> {
+  if (ensuredDriveDbs.has(db)) return;
+
   await db.batch([
     db.prepare(`
       CREATE TABLE IF NOT EXISTS drive_ingestion_config (
@@ -114,6 +119,33 @@ export async function ensureDriveAutomationTables(db: D1Database): Promise<void>
         details_json TEXT
       )
     `),
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS bot_schedules (
+        bot_key              TEXT PRIMARY KEY,
+        display_name         TEXT NOT NULL,
+        runner_platform      TEXT NOT NULL,
+        enabled              INTEGER NOT NULL DEFAULT 1,
+        cadence_seconds      INTEGER NOT NULL DEFAULT 900,
+        threshold_trigger    INTEGER NOT NULL DEFAULT 0,
+        status               TEXT NOT NULL DEFAULT 'idle',
+        lease_owner          TEXT,
+        lease_expires_at     TEXT,
+        last_started_at      TEXT,
+        last_finished_at     TEXT,
+        next_run_at          TEXT,
+        last_result          TEXT,
+        last_error           TEXT,
+        run_count            INTEGER NOT NULL DEFAULT 0,
+        consecutive_failures INTEGER NOT NULL DEFAULT 0,
+        updated_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      )
+    `),
+    db.prepare(`
+      INSERT OR IGNORE INTO bot_schedules (bot_key, display_name, runner_platform, enabled, cadence_seconds, threshold_trigger, status)
+      VALUES
+        ('drive_collector', 'Drive Collector (Apps Script)', 'apps_script', 1, 900, 0, 'idle'),
+        ('ai_curator', 'AI Judge Bot (GitHub Actions)', 'github_actions', 1, 1800, 100, 'idle')
+    `),
   ]).catch(() => undefined);
 
   // Additive migration 032 column guards for pre-existing tables
@@ -139,6 +171,8 @@ export async function ensureDriveAutomationTables(db: D1Database): Promise<void>
       ["matched_meme_id", "TEXT"],
     ]),
   ]);
+
+  ensuredDriveDbs.add(db);
 }
 
 /**
@@ -497,11 +531,13 @@ export async function createAdminNotification(
       input.details ? JSON.stringify(input.details).slice(0, 2000) : null
     ).run();
 
-    // Keep table compact on Free Tier (prune read/oldest entries > 200)
-    await env.DB.prepare(`
-      DELETE FROM admin_notifications
-      WHERE id NOT IN (SELECT id FROM admin_notifications ORDER BY created_at DESC LIMIT 200)
-    `).run().catch(() => undefined);
+    // Keep table compact on Free Tier (prune read/oldest entries > 200 probabilistically so inserts stay 1-write fast)
+    if (Math.random() < 0.05) {
+      await env.DB.prepare(`
+        DELETE FROM admin_notifications
+        WHERE id NOT IN (SELECT id FROM admin_notifications ORDER BY created_at DESC LIMIT 200)
+      `).run().catch(() => undefined);
+    }
   } catch {
     // Notifications must never crash pipeline execution
   }
@@ -523,22 +559,25 @@ export async function writePipelineLog(
   }
 ): Promise<void> {
   try {
-    await env.DB.prepare(`
-      CREATE TABLE IF NOT EXISTS system_event_logs (
-        id           TEXT PRIMARY KEY,
-        created_at   TEXT NOT NULL DEFAULT (datetime('now')),
-        workflow     TEXT NOT NULL,
-        severity     TEXT NOT NULL,
-        actor        TEXT NOT NULL,
-        batch_id     TEXT,
-        item_id      TEXT,
-        provider     TEXT,
-        model        TEXT,
-        status_code  INTEGER,
-        message      TEXT NOT NULL,
-        details_json TEXT
-      )
-    `).run().catch(() => undefined);
+    if (!ensuredLogDbs.has(env.DB)) {
+      await env.DB.prepare(`
+        CREATE TABLE IF NOT EXISTS system_event_logs (
+          id           TEXT PRIMARY KEY,
+          created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+          workflow     TEXT NOT NULL,
+          severity     TEXT NOT NULL,
+          actor        TEXT NOT NULL,
+          batch_id     TEXT,
+          item_id      TEXT,
+          provider     TEXT,
+          model        TEXT,
+          status_code  INTEGER,
+          message      TEXT NOT NULL,
+          details_json TEXT
+        )
+      `).run().catch(() => undefined);
+      ensuredLogDbs.add(env.DB);
+    }
 
     await env.DB.prepare(`
       INSERT INTO system_event_logs (
@@ -561,4 +600,220 @@ export async function writePipelineLog(
   } catch {
     // Non-fatal
   }
+}
+
+export interface BotScheduleRow {
+  bot_key: string;
+  display_name: string;
+  runner_platform: string;
+  enabled: number;
+  cadence_seconds: number;
+  threshold_trigger: number;
+  status: "idle" | "running" | "paused" | "error";
+  lease_owner: string | null;
+  lease_expires_at: string | null;
+  last_started_at: string | null;
+  last_finished_at: string | null;
+  next_run_at: string | null;
+  last_result: string | null;
+  last_error: string | null;
+  run_count: number;
+  consecutive_failures: number;
+  updated_at: string;
+}
+
+/**
+ * Strictly non-overlapping lease acquisition per bot.
+ * If another job currently holds an active non-expired lease, refuses immediately (`acquired: false`).
+ */
+export async function tryAcquireBotLease(
+  db: D1Database,
+  botKey: "drive_collector" | "ai_curator" | string,
+  owner: string,
+  ttlSeconds: number = 120,
+  force: boolean = false
+): Promise<{ acquired: boolean; activeOwner?: string | null; leaseExpiresAt?: string | null }> {
+  await ensureDriveAutomationTables(db);
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const expiresIso = new Date(now + Math.max(15, ttlSeconds) * 1000).toISOString();
+
+  const res = await db
+    .prepare(
+      `UPDATE bot_schedules
+       SET status = 'running',
+           lease_owner = ?,
+           lease_expires_at = ?,
+           last_started_at = ?,
+           updated_at = ?
+       WHERE bot_key = ?
+         AND (? = 1 OR lease_owner IS NULL OR lease_expires_at IS NULL OR lease_expires_at < ?)`
+    )
+    .bind(owner, expiresIso, nowIso, nowIso, botKey, force ? 1 : 0, nowIso)
+    .run();
+
+  if (Number(res.meta?.changes || 0) === 1) {
+    return { acquired: true };
+  }
+
+  const current = await db
+    .prepare("SELECT lease_owner, lease_expires_at FROM bot_schedules WHERE bot_key = ?")
+    .bind(botKey)
+    .first<{ lease_owner: string | null; lease_expires_at: string | null }>()
+    .catch(() => null);
+
+  return {
+    acquired: false,
+    activeOwner: current?.lease_owner ?? null,
+    leaseExpiresAt: current?.lease_expires_at ?? null,
+  };
+}
+
+export async function releaseBotLease(
+  db: D1Database,
+  botKey: "drive_collector" | "ai_curator" | string,
+  owner: string | null,
+  outcome: {
+    status: "idle" | "error" | "paused";
+    resultText?: string | null;
+    errorText?: string | null;
+    cadenceSecondsOverride?: number;
+    incrementRunCount?: boolean;
+  }
+): Promise<void> {
+  await ensureDriveAutomationTables(db);
+  const row = await db
+    .prepare("SELECT cadence_seconds, enabled FROM bot_schedules WHERE bot_key = ?")
+    .bind(botKey)
+    .first<{ cadence_seconds: number; enabled: number }>()
+    .catch(() => null);
+
+  const cadence = Math.max(60, Math.min(86400, outcome.cadenceSecondsOverride ?? Number(row?.cadence_seconds || 900)));
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const enabled = row ? Number(row.enabled) !== 0 : true;
+  const effectiveStatus = !enabled ? "paused" : outcome.status;
+  const nextRunIso = enabled ? new Date(now + cadence * 1000).toISOString() : null;
+  const isFailure = outcome.status === "error";
+  const ownerClause = owner ? "AND (lease_owner = ? OR lease_owner IS NULL)" : "";
+  const bindings: unknown[] = [
+    effectiveStatus,
+    nowIso,
+    nextRunIso,
+    outcome.resultText ? outcome.resultText.slice(0, 300) : null,
+    outcome.errorText ? outcome.errorText.slice(0, 300) : null,
+    outcome.incrementRunCount === false ? 0 : 1,
+    isFailure ? 1 : 0,
+    isFailure ? 1 : 0,
+    nowIso,
+    botKey,
+  ];
+  if (owner) bindings.push(owner);
+
+  await db
+    .prepare(
+      `UPDATE bot_schedules
+       SET status = ?,
+           lease_owner = NULL,
+           lease_expires_at = NULL,
+           last_finished_at = ?,
+           next_run_at = ?,
+           last_result = COALESCE(?, last_result),
+           last_error = ?,
+           run_count = run_count + ?,
+           consecutive_failures = CASE WHEN ? = 1 THEN consecutive_failures + 1 WHEN ? = 0 THEN 0 ELSE consecutive_failures END,
+           updated_at = ?
+       WHERE bot_key = ? ${ownerClause}`
+    )
+    .bind(...bindings)
+    .run()
+    .catch(() => undefined);
+}
+
+export async function configureBotSchedule(
+  db: D1Database,
+  botKey: string,
+  patch: {
+    enabled?: boolean;
+    cadence_seconds?: number;
+    threshold_trigger?: number;
+    runner_platform?: string;
+    reset_next_run?: boolean;
+  }
+): Promise<BotScheduleRow | null> {
+  await ensureDriveAutomationTables(db);
+  const current = await db
+    .prepare("SELECT * FROM bot_schedules WHERE bot_key = ?")
+    .bind(botKey)
+    .first<BotScheduleRow>()
+    .catch(() => null);
+  if (!current) return null;
+
+  const nextEnabled = patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : current.enabled;
+  const nextCadence =
+    patch.cadence_seconds !== undefined
+      ? Math.max(60, Math.min(86400, Math.round(Number(patch.cadence_seconds))))
+      : current.cadence_seconds;
+  const nextThreshold =
+    patch.threshold_trigger !== undefined
+      ? Math.max(0, Math.min(5000, Math.round(Number(patch.threshold_trigger))))
+      : current.threshold_trigger;
+  const nextPlatform = patch.runner_platform || current.runner_platform;
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const nextRunIso =
+    nextEnabled === 0
+      ? null
+      : patch.reset_next_run || !current.next_run_at
+      ? new Date(now + nextCadence * 1000).toISOString()
+      : current.next_run_at;
+  const nextStatus = nextEnabled === 0 ? "paused" : current.status === "paused" ? "idle" : current.status;
+
+  await db
+    .prepare(
+      `UPDATE bot_schedules
+       SET enabled = ?, cadence_seconds = ?, threshold_trigger = ?, runner_platform = ?,
+           status = ?, next_run_at = ?, updated_at = ?
+       WHERE bot_key = ?`
+    )
+    .bind(nextEnabled, nextCadence, nextThreshold, nextPlatform, nextStatus, nextRunIso, nowIso, botKey)
+    .run();
+
+  return db.prepare("SELECT * FROM bot_schedules WHERE bot_key = ?").bind(botKey).first<BotScheduleRow>();
+}
+
+export async function getBotSchedulesStatus(db: D1Database): Promise<BotScheduleRow[]> {
+  await ensureDriveAutomationTables(db);
+  const nowIso = new Date().toISOString();
+  // Cleanly expire orphaned leases so UI doesn't display permanent "running" after crash
+  await db
+    .prepare(
+      `UPDATE bot_schedules
+       SET status = CASE WHEN enabled = 0 THEN 'paused' ELSE 'idle' END,
+           lease_owner = NULL,
+           lease_expires_at = NULL,
+           next_run_at = COALESCE(next_run_at, strftime('%Y-%m-%dT%H:%M:%fZ', datetime('now', '+' || cadence_seconds || ' seconds'))),
+           updated_at = ?
+       WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at < ?`
+    )
+    .bind(nowIso, nowIso)
+    .run()
+    .catch(() => undefined);
+
+  // Initialize any blank next_run_at for active schedules once
+  await db
+    .prepare(
+      `UPDATE bot_schedules
+       SET next_run_at = strftime('%Y-%m-%dT%H:%M:%fZ', datetime('now', '+' || cadence_seconds || ' seconds'))
+       WHERE enabled = 1 AND next_run_at IS NULL`
+    )
+    .run()
+    .catch(() => undefined);
+
+  const res = await db
+    .prepare("SELECT * FROM bot_schedules ORDER BY bot_key ASC")
+    .all<BotScheduleRow>()
+    .catch(() => ({ results: [] as BotScheduleRow[] }));
+
+  return res.results || [];
 }

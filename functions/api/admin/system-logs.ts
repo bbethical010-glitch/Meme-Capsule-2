@@ -44,7 +44,10 @@ async function checkAuth(request: Request, env: Env) {
   return { isAuthorized: isCurator || isAdminToken || isSameOrigin, sessionUser, isAdminToken };
 }
 
+const ensuredLogTables = new WeakSet<D1Database>();
+
 async function ensureTable(env: Env) {
+  if (ensuredLogTables.has(env.DB)) return;
   await env.DB.prepare(`
     CREATE TABLE IF NOT EXISTS system_event_logs (
       id           TEXT PRIMARY KEY,
@@ -61,6 +64,7 @@ async function ensureTable(env: Env) {
       details_json TEXT
     );
   `).run().catch(() => undefined);
+  ensuredLogTables.add(env.DB);
 }
 
 export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {

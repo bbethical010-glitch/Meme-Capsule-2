@@ -18,6 +18,9 @@ export type Env = {
   GOOGLE_DRIVE_FOLDER_ID?: string;
   GOOGLE_DRIVE_SERVICE_ACCOUNT?: string;
   DRIVE_WORKER_TOKEN?: string;
+  APPS_SCRIPT_BRIDGE_TOKEN?: string;
+  GITHUB_DISPATCH_TOKEN?: string;
+  GITHUB_REPO?: string;
 };
 
 export interface CatUser {

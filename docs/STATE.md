@@ -15,7 +15,20 @@ updated: 2026-12-07
 
 This repository serves as the **Serverless Edge Backend, Multi-Judge Curation Engine, Moderation Hub, and Administration Portal** for the Meme Capsule ecosystem. It is deployed on Cloudflare Pages at `https://meme-capsule-eww.pages.dev`.
 
-### Latest Implementation (Multi-Folder Drive Control, Duplicate Safety Checker & Clear 403 Diagnostics):
+### Latest Implementation (Apps Script + GitHub Actions Autonomy, Rolling 1,000-Meme Batches & Live Bot Countdowns):
+1. **Database Schema & Free-Tier Index Optimization (`d1/migrations/033_bot_schedules_and_rolling_batches.sql`, `functions/_shared/rollingBatch.ts`)**:
+   - Added `batch_kind`, `max_items` (`1000`), and `batch_sealed` to `ingestion_batches`, plus `bot_schedules` for per-bot lease locking (`drive_collector`, `ai_curator`) and live next-run countdown timestamps.
+   - Added read-reduction indexes (`idx_memes_source_link`, `idx_memes_corpus_draft_queue`, `idx_ingestion_jobs_orig_filename`, `idx_ingestion_jobs_meme_id`, `idx_meme_purge_log_content_hash`, `idx_ingestion_ai_eval_judge_state`) and `WeakSet<D1Database>` DDL guards across `driveConfig.ts` and `system-logs.ts`.
+   - `claimRollingBatchSlot()` atomically assigns validated uploads into the oldest open `rolling_drive` batch up to `1,000` memes across any span of hours/days, spilling `#1,001` cleanly into Batch #Next (with optional Admin **Seal Early**).
+2. **Zero-GCP Apps Script Bridge & GitHub Actions AI Curator (`drive-bridge.ts`, `bot-status.ts`, `scripts/apps-script/meme-capsule-drive-sync.gs`, `.github/workflows/autonomous-curator.yml`)**:
+   - Implemented `POST /api/admin/ingestion/drive-bridge` (`precheck` via targeted indexed lookup reading ~15–60 rows instead of full-table scans, `upload_one` with magic-byte/SHA-256/`meme_purge_log` validation before claiming R2/batch slots, `confirm_relocated`, and `report_error`).
+   - Implemented `GET / POST /api/admin/ingestion/bot-status` enforcing strictly non-overlapping bot leases (`409 busy` guard) and tracking `server_now_utc` + `next_run_at`.
+   - Optimized `aiVisionEvaluator.ts` to cache decrypted Judge 4 presets once per pulse, skip redundant `COUNT(*)` scans when drained, and batch post-AI D1 writes cleanly while still halting strictly at `corpus_status = 'archive'` for Human Judges.
+3. **Live Per-Bot Countdowns & Deferred Backlog (`src/admin/DriveAutomationPanel.tsx`, `docs/FUTURE_ENHANCEMENTS_AND_SCALING_BACKLOG.md`)**:
+   - Added live `1s` local countdown timers (`MM:SS` / `HH:MM:SS`) synced to `server_now_utc` (zero per-second API polling), Active Rolling Batch slot meter (`X / 1,000`), Apps Script + GitHub quick setup checklist, and threshold configuration (`100` Drafts).
+   - Captured future capacity & feature ideas in dedicated [FUTURE_ENHANCEMENTS_AND_SCALING_BACKLOG.md](./FUTURE_ENHANCEMENTS_AND_SCALING_BACKLOG.md).
+
+### Earlier Implementation (Multi-Folder Drive Control, Duplicate Safety Checker & Clear 403 Diagnostics):
 1. **Multi-Folder Source Configuration & Migration 032 (`d1/migrations/032_drive_multi_folder_and_dedup.sql`, `functions/_shared/driveConfig.ts`)**:
    - Extended `drive_ingestion_config` (`extra_folder_ids`, `scan_subfolders`) and `drive_file_ledger` (`match_confidence`, `match_reason`, `matched_meme_id`) cleanly on live D1.
    - Added `parseMemeFilename()` to preserve underscore shortcodes and carousel slide suffixes (`_1`, `_2`, ...) separately from inherently ambiguous timestamp-only filenames.

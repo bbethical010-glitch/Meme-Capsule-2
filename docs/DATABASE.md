@@ -304,13 +304,17 @@ Routes:
   attempt for an uploaded item.
 - `POST /api/admin/ingestion/retry`: resets only selected failed items.
 - `GET / PUT / POST /api/admin/ingestion/drive-config`: stores Google Drive primary folder ID, optional extra subfolder IDs (`extra_folder_ids`), subfolder scan toggle (`scan_subfolders`), duplicate handling, cadence, optional encrypted service account, and tests folder write access across all configured source folders.
+- `POST /api/admin/ingestion/drive-bridge`: Apps Script ingestion bridge supporting targeted indexed `precheck`, binary `upload_one` (size/magic-byte/SHA-256/`meme_purge_log` check before R2 write & rolling 1,000-meme batch assignment), `confirm_relocated`, and `report_error`.
+- `GET / POST /api/admin/ingestion/bot-status`: returns live `bot_schedules` (`next_run_at`, `cadence_seconds`, `status`), `rolling_batch` slot usage (`X / 1000`), and `drafts_awaiting_ai`; handles non-overlapping `acquire_lease`, `heartbeat`, `configure`, `seal_batch`, and optional `dispatch_github`.
 - `POST /api/admin/ingestion/drive-dedup`: read-safe duplicate verification and cleanup (`offline_reference_check`, `dry_run`, bounded `hash_check_uncertain`, and `move_confirmed` for strictly confirmed duplicates only).
 - `GET / POST /api/admin/ingestion/drive-cron`: executes one Free-Tier bounded multi-bot Google Drive → R2 → Draft → AI Judge → Archive pulse.
 - `GET / POST /api/admin/ingestion/drive-notifications`: lists and marks read persistent pipeline notifications stored in `admin_notifications`.
 
-### Migration 031 & 032 Additions (`drive_ingestion_config`, `drive_file_ledger`, `admin_notifications`)
+### Migration 031, 032 & 033 Additions (`drive_ingestion_config`, `drive_file_ledger`, `admin_notifications`, `bot_schedules`)
 - `drive_ingestion_config`: singleton configuration (`id = 'default'`) holding `folder_id`, `extra_folder_ids`, `scan_subfolders`, `_Uploaded_Memes` / `_Duplicates_Skipped` subfolder IDs, `duplicate_action`, `enabled`, `cadence_minutes`, `ai_auto_review`, `ai_fallback_enabled`, optional AES-256 `encrypted_service_account`, and distributed lease columns.
-- `drive_file_ledger`: per-file Google Drive tracking (`drive_file_id`, `shortcode`, `md5_checksum`, `sha256`, `status`: `discovered | uploaded | relocated | duplicate | rejected | verified_new_candidate | error`, `meme_id`, `job_id`, `batch_id`, `relocated_folder`, `match_confidence`, `match_reason`, `matched_meme_id`).
+- `drive_file_ledger`: per-file Google Drive tracking (`drive_file_id`, `shortcode`, `md5_checksum`, `sha256`, `status`: `discovered | uploaded | relocated | duplicate | rejected | error`, `meme_id`, `job_id`, `batch_id`, `relocated_folder`, `match_confidence`, `match_reason`, `matched_meme_id`).
+- `bot_schedules`: per-bot heartbeat, exclusive lease lock (`lease_owner`, `lease_expires_at`), cadence (`900s` Apps Script / `1800s` GitHub Actions), threshold trigger (`100` Drafts), and `next_run_at` countdown telemetry.
+- `ingestion_batches` extensions (`033`): `batch_kind` (`standard | rolling_drive`), `max_items` (`1000`), and `batch_sealed` (`0/1`), plus 6 D1 read-optimization indexes across `memes`, `ingestion_jobs`, `meme_purge_log`, and `ingestion_ai_evaluations`.
 - `admin_notifications`: unread/read Admin alerts (`severity`: `success | info | warning | error | fatal`, `category`, `title`, `message`, `batch_id`).
 
 ## Report moderation

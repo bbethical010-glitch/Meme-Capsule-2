@@ -9,6 +9,8 @@ import {
   extractDriveFolderIds,
   extractStructuredShortcode,
   loadDriveConfig,
+  releaseBotLease,
+  tryAcquireBotLease,
   writePipelineLog,
   type ResolvedDriveConfig,
 } from "./driveConfig";
@@ -16,8 +18,10 @@ import {
   buildReferenceLookup,
   classifyDriveCandidate,
   loadCorpusLookupIndex,
+  loadTargetedCorpusLookupIndex,
   type DuplicateMatchDecision,
 } from "./driveDedup";
+import { claimRollingBatchSlot, releaseRollingBatchSlot } from "./rollingBatch";
 
 export interface DriveFileSummary {
   id: string;
@@ -531,6 +535,7 @@ export async function runAutonomousDrivePulse(
     maxFiles?: number;
     maxAi?: number;
     force?: boolean;
+    lockOwner?: string;
   } = {}
 ): Promise<DrivePulseResult> {
   const logs: DrivePulseStepLog[] = [];
@@ -592,38 +597,54 @@ export async function runAutonomousDrivePulse(
     };
   }
 
-  // Acquire exclusive distributed lease (Watchdog anti-overlap lock)
+  // Acquire exclusive distributed lease per active bot phase
   const leaseOwner = `pulse-${crypto.randomUUID().slice(0, 8)}`;
   const nowIso = new Date().toISOString();
   const leaseExpires = new Date(Date.now() + LEASE_TTL_MS).toISOString();
-  const lockRes = await env.DB.prepare(`
-    UPDATE drive_ingestion_config
-    SET lease_owner = ?, lease_expires_at = ?, updated_at = ?
-    WHERE id = 'default'
-      AND (lease_owner IS NULL OR lease_expires_at IS NULL OR lease_expires_at < ? OR ? = 1)
-  `).bind(leaseOwner, leaseExpires, nowIso, nowIso, options.force ? 1 : 0).run();
 
-  if (Number(lockRes.meta?.changes || 0) === 0) {
-    stepLog("watchdogNotifierBot", "Another Drive automation pulse is already active.", "warning");
-    return {
-      success: true,
-      status: "busy",
-      batch_id: null,
-      discovered_in_folder: 0,
-      ingested_count: 0,
-      relocated_count: 0,
-      skipped_duplicates: 0,
-      rejected_count: 0,
-      error_count: 0,
-      ai_reviewed_succeeded: 0,
-      ai_retry_scheduled: 0,
-      ai_failed: 0,
-      remaining_in_folder: 0,
-      remaining_drafts_for_ai: 0,
-      has_more: false,
-      message: "Another automation pulse is already running.",
-      logs,
-    };
+  if (mode !== "ai_only") {
+    const collectorLease = await tryAcquireBotLease(
+      env.DB,
+      "drive_collector",
+      leaseOwner,
+      Math.ceil(LEASE_TTL_MS / 1000),
+      Boolean(options.force)
+    );
+    const lockRes = await env.DB.prepare(`
+      UPDATE drive_ingestion_config
+      SET lease_owner = ?, lease_expires_at = ?, updated_at = ?
+      WHERE id = 'default'
+        AND (lease_owner IS NULL OR lease_expires_at IS NULL OR lease_expires_at < ? OR ? = 1)
+    `).bind(leaseOwner, leaseExpires, nowIso, nowIso, options.force ? 1 : 0).run();
+
+    if (!collectorLease.acquired || Number(lockRes.meta?.changes || 0) === 0) {
+      if (collectorLease.acquired) {
+        await releaseBotLease(env.DB, "drive_collector", leaseOwner, {
+          status: "idle",
+          incrementRunCount: false,
+        });
+      }
+      stepLog("watchdogNotifierBot", "Another Drive collector job is currently running; skipping to prevent overlap.", "warning");
+      return {
+        success: true,
+        status: "busy",
+        batch_id: null,
+        discovered_in_folder: 0,
+        ingested_count: 0,
+        relocated_count: 0,
+        skipped_duplicates: 0,
+        rejected_count: 0,
+        error_count: 0,
+        ai_reviewed_succeeded: 0,
+        ai_retry_scheduled: 0,
+        ai_failed: 0,
+        remaining_in_folder: 0,
+        remaining_drafts_for_ai: 0,
+        has_more: false,
+        message: "Another Drive collector job is already running (overlap prevented).",
+        logs,
+      };
+    }
   }
 
   let batchId: string | null = null;
@@ -769,11 +790,18 @@ export async function runAutonomousDrivePulse(
                 )
               : null;
 
-          // Filter out repeatedly failing files (>=3 attempts) unless force=true so fresh uploads are never starved
-          const existingLedgerRes = await env.DB.prepare(
-            "SELECT drive_file_id, status, attempts FROM drive_file_ledger"
-          ).all<{ drive_file_id: string; status: string; attempts: number }>().catch(() => ({ results: [] as any[] }));
-          const ledgerMeta = new Map((existingLedgerRes.results || []).map((r) => [r.drive_file_id, r]));
+          // Targeted ledger check only for currently discovered Drive IDs (avoids scanning historical relocated rows)
+          const ledgerMeta = new Map<string, { drive_file_id: string; status: string; attempts: number }>();
+          for (let i = 0; i < allCandidates.length; i += 40) {
+            const chunk = allCandidates.slice(i, i + 40).map((f) => f.id);
+            const ph = chunk.map(() => "?").join(",");
+            const res = await env.DB.prepare(
+              `SELECT drive_file_id, status, attempts FROM drive_file_ledger WHERE drive_file_id IN (${ph})`
+            ).bind(...chunk).all<{ drive_file_id: string; status: string; attempts: number }>().catch(() => ({ results: [] as any[] }));
+            for (const row of res.results || []) {
+              ledgerMeta.set(row.drive_file_id, row);
+            }
+          }
 
           const actionableCandidates = allCandidates.filter((f) => {
             const meta = ledgerMeta.get(f.id);
@@ -787,31 +815,17 @@ export async function runAutonomousDrivePulse(
           const slice = actionableCandidates.slice(0, maxFiles);
           remainingInFolder = Math.max(0, actionableCandidates.length - slice.length);
 
-          // Load read-only corpus index once for strict zero-egress pre-dedup checks
-          const corpusIndex = await loadCorpusLookupIndex(env.DB);
+          // Targeted indexed corpus lookup (~99% fewer D1 row reads than full-table scan)
+          const corpusIndex = await loadTargetedCorpusLookupIndex(
+            env.DB,
+            slice.map((f) => ({
+              driveFileId: f.id,
+              fileName: f.name,
+              md5Checksum: f.md5Checksum,
+            }))
+          );
 
-          // Bot 3: Reuse/create one crisp batch for this Drive pulse when files need intake
-          const pulseTag = nowIso.slice(0, 16).replace(/[:T]/g, "-");
-          const batchLabel = `Drive Auto · ${nowIso.slice(5, 16).replace("T", " ")} UTC`;
-
-          const ensureDriveBatch = async (): Promise<string> => {
-            if (batchId) return batchId;
-            batchId = `batch-gdrive-${pulseTag}-${crypto.randomUUID().slice(0, 6)}`;
-            await env.DB.prepare(`
-              INSERT OR IGNORE INTO ingestion_batches (
-                id, idempotency_key, actor_id, actor_name, source, status, total_items, total_bytes, created_at, updated_at
-              ) VALUES (?, ?, 'bot-drive', ?, 'google_drive', 'processing', 0, 0, ?, ?)
-            `).bind(
-              batchId,
-              `gdrive-${batchId}`,
-              batchLabel,
-              nowIso,
-              nowIso
-            ).run();
-            return batchId;
-          };
-
-          let batchBytes = 0;
+          const touchedBatchIds = new Set<string>();
 
           for (const file of slice) {
             const sourceFolderId = file.parentFolderId || primaryRoot;
@@ -934,6 +948,8 @@ export async function runAutonomousDrivePulse(
 
             // Stream bytes & run Bot 2 Level 2 + Bot 3 R2 + intakeMeme + Bot 4 Relocate
             let tempR2Path: string | null = null;
+            let claimedBatchId: string | null = null;
+            let claimedBytes = 0;
             let didCreateMeme = false;
             try {
               const dlRes = await fetch(
@@ -960,7 +976,13 @@ export async function runAutonomousDrivePulse(
                 ? cleanBase
                 : `${cleanBase}${MIME_BY_EXT[sniffedMime] || ".jpg"}`;
 
-              const activeBatchId = await ensureDriveBatch();
+              // Claim slot in open rolling batch (up to 1,000 items across hours/days)
+              const slot = await claimRollingBatchSlot(env.DB, "bot-drive", bytes.byteLength);
+              const activeBatchId = slot.batchId;
+              claimedBatchId = activeBatchId;
+              claimedBytes = bytes.byteLength;
+              batchId = activeBatchId;
+              touchedBatchIds.add(activeBatchId);
               tempR2Path = `ingestion/${activeBatchId}/${sha256.slice(0, 16)}-${safeFilename}`;
 
               await env.MEMES_BUCKET.put(tempR2Path, bytes, {
@@ -988,6 +1010,7 @@ export async function runAutonomousDrivePulse(
               });
 
               if (!intake.ok) {
+                await releaseRollingBatchSlot(env.DB, activeBatchId, bytes.byteLength);
                 await env.MEMES_BUCKET.delete(tempR2Path).catch(() => undefined);
                 const isDup =
                   intake.rejectReason === "duplicate" ||
@@ -1047,7 +1070,6 @@ export async function runAutonomousDrivePulse(
 
               didCreateMeme = true;
               ingestedCount++;
-              batchBytes += bytes.byteLength;
 
               stepLog(
                 "storageBatchPackerBot",
@@ -1102,6 +1124,9 @@ export async function runAutonomousDrivePulse(
               ).run();
             } catch (fileErr) {
               errorCount++;
+              if (claimedBatchId && !didCreateMeme) {
+                await releaseRollingBatchSlot(env.DB, claimedBatchId, claimedBytes);
+              }
               if (tempR2Path && !didCreateMeme) {
                 await env.MEMES_BUCKET.delete(tempR2Path).catch(() => undefined);
               }
@@ -1129,13 +1154,8 @@ export async function runAutonomousDrivePulse(
             }
           }
 
-          if (batchId) {
-            await env.DB.prepare(`
-              UPDATE ingestion_batches
-              SET total_items = ?, total_bytes = ?, updated_at = ?
-              WHERE id = ?
-            `).bind(ingestedCount, batchBytes, new Date().toISOString(), batchId).run();
-            await refreshBatchStatus(env.DB, batchId).catch(() => undefined);
+          for (const touchedId of touchedBatchIds) {
+            await refreshBatchStatus(env.DB, touchedId).catch(() => undefined);
           }
         }
       }
@@ -1149,7 +1169,30 @@ export async function runAutonomousDrivePulse(
         maxItems: maxAi,
         aiFallbackEnabled: config.aiFallbackEnabled,
         actor: "ai-judge",
+        force: options.force,
+        lockOwner: options.lockOwner,
       });
+      if (aiRes.busy && mode === "ai_only") {
+        return {
+          success: true,
+          status: "busy",
+          batch_id: null,
+          discovered_in_folder: 0,
+          ingested_count: 0,
+          relocated_count: 0,
+          skipped_duplicates: 0,
+          rejected_count: 0,
+          error_count: 0,
+          ai_reviewed_succeeded: 0,
+          ai_retry_scheduled: 0,
+          ai_failed: 0,
+          remaining_in_folder: 0,
+          remaining_drafts_for_ai: 0,
+          has_more: false,
+          message: "Another AI Judge run is already active (overlap prevented).",
+          logs,
+        };
+      }
       aiSucceeded = aiRes.succeeded;
       aiRetryScheduled = aiRes.retry_scheduled;
       aiFailed = aiRes.failed;
@@ -1272,11 +1315,18 @@ export async function runAutonomousDrivePulse(
       logs,
     };
   } finally {
-    await env.DB.prepare(`
-      UPDATE drive_ingestion_config
-      SET lease_owner = NULL, lease_expires_at = NULL
-      WHERE id = 'default' AND lease_owner = ?
-    `).bind(leaseOwner).run().catch(() => undefined);
+    if (mode !== "ai_only") {
+      await releaseBotLease(env.DB, "drive_collector", leaseOwner, {
+        status: errorCount > 0 ? "error" : "idle",
+        resultText: finalMessage,
+        errorText: errorCount > 0 ? finalMessage : null,
+      });
+      await env.DB.prepare(`
+        UPDATE drive_ingestion_config
+        SET lease_owner = NULL, lease_expires_at = NULL
+        WHERE id = 'default' AND lease_owner = ?
+      `).bind(leaseOwner).run().catch(() => undefined);
+    }
   }
 }
 
@@ -1674,7 +1724,7 @@ export async function hashCheckUncertainDriveFiles(
         extractStructuredShortcode(meta.name),
         meta.md5Checksum || null,
         sha256,
-        isConfirmed ? "duplicate" : "verified_new_candidate",
+        isConfirmed ? "duplicate" : "discovered",
         decision.confidence,
         decision.reasonCode,
         decision.matchedMemeId,

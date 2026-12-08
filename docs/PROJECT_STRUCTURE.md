@@ -1581,7 +1581,8 @@ meme application/
 │   │   ├── 029_corpus_restructure.sql
 │   │   ├── 030_notification_delivery_content_snapshots.sql
 │   │   ├── 031_gdrive_autonomy_and_notifications.sql
-│   │   └── 032_drive_multi_folder_and_dedup.sql
+│   │   ├── 032_drive_multi_folder_and_dedup.sql
+│   │   └── 033_bot_schedules_and_rolling_batches.sql
 │   ├── schema.sql                                    # SQLite schema for meme metadata
 │   └── seed.sql
 ├── docs                                              # Dedicated project documentation folder
@@ -1609,6 +1610,7 @@ meme application/
 │   ├── CLOUDFLARE_LIMITS_AND_SCALING_RESEARCH.md
 │   ├── DATABASE.md                                   # Database and storage architecture docs
 │   ├── FORCE_REMOVE_FEATURE.md
+│   ├── FUTURE_ENHANCEMENTS_AND_SCALING_BACKLOG.md
 │   ├── GEMINI.md
 │   ├── majority-consensus-curation-walkthrough.md
 │   ├── MEME_CAPSULE_KNOWLEDGE.md
@@ -1645,6 +1647,7 @@ meme application/
 │   │   ├── ingestion.ts
 │   │   ├── intake.ts
 │   │   ├── liveAnalytics.ts
+│   │   ├── rollingBatch.ts
 │   │   └── pages.ts                                  # Cloudflare Pages type definitions
 │   ├── api                                           # API route handlers
 │   │   ├── admin                                     # Admin dashboard
@@ -1666,6 +1669,8 @@ meme application/
 │   │   │   │   └── summary.ts
 │   │   │   ├── ingestion                             # Durable bulk meme intake API routes
 │   │   │   │   ├── batches.ts                        # Create/read idempotent ingestion batches
+│   │   │   │   ├── bot-status.ts
+│   │   │   │   ├── drive-bridge.ts
 │   │   │   │   ├── drive-config.ts
 │   │   │   │   ├── drive-cron.ts
 │   │   │   │   ├── drive-dedup.ts
@@ -1899,8 +1904,15 @@ meme application/
 │   ├── intakeVerification.test.ts
 │   ├── notificationDeliveryLog.test.ts
 │   ├── pipelineAuditFixes.test.ts
-│   ├── randomMemeDelivery.test.ts
-│   └── vault.test.ts
+│   │   ├── randomMemeDelivery.test.ts
+│   │   ├── rollingBatchAndBridge.test.ts
+│   │   └── vault.test.ts
+├── .github
+│   └── workflows
+│       └── autonomous-curator.yml
+├── scripts
+│   └── apps-script
+│       └── meme-capsule-drive-sync.gs
 ├── workers
 │   ├── analyticsAggregator.ts
 │   ├── curationMaintenance.ts

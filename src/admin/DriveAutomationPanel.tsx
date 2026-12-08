@@ -1,11 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  getBotStatusApi,
   getDriveAutomationOverview,
+  postBotControlApi,
   retryDriveErrorsApi,
   runDriveAutomationPulseApi,
   runDriveDedupAuditApi,
   saveDriveAutomationConfig,
   testDriveFolderConnectionApi,
+  type BotScheduleStatusItem,
+  type BotStatusOverviewResponse,
   type DriveAuditResponse,
   type DriveConfigOverviewResponse,
   type DriveFolderScanReport,
@@ -19,6 +23,30 @@ interface DriveAutomationPanelProps {
   onBackendChanged: () => Promise<void> | void;
 }
 
+function formatCountdown(targetIso: string | null, adjustedNowMs: number): string {
+  if (!targetIso) return "--:--";
+  const targetMs = Date.parse(targetIso);
+  if (!Number.isFinite(targetMs)) return "--:--";
+  const diffSec = Math.floor((targetMs - adjustedNowMs) / 1000);
+  if (diffSec <= 0) return "Due now (awaiting tick)";
+  const hrs = Math.floor(diffSec / 3600);
+  const mins = Math.floor((diffSec % 3600) / 60);
+  const secs = diffSec % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return hrs > 0 ? `${pad(hrs)}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+function formatRelativeAgo(iso: string | null, adjustedNowMs: number): string {
+  if (!iso) return "Never run yet";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return iso;
+  const sec = Math.max(0, Math.floor((adjustedNowMs - ms) / 1000));
+  if (sec < 60) return `${sec}s ago`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
+  return `${Math.floor(sec / 86400)}d ago`;
+}
+
 export default function DriveAutomationPanel({
   adminToken,
   backendMode,
@@ -27,14 +55,19 @@ export default function DriveAutomationPanel({
 }: DriveAutomationPanelProps) {
   const [expanded, setExpanded] = useState(true);
   const [showAuditTool, setShowAuditTool] = useState(false);
+  const [showAppsScriptGuide, setShowAppsScriptGuide] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const [overview, setOverview] = useState<DriveConfigOverviewResponse | null>(null);
+  const [botOverview, setBotOverview] = useState<BotStatusOverviewResponse | null>(null);
+  const [clockOffsetMs, setClockOffsetMs] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
   const [folderInput, setFolderInput] = useState("");
   const [extraFoldersInput, setExtraFoldersInput] = useState("");
   const [scanSubfolders, setScanSubfolders] = useState(true);
 
-  // Advanced settings (collapsed by default)
+  // Advanced / Legacy settings (collapsed by default)
   const [duplicateAction, setDuplicateAction] = useState<"move_to_skipped" | "leave_in_folder">("move_to_skipped");
   const [uploadedFolderName, setUploadedFolderName] = useState("_Uploaded_Memes");
   const [skippedFolderName, setSkippedFolderName] = useState("_Duplicates_Skipped");
@@ -43,10 +76,12 @@ export default function DriveAutomationPanel({
   const [aiAutoReview, setAiAutoReview] = useState(true);
   const [aiFallbackEnabled, setAiFallbackEnabled] = useState(true);
   const [saJsonInput, setSaJsonInput] = useState("");
+  const [aiThresholdInput, setAiThresholdInput] = useState(100);
 
   // Action states
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [botBusyKey, setBotBusyKey] = useState<string | null>(null);
   const [runningMode, setRunningMode] = useState<"full" | "ai_only" | null>(null);
   const [statusBanner, setStatusBanner] = useState<{
     tone: "success" | "warning" | "error";
@@ -76,7 +111,10 @@ export default function DriveAutomationPanel({
   const loadOverview = useCallback(async () => {
     if (!backendMode || !adminToken) return;
     try {
-      const data = await getDriveAutomationOverview(adminToken);
+      const [data, botData] = await Promise.all([
+        getDriveAutomationOverview(adminToken),
+        getBotStatusApi(adminToken).catch(() => null),
+      ]);
       setOverview(data);
       setFolderInput((prev) => prev || data.config.folder_id || "");
       setExtraFoldersInput((prev) => prev || (data.config.extra_folder_ids || []).join("\n"));
@@ -88,6 +126,15 @@ export default function DriveAutomationPanel({
       setCadenceMinutes(data.config.cadence_minutes);
       setAiAutoReview(data.config.ai_auto_review);
       setAiFallbackEnabled(data.config.ai_fallback_enabled);
+
+      if (botData) {
+        setBotOverview(botData);
+        setAiThresholdInput(botData.ai_threshold ?? 100);
+        const srvMs = Date.parse(botData.server_now_utc);
+        if (Number.isFinite(srvMs)) {
+          setClockOffsetMs(srvMs - Date.now());
+        }
+      }
     } catch {
       // Admin token may not be verified yet
     }
@@ -96,6 +143,94 @@ export default function DriveAutomationPanel({
   useEffect(() => {
     loadOverview();
   }, [loadOverview]);
+
+  // 100% local 1-second timer tick (ZERO server polling per second!)
+  useEffect(() => {
+    if (!expanded) return;
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [expanded]);
+
+  // Gentle 2-minute refresh ONLY while tab is visible so long-open sessions reflect external cron ticks
+  useEffect(() => {
+    if (!backendMode || !adminToken || !expanded) return;
+    const bg = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        loadOverview();
+      }
+    }, 120_000);
+    return () => window.clearInterval(bg);
+  }, [adminToken, backendMode, expanded, loadOverview]);
+
+  const handleToggleBotEnabled = async (bot: BotScheduleStatusItem) => {
+    setBotBusyKey(bot.bot_key);
+    try {
+      const res = await postBotControlApi(adminToken, {
+        action: "configure",
+        bot_key: bot.bot_key,
+        enabled: !bot.enabled,
+        reset_next_run: !bot.enabled,
+      });
+      if (res.success) {
+        onNotice(`${bot.display_name} ${!bot.enabled ? "resumed" : "paused"}.`);
+        await loadOverview();
+      }
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : "Failed to toggle bot");
+    } finally {
+      setBotBusyKey(null);
+    }
+  };
+
+  const handleSaveThreshold = async () => {
+    setBotBusyKey("ai_curator");
+    try {
+      const res = await postBotControlApi(adminToken, {
+        action: "configure",
+        bot_key: "ai_curator",
+        threshold_trigger: Math.max(0, Number(aiThresholdInput) || 100),
+      });
+      if (res.success) {
+        onNotice(`Saved AI Curator threshold trigger (${aiThresholdInput} Drafts).`);
+        await loadOverview();
+      }
+    } finally {
+      setBotBusyKey(null);
+    }
+  };
+
+  const handleSealRollingBatch = async (batchId: string) => {
+    if (!window.confirm("Seal the current rolling batch early? New incoming memes will start filling Batch #Next.")) return;
+    setBotBusyKey("seal_batch");
+    try {
+      const res = await postBotControlApi(adminToken, { action: "seal_batch", batch_id: batchId });
+      if (res.success) {
+        onNotice("Current rolling batch sealed cleanly.");
+        await loadOverview();
+      }
+    } finally {
+      setBotBusyKey(null);
+    }
+  };
+
+  const handleDispatchGitHub = async () => {
+    setBotBusyKey("dispatch_github");
+    try {
+      const res = await postBotControlApi(adminToken, { action: "dispatch_github", mode: "ai_only" });
+      if (res.success) {
+        setStatusBanner({ tone: "success", text: "GitHub Actions AI Curator workflow dispatched cleanly!" });
+      } else {
+        setStatusBanner({
+          tone: "warning",
+          text: res.error || "Run from your GitHub repo Actions tab or wait for the 30-minute timer.",
+        });
+      }
+    } finally {
+      setBotBusyKey(null);
+    }
+  };
 
   const handleSave = async () => {
     setSaving(true);
@@ -118,8 +253,8 @@ export default function DriveAutomationPanel({
       setExtraFoldersInput((res.config.extra_folder_ids || []).join("\n"));
       setSaJsonInput("");
       await loadOverview();
-      setStatusBanner({ tone: "success", text: "Saved Google Drive folder & automation settings." });
-      onNotice("Google Drive automation settings saved.");
+      setStatusBanner({ tone: "success", text: "Saved settings." });
+      onNotice("Automation settings saved.");
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to save settings";
       setStatusBanner({ tone: "error", text: `Save error: ${msg}` });
@@ -141,7 +276,7 @@ export default function DriveAutomationPanel({
         const count = res.scanned_folders_count ?? res.folder_reports?.length ?? 1;
         setStatusBanner({
           tone: "success",
-          text: `Connected across ${count} folder(s). Found ${res.pending_images} image(s) waiting for review or upload.`,
+          text: `Connected across ${count} folder(s). Found ${res.pending_images} image(s) waiting.`,
           folderReports: res.folder_reports,
         });
       } else {
@@ -178,7 +313,7 @@ export default function DriveAutomationPanel({
         const res = await runDriveAutomationPulseApi(adminToken, {
           mode,
           max_files: 4,
-          max_ai: 2,
+          max_ai: mode === "ai_only" ? 5 : 2,
         });
 
         totals.pulses += 1;
@@ -193,6 +328,10 @@ export default function DriveAutomationPanel({
           setLiveLogs((prev) => [...res.logs, ...prev].slice(0, 60));
         }
 
+        if (res.status === "busy") {
+          setStatusBanner({ tone: "warning", text: `⏳ ${res.message}` });
+          break;
+        }
         if (!res.success && (res.status === "auth_error" || res.status === "drive_error")) {
           setStatusBanner({ tone: "error", text: `Stopped: ${res.message}` });
           break;
@@ -201,10 +340,13 @@ export default function DriveAutomationPanel({
           setStatusBanner({ tone: "warning", text: res.message });
           break;
         }
-        if (!res.has_more || res.status === "busy") {
+        if (!res.has_more) {
           setStatusBanner({
             tone: "success",
-            text: `Done: ${totals.ingested} new meme(s) saved (${totals.relocated} moved), ${totals.duplicates} duplicate(s) skipped, ${totals.aiPromoted} sent to Archive for human judges.`,
+            text:
+              mode === "ai_only"
+                ? `Done: ${totals.aiPromoted} meme(s) promoted to Archive for Human Judges.`
+                : `Done: ${totals.ingested} saved (${totals.relocated} moved), ${totals.duplicates} dups skipped, ${totals.aiPromoted} sent to Archive.`,
           });
           break;
         }
@@ -265,7 +407,7 @@ export default function DriveAutomationPanel({
           } else {
             setStatusBanner({
               tone: "success",
-              text: `Safely moved ${totalMoved} confirmed duplicate file(s) to "${auditTargetFolder.trim() || "already_uploaded"}". Uncertain & new files were untouched.`,
+              text: `Safely moved ${totalMoved} confirmed duplicate file(s) to "${auditTargetFolder.trim() || "already_uploaded"}".`,
             });
           }
         }
@@ -284,7 +426,7 @@ export default function DriveAutomationPanel({
         if (!res.success) {
           setStatusBanner({ tone: "error", text: res.error || "Byte hash-check failed." });
         } else {
-          onNotice(`Checked ${res.checked ?? res.results?.length ?? 0} uncertain file(s); promoted ${res.newly_confirmed ?? 0} byte match(es). Refreshing preview...`);
+          onNotice(`Checked ${res.checked ?? res.results?.length ?? 0} file(s); promoted ${res.newly_confirmed ?? 0} match(es). Refreshing preview...`);
           const refresh = await runDriveDedupAuditApi(adminToken, {
             action: "dry_run",
             reference_filenames: referenceText,
@@ -321,16 +463,16 @@ export default function DriveAutomationPanel({
     if (!email) return;
     try {
       await navigator.clipboard.writeText(email);
-      onNotice(`Copied Google robot email (${email})`);
+      onNotice(`Copied email (${email})`);
     } catch {
-      onNotice(`Google robot email: ${email}`);
+      onNotice(`Email: ${email}`);
     }
   };
 
   const handleRetryErrors = async () => {
     try {
       const res = await retryDriveErrorsApi(adminToken);
-      onNotice(`Reset ${res.reset_count} Drive error item(s) for retry.`);
+      onNotice(`Reset ${res.reset_count} error item(s) for retry.`);
       await loadOverview();
     } catch (err) {
       onNotice(err instanceof Error ? err.message : "Failed to reset errors");
@@ -339,6 +481,10 @@ export default function DriveAutomationPanel({
 
   const cfg = overview?.config;
   const ledger = overview?.ledger_stats;
+  const adjustedNowMs = nowMs + clockOffsetMs;
+  const rolling = botOverview?.rolling_batch;
+  const draftsAwaiting = botOverview?.drafts_awaiting_ai ?? overview?.pending_drafts_for_ai ?? 0;
+  const bots = botOverview?.bots || [];
 
   return (
     <section
@@ -347,17 +493,17 @@ export default function DriveAutomationPanel({
         background: "#16161a",
         padding: "16px 18px",
         marginBottom: "16px",
-        borderColor: cfg?.folder_id ? "#00f0ff" : "#f4c300",
+        borderColor: "#00f0ff",
       }}
     >
       {/* Top Header */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
         <div>
           <div style={{ fontSize: "11px", fontFamily: "monospace", color: "#00f0ff", letterSpacing: "0.8px" }}>
-            GOOGLE DRIVE → DRAFTS → AI REVIEW → ARCHIVE (READY FOR HUMAN JUDGES)
+            APPS SCRIPT BRIDGE + GITHUB ACTIONS · ROLLING 1,000-MEME BATCHES · HUMAN JUDGES TAKE OVER AT ARCHIVE
           </div>
           <h3 style={{ margin: "2px 0 0 0", fontFamily: "Anton", fontSize: "20px", color: "#fff", letterSpacing: "0.6px" }}>
-            GOOGLE DRIVE AUTO-INGESTION
+            AUTONOMOUS INTAKE & AI CURATOR CONTROL
           </h3>
         </div>
 
@@ -367,26 +513,30 @@ export default function DriveAutomationPanel({
               fontSize: "11px",
               fontFamily: "monospace",
               padding: "4px 8px",
-              border: `1px solid ${cfg?.service_account_configured ? "#34C759" : "#FF3B30"}`,
-              color: cfg?.service_account_configured ? "#34C759" : "#FF3B30",
+              border: `1px solid ${draftsAwaiting >= (botOverview?.ai_threshold ?? 100) ? "#34C759" : "#f4c300"}`,
+              color: draftsAwaiting >= (botOverview?.ai_threshold ?? 100) ? "#34C759" : "#f4c300",
               background: "#111",
             }}
           >
-            {cfg?.service_account_configured ? "✓ CREDENTIAL READY" : "✕ CREDENTIAL MISSING"}
+            DRAFTS WAITING AI: {draftsAwaiting} / {botOverview?.ai_threshold ?? 100}
           </span>
 
-          <span
+          <button
+            type="button"
+            className="brutalist-border-sm"
+            onClick={() => loadOverview()}
+            disabled={!backendMode}
             style={{
+              background: "#1c1c22",
+              color: "#00f0ff",
+              padding: "5px 10px",
               fontSize: "11px",
-              fontFamily: "monospace",
-              padding: "4px 8px",
-              border: "1px solid #f4c300",
-              color: "#f4c300",
-              background: "#111",
+              fontWeight: 700,
+              cursor: "pointer",
             }}
           >
-            DRAFTS WAITING AI: {overview?.pending_drafts_for_ai ?? 0}
-          </span>
+            ↻ Sync Timers
+          </button>
 
           <button
             type="button"
@@ -410,143 +560,188 @@ export default function DriveAutomationPanel({
         <div style={{ marginTop: "14px", display: "flex", flexDirection: "column", gap: "14px" }}>
           {!backendMode && (
             <div style={{ padding: "10px", background: "#2a160c", border: "1px solid #ff9500", color: "#ffd599", fontSize: "12px" }}>
-              Enter your Admin Token at the top of this page to use Google Drive controls.
+              Enter your Admin Token in the top bar to view live bot countdowns and run pipeline controls.
             </div>
           )}
 
-          {/* Step 1: Folders & Connection */}
-          <div style={{ background: "#111115", border: "1px solid #2b2b33", padding: "12px 14px", display: "flex", flexDirection: "column", gap: "10px" }}>
-            <div style={{ fontSize: "12px", fontWeight: 700, color: "#fff", letterSpacing: "0.4px" }}>
-              Step 1 · Choose Which Google Drive Folders to Watch
-            </div>
+          {/* LIVE PER-BOT COUNTDOWNS & ROLLING 1,000-MEME BATCH PROGRESS */}
+          {backendMode && (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(265px, 1fr))", gap: "10px" }}>
+              {bots.map((bot) => {
+                const isRunning = bot.status === "running";
+                const isPaused = !bot.enabled || bot.status === "paused";
+                const isError = bot.status === "error";
+                const borderCol = isRunning ? "#00f0ff" : isPaused ? "#71717a" : isError ? "#FF3B30" : "#34C759";
+                const countdownStr = isRunning
+                  ? "RUNNING NOW..."
+                  : isPaused
+                  ? "PAUSED"
+                  : formatCountdown(bot.next_run_at, adjustedNowMs);
 
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "10px" }}>
-              <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
-                <label style={{ fontSize: "11px", color: "#bbb", fontFamily: "monospace" }}>
-                  MAIN DRIVE FOLDER (ID or Share Link)
-                </label>
-                <input
-                  type="text"
-                  value={folderInput}
-                  onChange={(e) => setFolderInput(e.target.value)}
-                  placeholder="Paste folder ID or https://drive.google.com/drive/folders/..."
-                  style={{
-                    background: "#09090c",
-                    border: "1px solid #444",
-                    color: "#fff",
-                    padding: "8px 10px",
-                    fontFamily: "monospace",
-                    fontSize: "12px",
-                  }}
-                />
-              </div>
+                return (
+                  <div
+                    key={bot.bot_key}
+                    style={{
+                      background: "#101014",
+                      border: `1px solid ${borderCol}`,
+                      padding: "11px 13px",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "6px",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#fff" }}>
+                        {bot.bot_key === "drive_collector" ? "📂" : "🧠"} {bot.display_name}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: "10px",
+                          fontFamily: "monospace",
+                          padding: "2px 6px",
+                          background: "#18181f",
+                          border: `1px solid ${borderCol}`,
+                          color: borderCol,
+                          textTransform: "uppercase",
+                        }}
+                      >
+                        {isRunning ? "ACTIVE LOCK" : isPaused ? "PAUSED" : isError ? "ATTN" : "ARMED"}
+                      </span>
+                    </div>
 
-              <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
-                <label style={{ fontSize: "11px", color: "#bbb", fontFamily: "monospace" }}>
-                  EXTRA SUBFOLDERS (Optional · One ID or Link per line)
-                </label>
-                <textarea
-                  rows={2}
-                  value={extraFoldersInput}
-                  onChange={(e) => setExtraFoldersInput(e.target.value)}
-                  placeholder="Optional: paste any specific subfolder IDs/links to also scan"
-                  style={{
-                    background: "#09090c",
-                    border: "1px solid #444",
-                    color: "#fff",
-                    padding: "6px 10px",
-                    fontFamily: "monospace",
-                    fontSize: "11px",
-                    resize: "vertical",
-                  }}
-                />
-              </div>
-            </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "8px" }}>
+                      <span style={{ fontSize: "11px", color: "#a1a1aa" }}>Next scheduled run:</span>
+                      <span
+                        style={{
+                          fontFamily: "monospace",
+                          fontSize: "16px",
+                          fontWeight: 700,
+                          color: isRunning ? "#00f0ff" : isPaused ? "#71717a" : "#f4c300",
+                        }}
+                      >
+                        {countdownStr}
+                      </span>
+                    </div>
 
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", fontSize: "11px", color: "#aaa" }}>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", color: "#ddd", cursor: "pointer" }}>
-                  <input type="checkbox" checked={scanSubfolders} onChange={(e) => setScanSubfolders(e.target.checked)} />
-                  Also scan subfolders inside main folder (automatically ignores uploaded/skipped folders)
-                </label>
-                {cfg?.service_account_email && (
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                    <span>Share folder(s) as <strong>Editor</strong> with:</span>
-                    <button
-                      type="button"
-                      onClick={handleCopyEmail}
-                      style={{
-                        background: "#1c1c22",
-                        border: "1px solid #00f0ff55",
-                        color: "#00f0ff",
-                        padding: "2px 8px",
-                        fontSize: "10px",
-                        fontFamily: "monospace",
-                        cursor: "pointer",
-                      }}
-                    >
-                      📋 {cfg.service_account_email}
-                    </button>
+                    <div style={{ fontSize: "11px", fontFamily: "monospace", color: "#a1a1aa", display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "6px" }}>
+                      <span>Every {Math.round(bot.cadence_seconds / 60)}m</span>
+                      {bot.threshold_trigger > 0 && (
+                        <span style={{ color: "#c084fc" }}>or ≥{bot.threshold_trigger} Drafts</span>
+                      )}
+                      <span>Last: {formatRelativeAgo(bot.last_finished_at, adjustedNowMs)}</span>
+                    </div>
+
+                    {(bot.last_result || bot.last_error) && (
+                      <div
+                        style={{
+                          fontSize: "11px",
+                          color: bot.last_error ? "#fca5a5" : "#d4d4d8",
+                          background: "#09090c",
+                          padding: "4px 6px",
+                          border: "1px solid #222",
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                        }}
+                        title={bot.last_error || bot.last_result || ""}
+                      >
+                        {bot.last_error || bot.last_result}
+                      </div>
+                    )}
+
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginTop: "2px" }}>
+                      <span style={{ fontSize: "10px", fontFamily: "monospace", color: "#71717a" }}>
+                        Runs: {bot.run_count} · Via {bot.runner_platform}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={botBusyKey === bot.bot_key}
+                        onClick={() => handleToggleBotEnabled(bot)}
+                        style={{
+                          background: "#1c1c22",
+                          border: "1px solid #444",
+                          color: "#ddd",
+                          padding: "2px 8px",
+                          fontSize: "10px",
+                          cursor: "pointer",
+                        }}
+                      >
+                        {isPaused ? "▶ Resume" : "⏸ Pause"}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {/* Open Rolling Batch Card (up to 1,000 memes across hours/days) */}
+              <div
+                style={{
+                  background: "#101014",
+                  border: "1px solid #f4c30088",
+                  padding: "11px 13px",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "6px",
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span style={{ fontSize: "12px", fontWeight: 700, color: "#fff" }}>
+                    📦 Active Rolling Batch (Max 1,000)
                   </span>
+                  <span style={{ fontSize: "10px", fontFamily: "monospace", color: rolling?.sealed ? "#f4c300" : "#34C759" }}>
+                    {rolling ? (rolling.sealed ? "SEALED" : "OPEN") : "WAITING"}
+                  </span>
+                </div>
+
+                {rolling ? (
+                  <>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", fontFamily: "monospace" }}>
+                      <strong style={{ color: "#00f0ff" }}>{rolling.label}</strong>
+                      <strong style={{ color: "#fff" }}>
+                        {rolling.total_items} / {rolling.max_items}
+                      </strong>
+                    </div>
+                    <div style={{ height: "8px", background: "#09090c", border: "1px solid #333", overflow: "hidden" }}>
+                      <div
+                        style={{
+                          width: `${Math.min(100, Math.round((rolling.total_items / Math.max(1, rolling.max_items)) * 100))}%`,
+                          height: "100%",
+                          background: rolling.sealed ? "#f4c300" : "#34C759",
+                        }}
+                      />
+                    </div>
+                    <div style={{ fontSize: "11px", color: "#a1a1aa", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <span>{rolling.remaining_slots} slot(s) free before Batch #Next</span>
+                      {!rolling.sealed && rolling.total_items > 0 && (
+                        <button
+                          type="button"
+                          disabled={botBusyKey === "seal_batch"}
+                          onClick={() => handleSealRollingBatch(rolling.batch_id)}
+                          style={{
+                            background: "#262010",
+                            border: "1px solid #f4c300",
+                            color: "#f4c300",
+                            padding: "2px 7px",
+                            fontSize: "10px",
+                            cursor: "pointer",
+                          }}
+                        >
+                          Seal Early
+                        </button>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <div style={{ fontSize: "11px", color: "#a1a1aa", paddingTop: "6px" }}>
+                    No Drive rolling batch created yet. The first uploaded meme creates Batch #1 and fills up to 1,000 items cleanly.
+                  </div>
                 )}
               </div>
-
-              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  onClick={handleSave}
-                  disabled={!backendMode || saving}
-                  style={{
-                    background: "#f4c300",
-                    color: "#111",
-                    border: "none",
-                    padding: "7px 14px",
-                    fontFamily: "Anton",
-                    fontSize: "13px",
-                    cursor: "pointer",
-                  }}
-                >
-                  {saving ? "SAVING..." : "💾 SAVE FOLDERS"}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleTest}
-                  disabled={!backendMode || testing}
-                  style={{
-                    background: "#1d1d24",
-                    color: "#00f0ff",
-                    border: "1px solid #00f0ff",
-                    padding: "6px 14px",
-                    fontFamily: "Anton",
-                    fontSize: "13px",
-                    cursor: "pointer",
-                  }}
-                >
-                  {testing ? "CHECKING..." : "🔌 CHECK FOLDER ACCESS"}
-                </button>
-              </div>
             </div>
-          </div>
+          )}
 
-          {/* Step 2: Primary Everyday Actions */}
+          {/* Everyday Control Strip */}
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
-            <button
-              type="button"
-              onClick={() => handleRunAutonomousLoop("full")}
-              disabled={!backendMode || Boolean(runningMode)}
-              style={{
-                background: "#34C759",
-                color: "#111",
-                border: "none",
-                padding: "9px 18px",
-                fontFamily: "Anton",
-                fontSize: "14px",
-                cursor: runningMode ? "wait" : "pointer",
-              }}
-            >
-              {runningMode === "full" ? "⏳ SCANNING & PROCESSING..." : "🚀 SCAN & IMPORT NEW MEMES"}
-            </button>
-
             <button
               type="button"
               onClick={() => handleRunAutonomousLoop("ai_only")}
@@ -555,13 +750,30 @@ export default function DriveAutomationPanel({
                 background: "#9b30ff",
                 color: "#fff",
                 border: "1px solid #f4c300",
-                padding: "8px 14px",
+                padding: "8px 16px",
                 fontFamily: "Anton",
                 fontSize: "13px",
                 cursor: runningMode ? "wait" : "pointer",
               }}
             >
-              {runningMode === "ai_only" ? "🧠 AI REVIEWING..." : "🧠 RUN AI REVIEW ON DRAFTS"}
+              {runningMode === "ai_only" ? "🧠 AI REVIEWING..." : "🧠 RUN AI REVIEW NOW"}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDispatchGitHub}
+              disabled={!backendMode || botBusyKey === "dispatch_github"}
+              style={{
+                background: "#1c2838",
+                color: "#67e8f9",
+                border: "1px solid #00f0ff",
+                padding: "8px 14px",
+                fontFamily: "Anton",
+                fontSize: "13px",
+                cursor: "pointer",
+              }}
+            >
+              {botBusyKey === "dispatch_github" ? "DISPATCHING..." : "⚡ TRIGGER GITHUB AI RUN"}
             </button>
 
             <button
@@ -578,7 +790,23 @@ export default function DriveAutomationPanel({
                 cursor: "pointer",
               }}
             >
-              {showAuditTool ? "✕ CLOSE DUPLICATE CHECKER" : "🛡️ DUPLICATE SAFETY CHECK & CLEANUP"}
+              {showAuditTool ? "✕ CLOSE DUPLICATE CHECKER" : "🛡️ DUPLICATE SAFETY CHECK"}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowAppsScriptGuide((v) => !v)}
+              style={{
+                background: showAppsScriptGuide ? "#102818" : "#1d1d24",
+                color: "#34C759",
+                border: "1px solid #34C759",
+                padding: "8px 14px",
+                fontFamily: "Anton",
+                fontSize: "13px",
+                cursor: "pointer",
+              }}
+            >
+              {showAppsScriptGuide ? "✕ HIDE SETUP GUIDE" : "📋 APPS SCRIPT & GITHUB SETUP"}
             </button>
 
             {runningMode && (
@@ -614,11 +842,11 @@ export default function DriveAutomationPanel({
                 marginLeft: "auto",
               }}
             >
-              {showAdvanced ? "Hide Advanced ▲" : "⚙️ Advanced Options"}
+              {showAdvanced ? "Hide Advanced ▲" : "⚙️ Advanced & Legacy Folders"}
             </button>
           </div>
 
-          {/* Clear Status / Error Callout with Direct Google API Enable Button */}
+          {/* Status Banner */}
           {statusBanner && (
             <div
               style={{
@@ -663,11 +891,10 @@ export default function DriveAutomationPanel({
                       borderRadius: "2px",
                     }}
                   >
-                    Open Google Cloud & Enable Drive API ↗
+                    Open Google Cloud Console ↗
                   </a>
                 )}
               </div>
-
               {statusBanner.folderReports && statusBanner.folderReports.length > 0 && (
                 <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                   {statusBanner.folderReports.map((fr) => (
@@ -690,12 +917,54 @@ export default function DriveAutomationPanel({
             </div>
           )}
 
+          {/* Apps Script & GitHub Actions Quick Reference Card */}
+          {showAppsScriptGuide && (
+            <div style={{ background: "#0e1511", border: "1px solid #34C759", padding: "12px 14px", fontSize: "12px", color: "#e4e4e7", display: "flex", flexDirection: "column", gap: "8px" }}>
+              <strong style={{ color: "#34C759", fontSize: "13px" }}>
+                Zero-GCP Setup Checklist (Google Apps Script + GitHub Actions)
+              </strong>
+              <ol style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "4px" }}>
+                <li>
+                  Open <strong>script.google.com</strong> logged into the Google account that owns your Drive folders, create a project, and paste <code>scripts/apps-script/meme-capsule-drive-sync.gs</code> from this repo.
+                </li>
+                <li>
+                  Under <strong>Project Settings → Script Properties</strong>, set: <code>MC_BASE_URL</code>, <code>MC_BRIDGE_TOKEN</code>, and <code>DRIVE_FOLDER_IDS</code> (comma-separated folder IDs).
+                </li>
+                <li>
+                  Run <code>dryRunDuplicateAudit</code> once to authorize Drive access cleanly (0 Google Cloud Console needed), then run <code>installEvery15MinTrigger</code>.
+                </li>
+                <li>
+                  In GitHub Repo <strong>Settings → Secrets and variables → Actions</strong>, add secret <code>MC_ADMIN_TOKEN</code> so <code>.github/workflows/autonomous-curator.yml</code> sweeps Drafts every 30 min (or immediately when Drafts reach {botOverview?.ai_threshold ?? 100}).
+                </li>
+              </ol>
+              <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap", paddingTop: "4px" }}>
+                <span>Threshold wake-up trigger at Drafts ≥</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={5000}
+                  value={aiThresholdInput}
+                  onChange={(e) => setAiThresholdInput(Number(e.target.value) || 0)}
+                  style={{ width: "70px", background: "#09090c", border: "1px solid #555", color: "#f4c300", padding: "3px 6px", fontFamily: "monospace" }}
+                />
+                <button
+                  type="button"
+                  disabled={botBusyKey === "ai_curator"}
+                  onClick={handleSaveThreshold}
+                  style={{ background: "#34C759", color: "#111", border: "none", padding: "4px 10px", fontWeight: 700, cursor: "pointer", fontSize: "11px" }}
+                >
+                  Save Threshold
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Optional Duplicate Safety Checker & Uploaded Reference Verification */}
           {showAuditTool && (
             <div style={{ background: "#0e0e12", border: "1px solid #f4c30088", padding: "12px 14px", display: "flex", flexDirection: "column", gap: "10px" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
                 <strong style={{ fontSize: "13px", color: "#f4c300" }}>
-                  Duplicate Safety Checker (Safe Preview First · Never Deletes or Edits Live Memes)
+                  Duplicate Safety Checker (Safe Preview First · Never Deletes Live Memes)
                 </strong>
                 <label style={{ fontSize: "11px", background: "#1d1d24", border: "1px solid #555", padding: "4px 10px", cursor: "pointer", color: "#00f0ff" }}>
                   📄 Load .txt List
@@ -707,7 +976,7 @@ export default function DriveAutomationPanel({
                 rows={4}
                 value={referenceText}
                 onChange={(e) => setReferenceText(e.target.value)}
-                placeholder="Optional: paste filenames from your .txt list (one filename per line) to verify which ones are already in Meme Capsule vs missing..."
+                placeholder="Paste filenames from your .txt list (one filename per line) to verify which ones are already in Meme Capsule DB..."
                 style={{
                   background: "#08080a",
                   border: "1px solid #333",
@@ -721,36 +990,36 @@ export default function DriveAutomationPanel({
               <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
                 <button
                   type="button"
-                  disabled={auditBusy}
-                  onClick={() => handleRunDedupAction("dry_run")}
+                  disabled={auditBusy || !referenceText.trim()}
+                  onClick={() => handleRunDedupAction("offline_reference_check")}
                   style={{
-                    background: "#00f0ff",
+                    background: "#f4c300",
                     color: "#111",
                     border: "none",
                     padding: "7px 14px",
                     fontFamily: "Anton",
                     fontSize: "12px",
-                    cursor: "pointer",
+                    cursor: referenceText.trim() ? "pointer" : "not-allowed",
                   }}
                 >
-                  {auditBusy ? "CHECKING..." : "👁 PREVIEW DUPLICATES IN DRIVE (SAFE DRY RUN)"}
+                  📋 CHECK .TXT AGAINST DATABASE (NO DRIVE API NEEDED)
                 </button>
 
                 <button
                   type="button"
-                  disabled={auditBusy || !referenceText.trim()}
-                  onClick={() => handleRunDedupAction("offline_reference_check")}
+                  disabled={auditBusy}
+                  onClick={() => handleRunDedupAction("dry_run")}
                   style={{
-                    background: "#222",
-                    color: "#f4c300",
-                    border: "1px solid #f4c300",
+                    background: "#1c1c24",
+                    color: "#00f0ff",
+                    border: "1px solid #00f0ff",
                     padding: "6px 12px",
                     fontFamily: "Anton",
                     fontSize: "12px",
-                    cursor: referenceText.trim() ? "pointer" : "not-allowed",
+                    cursor: "pointer",
                   }}
                 >
-                  📋 CHECK .TXT AGAINST DATABASE (NO DRIVE NEEDED)
+                  {auditBusy ? "CHECKING..." : "👁 LEGACY DIRECT DRIVE DRY RUN"}
                 </button>
 
                 {auditResult?.uncertain_file_ids && auditResult.uncertain_file_ids.length > 0 && (
@@ -809,7 +1078,6 @@ export default function DriveAutomationPanel({
                 )}
               </div>
 
-              {/* Offline Reference Check Results */}
               {auditResult?.action === "offline_reference_check" && (
                 <div style={{ display: "flex", flexDirection: "column", gap: "8px", paddingTop: "6px", borderTop: "1px solid #222" }}>
                   <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", fontSize: "11px", fontFamily: "monospace" }}>
@@ -828,14 +1096,13 @@ export default function DriveAutomationPanel({
                   </div>
                   {(auditResult.uncertain_samples?.length || 0) > 0 && (
                     <div style={{ fontSize: "11px", color: "#fcd34d" }}>
-                      Uncertain filename examples (kept untouched until byte check):{" "}
+                      Uncertain examples (never auto-deleted):{" "}
                       {auditResult.uncertain_samples?.slice(0, 4).map((s) => s.file_name).join(", ")}
                     </div>
                   )}
                 </div>
               )}
 
-              {/* Live Drive Dry-Run / Move Results */}
               {auditResult && auditResult.action !== "offline_reference_check" && auditResult.ok && (
                 <div style={{ display: "flex", flexDirection: "column", gap: "8px", paddingTop: "6px", borderTop: "1px solid #222" }}>
                   <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", fontSize: "11px", fontFamily: "monospace" }}>
@@ -851,11 +1118,6 @@ export default function DriveAutomationPanel({
                     <span style={{ padding: "4px 8px", background: "#291d06", border: "1px solid #f4c300", color: "#fde047" }}>
                       Needs Manual Review: <strong>{auditResult.uncertain_manual_review_count}</strong>
                     </span>
-                    {(auditResult.moved_count || 0) > 0 && (
-                      <span style={{ padding: "4px 8px", background: "#132c1b", border: "1px solid #22c55e", color: "#fff" }}>
-                        Moved Now: <strong>{auditResult.moved_count}</strong>
-                      </span>
-                    )}
                   </div>
 
                   <div style={{ display: "flex", gap: "6px" }}>
@@ -889,16 +1151,38 @@ export default function DriveAutomationPanel({
             </div>
           )}
 
-          {/* Collapsible Advanced Technical Settings */}
+          {/* Collapsible Advanced & Legacy Direct-Drive / GCP Options */}
           {showAdvanced && (
             <div style={{ background: "#0f0f13", border: "1px solid #333", padding: "12px", display: "flex", flexDirection: "column", gap: "10px" }}>
               <div style={{ fontSize: "11px", color: "#f4c300", fontFamily: "monospace" }}>
-                ADVANCED AUTOMATION SETTINGS (Usually left at defaults)
+                ADVANCED PIPELINE & OPTIONAL DIRECT GCP DRIVE SETTINGS (Apps Script Bridge requires zero GCP setup)
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "10px", fontSize: "11px" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                  <label style={{ color: "#aaa" }}>Saved Primary Drive Folder ID</label>
+                  <input
+                    type="text"
+                    value={folderInput}
+                    onChange={(e) => setFolderInput(e.target.value)}
+                    style={{ background: "#09090c", border: "1px solid #444", color: "#fff", padding: "6px", fontFamily: "monospace" }}
+                  />
+                </div>
+
+                <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                  <label style={{ color: "#aaa" }}>Saved Extra Subfolder IDs</label>
+                  <textarea
+                    rows={2}
+                    value={extraFoldersInput}
+                    onChange={(e) => setExtraFoldersInput(e.target.value)}
+                    style={{ background: "#09090c", border: "1px solid #444", color: "#fff", padding: "6px", fontFamily: "monospace" }}
+                  />
+                </div>
               </div>
 
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "10px", fontSize: "11px" }}>
                 <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                  <label style={{ color: "#aaa" }}>When duplicates are found during import</label>
+                  <label style={{ color: "#aaa" }}>Duplicate Handling</label>
                   <select
                     value={duplicateAction}
                     onChange={(e) => setDuplicateAction(e.target.value as "move_to_skipped" | "leave_in_folder")}
@@ -932,19 +1216,23 @@ export default function DriveAutomationPanel({
 
               <div style={{ display: "flex", gap: "14px", flexWrap: "wrap", fontSize: "11px", color: "#ddd" }}>
                 <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
+                  <input type="checkbox" checked={scanSubfolders} onChange={(e) => setScanSubfolders(e.target.checked)} />
+                  Scan child subfolders
+                </label>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
                   <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-                  Background Cron Active
+                  Direct Cron Enabled
                 </label>
                 <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
                   <input type="checkbox" checked={aiAutoReview} onChange={(e) => setAiAutoReview(e.target.checked)} />
-                  Auto AI Review After Upload
+                  Auto AI Review
                 </label>
                 <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
                   <input type="checkbox" checked={aiFallbackEnabled} onChange={(e) => setAiFallbackEnabled(e.target.checked)} />
-                  Auto AI Model Fallback
+                  AI Model Failover
                 </label>
                 <label style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
-                  Cadence
+                  Legacy Cadence
                   <input
                     type="number"
                     min={5}
@@ -953,21 +1241,56 @@ export default function DriveAutomationPanel({
                     onChange={(e) => setCadenceMinutes(Math.max(5, Number(e.target.value) || 15))}
                     style={{ width: "54px", background: "#09090c", border: "1px solid #444", color: "#f4c300", padding: "2px 4px" }}
                   />
-                  min
+                  m
                 </label>
               </div>
 
               <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                 <label style={{ fontSize: "11px", color: "#aaa", fontFamily: "monospace" }}>
-                  Optional Custom Google Service Account JSON (leave blank to keep default project key)
+                  Optional Custom Google Cloud Service Account JSON (Only needed for Direct Cloudflare Drive access; not needed for Apps Script)
                 </label>
                 <textarea
-                  rows={3}
+                  rows={2}
                   value={saJsonInput}
                   onChange={(e) => setSaJsonInput(e.target.value)}
                   placeholder='{"type":"service_account","client_email":"...","private_key":"-----BEGIN PRIVATE KEY-----..."}'
                   style={{ background: "#08080a", color: "#00f0ff", border: "1px solid #444", padding: "6px", fontFamily: "monospace", fontSize: "11px" }}
                 />
+                {cfg?.service_account_email && (
+                  <div style={{ fontSize: "10px", color: "#888", display: "flex", alignItems: "center", gap: "6px" }}>
+                    <span>Legacy Service Account: {cfg.service_account_email}</span>
+                    <button type="button" onClick={handleCopyEmail} style={{ background: "#1c1c22", border: "1px solid #444", color: "#aaa", padding: "1px 6px", fontSize: "10px", cursor: "pointer" }}>
+                      Copy
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  disabled={!backendMode || saving}
+                  style={{ background: "#f4c300", color: "#111", border: "none", padding: "6px 12px", fontFamily: "Anton", fontSize: "12px", cursor: "pointer" }}
+                >
+                  {saving ? "SAVING..." : "💾 SAVE ADVANCED SETTINGS"}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleTest}
+                  disabled={!backendMode || testing}
+                  style={{ background: "#1d1d24", color: "#00f0ff", border: "1px solid #00f0ff", padding: "5px 12px", fontFamily: "Anton", fontSize: "12px", cursor: "pointer" }}
+                >
+                  {testing ? "CHECKING..." : "🔌 TEST LEGACY GCP ACCESS"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleRunAutonomousLoop("full")}
+                  disabled={!backendMode || Boolean(runningMode)}
+                  style={{ background: "#193320", color: "#86efac", border: "1px solid #34C759", padding: "5px 12px", fontFamily: "Anton", fontSize: "12px", cursor: "pointer" }}
+                >
+                  🚀 RUN LEGACY GCP PULSE
+                </button>
               </div>
             </div>
           )}
