@@ -21,6 +21,8 @@ export type Env = {
   APPS_SCRIPT_BRIDGE_TOKEN?: string;
   GITHUB_DISPATCH_TOKEN?: string;
   GITHUB_REPO?: string;
+  AUTOMATIONS_PAUSED?: string;
+  UNPAUSE_AUTOMATION_FOR_TEST?: string;
 };
 
 export interface CatUser {

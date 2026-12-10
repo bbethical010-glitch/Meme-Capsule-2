@@ -8,6 +8,7 @@
 import type { PagesFunction } from "../../../_shared/pages";
 import { json, type Env } from "../../../_shared/d1r2";
 import { validateSession } from "../../../_shared/catAuth";
+import { isAutomationsPaused } from "../../../_shared/driveConfig";
 import { runAutonomousDrivePulse } from "../../../_shared/gdrivePipeline";
 
 const isAuthorizedTrigger = async (request: Request, env: Env): Promise<boolean> => {
@@ -33,6 +34,18 @@ const isAuthorizedTrigger = async (request: Request, env: Env): Promise<boolean>
 const handleTrigger = async (request: Request, env: Env) => {
   if (!(await isAuthorizedTrigger(request, env))) {
     return json({ error: "Unauthorized trigger." }, { status: 401 });
+  }
+  if (isAutomationsPaused(env)) {
+    return json(
+      {
+        success: false,
+        status: "paused",
+        paused: true,
+        skipped_reason: "paused_by_owner",
+        error: "All automations are temporarily paused by the owner until explicitly re-enabled.",
+      },
+      { status: 423 }
+    );
   }
 
   const url = new URL(request.url);

@@ -8,6 +8,7 @@ import {
   ensureDriveAutomationTables,
   extractDriveFolderIds,
   extractStructuredShortcode,
+  isAutomationsPaused,
   loadDriveConfig,
   releaseBotLease,
   tryAcquireBotLease,
@@ -547,6 +548,29 @@ export async function runAutonomousDrivePulse(
   const mode = options.mode || "full";
   const maxFiles = Math.max(1, Math.min(8, options.maxFiles ?? 4));
   const maxAi = Math.max(1, Math.min(5, options.maxAi ?? 2));
+
+  if (isAutomationsPaused(env)) {
+    stepLog("watchdogNotifierBot", "All automations are temporarily paused by owner until explicitly re-enabled.");
+    return {
+      success: false,
+      status: "disabled",
+      batch_id: null,
+      discovered_in_folder: 0,
+      ingested_count: 0,
+      relocated_count: 0,
+      skipped_duplicates: 0,
+      rejected_count: 0,
+      error_count: 0,
+      ai_reviewed_succeeded: 0,
+      ai_retry_scheduled: 0,
+      ai_failed: 0,
+      remaining_in_folder: 0,
+      remaining_drafts_for_ai: 0,
+      has_more: false,
+      message: "All automations are temporarily paused by the owner.",
+      logs,
+    };
+  }
 
   if (!(await hasIngestionSchema(env.DB))) {
     stepLog("watchdogNotifierBot", "Durable ingestion schema (migration 025) is not applied.", "error");

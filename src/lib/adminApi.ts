@@ -770,6 +770,8 @@ export interface RollingBatchStatusData {
 
 export interface BotStatusOverviewResponse {
   success: boolean;
+  paused?: boolean;
+  pause_reason?: string;
   server_now_utc: string;
   bots: BotScheduleStatusItem[];
   rolling_batch: RollingBatchStatusData | null;

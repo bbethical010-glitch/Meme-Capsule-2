@@ -344,6 +344,7 @@ async function createTestHarness() {
     ADMIN_API_TOKEN: adminToken,
     R2_PUBLIC_URL: "https://media.test",
     GOOGLE_DRIVE_SERVICE_ACCOUNT: serviceAccountJson,
+    UNPAUSE_AUTOMATION_FOR_TEST: "true",
   };
 
   return { sqlite, bucket, env, adminToken };

@@ -558,6 +558,21 @@ export default function DriveAutomationPanel({
 
       {expanded && (
         <div style={{ marginTop: "14px", display: "flex", flexDirection: "column", gap: "14px" }}>
+          {botOverview?.paused && (
+            <div
+              style={{
+                padding: "11px 14px",
+                background: "#2a1b07",
+                border: "1px solid #f4c300",
+                color: "#fde68a",
+                fontSize: "12px",
+                lineHeight: 1.5,
+              }}
+            >
+              <strong>⏸ ALL AUTOMATIONS PAUSED BY OWNER:</strong> Scheduled GitHub Actions, Apps Script Drive Bridge, and automatic AI Curator triggers are hard-blocked (consuming 0 D1 reads) until you explicitly ask to re-enable them.
+            </div>
+          )}
+
           {!backendMode && (
             <div style={{ padding: "10px", background: "#2a160c", border: "1px solid #ff9500", color: "#ffd599", fontSize: "12px" }}>
               Enter your Admin Token in the top bar to view live bot countdowns and run pipeline controls.

@@ -7,10 +7,13 @@
  */
 
 import type { Env } from "../functions/_shared/d1r2";
-import { loadDriveConfig } from "../functions/_shared/driveConfig";
+import { isAutomationsPaused, loadDriveConfig } from "../functions/_shared/driveConfig";
 import { runAutonomousDrivePulse } from "../functions/_shared/gdrivePipeline";
 
 async function runScheduledCycle(env: Env) {
+  if (isAutomationsPaused(env)) {
+    return { skipped: true, paused: true, reason: "paused_by_owner" };
+  }
   const config = await loadDriveConfig(env);
   if (!config.enabled) {
     return { skipped: true, reason: "paused" };
@@ -56,6 +59,12 @@ export default {
 
     if (!valid.some((t) => bearer === t || workerToken === t)) {
       return new Response("Unauthorized", { status: 401 });
+    }
+    if (isAutomationsPaused(env)) {
+      return new Response(
+        JSON.stringify({ success: false, paused: true, status: "paused", reason: "paused_by_owner" }),
+        { status: 423, headers: { "Content-Type": "application/json" } }
+      );
     }
 
     const result = await runAutonomousDrivePulse(env, {

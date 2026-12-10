@@ -13,6 +13,7 @@ import {
   configureBotSchedule,
   ensureDriveAutomationTables,
   getBotSchedulesStatus,
+  isAutomationsPaused,
   releaseBotLease,
   tryAcquireBotLease,
 } from "../../../_shared/driveConfig";
@@ -44,6 +45,59 @@ async function authorizeBotStatus(request: Request, env: Env): Promise<boolean> 
 export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   if (!(await authorizeBotStatus(request, env))) {
     return json({ error: "Unauthorized bot status request." }, { status: 401 });
+  }
+
+  // Zero-D1 hard pause guard: stops pollers/scripts immediately without consuming D1 row reads.
+  if (isAutomationsPaused(env)) {
+    const nowIso = new Date().toISOString();
+    return json({
+      success: true,
+      paused: true,
+      pause_reason: "Temporarily paused by owner until explicitly re-enabled.",
+      server_now_utc: nowIso,
+      bots: [
+        {
+          bot_key: "drive_collector",
+          display_name: "Bot 1: Google Drive Collector",
+          runner_platform: "apps_script",
+          enabled: false,
+          cadence_seconds: 900,
+          threshold_trigger: 0,
+          status: "paused",
+          lease_owner: null,
+          lease_expires_at: null,
+          last_started_at: null,
+          last_finished_at: null,
+          next_run_at: null,
+          last_result: "Paused globally by owner",
+          last_error: null,
+          run_count: 0,
+          consecutive_failures: 0,
+        },
+        {
+          bot_key: "ai_curator",
+          display_name: "Bot 2: Autonomous AI Judge",
+          runner_platform: "github_actions",
+          enabled: false,
+          cadence_seconds: 1800,
+          threshold_trigger: 100,
+          status: "paused",
+          lease_owner: null,
+          lease_expires_at: null,
+          last_started_at: null,
+          last_finished_at: null,
+          next_run_at: null,
+          last_result: "Paused globally by owner",
+          last_error: null,
+          run_count: 0,
+          consecutive_failures: 0,
+        },
+      ],
+      rolling_batch: null,
+      drafts_awaiting_ai: 0,
+      ai_threshold: 100,
+      should_trigger_ai: false,
+    });
   }
 
   await ensureDriveAutomationTables(env.DB);
@@ -90,6 +144,29 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   if (!(await authorizeBotStatus(request, env))) {
     return json({ error: "Unauthorized bot control request." }, { status: 401 });
+  }
+
+  if (isAutomationsPaused(env)) {
+    let rawBody: { action?: string; phase?: string } = {};
+    try {
+      rawBody = (await request.json()) as { action?: string; phase?: string };
+    } catch {
+      rawBody = {};
+    }
+    if (rawBody.action === "heartbeat" && (rawBody.phase === "finished" || rawBody.phase === "error")) {
+      return json({ success: true, paused: true, server_now_utc: new Date().toISOString() });
+    }
+    return json(
+      {
+        success: false,
+        paused: true,
+        acquired: false,
+        busy: true,
+        status: "paused",
+        error: "All automations are temporarily paused by the owner. Re-enable only when explicitly requested.",
+      },
+      { status: 423 }
+    );
   }
 
   await ensureDriveAutomationTables(env.DB);

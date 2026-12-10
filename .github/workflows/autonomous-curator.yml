@@ -1,9 +1,9 @@
 name: Autonomous AI Judge Curator
 
 on:
-  schedule:
-    # Scheduled catch-up every 30 minutes (ensures small batches don't wait indefinitely below threshold)
-    - cron: '*/30 * * * *'
+  # TEMPORARILY PAUSED BY OWNER — do not re-enable schedule or triggers until explicitly requested.
+  # schedule:
+  #   - cron: '*/30 * * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -31,6 +31,8 @@ concurrency:
 
 jobs:
   run-ai-curator:
+    # Global pause guard: blocks both scheduled runs and Apps Script workflow_dispatch nudges until owner re-enables.
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:

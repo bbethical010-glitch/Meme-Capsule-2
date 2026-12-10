@@ -4,6 +4,8 @@ import type { Env } from "../functions/_shared/d1r2";
 import { encryptApiKey } from "../functions/_shared/crypto";
 import { claimRollingBatchSlot, getActiveRollingBatchSummary, sealRollingBatch } from "../functions/_shared/rollingBatch";
 import { loadTargetedCorpusLookupIndex } from "../functions/_shared/driveDedup";
+import { ensureDriveAutomationTables, tryAcquireBotLease } from "../functions/_shared/driveConfig";
+import { runAutonomousDrivePulse } from "../functions/_shared/gdrivePipeline";
 import { onRequestPost as driveBridgePost } from "../functions/api/admin/ingestion/drive-bridge";
 import { onRequestGet as botStatusGet, onRequestPost as botStatusPost } from "../functions/api/admin/ingestion/bot-status";
 import { onRequestPost as driveCronPost } from "../functions/api/admin/ingestion/drive-cron";
@@ -325,6 +327,7 @@ async function createTestHarness() {
     ADMIN_API_TOKEN: adminToken,
     APPS_SCRIPT_BRIDGE_TOKEN: bridgeToken,
     R2_PUBLIC_URL: "https://media.test",
+    UNPAUSE_AUTOMATION_FOR_TEST: "true",
   };
 
   return { sqlite, bucket, env, adminToken, bridgeToken };
@@ -602,5 +605,89 @@ describe("Rolling 1,000-Meme Batcher, Apps Script Bridge & Non-Overlapping Bot T
     expect(aiBot.lease_owner).toBeNull();
     expect(aiBot.run_count).toBe(1);
     expect(Date.parse(aiBot.next_run_at)).toBeGreaterThan(Date.now());
+  });
+
+  it("hard-pauses all automation endpoints with ZERO D1 reads/writes and blocks disabled bot leases", async () => {
+    const { env, adminToken, bridgeToken } = await createTestHarness();
+
+    // 1. Even if automation is enabled at test harness level, a disabled bot_schedules row (enabled = 0) MUST reject non-forced lease acquisition
+    await ensureDriveAutomationTables(env.DB);
+    await env.DB.prepare("UPDATE bot_schedules SET enabled = 0 WHERE bot_key = 'drive_collector'").run();
+    const disabledLease = await tryAcquireBotLease(env.DB, "drive_collector", "apps-script-test", 120, false);
+    expect(disabledLease.acquired).toBe(false);
+
+    // 2. Without UNPAUSE_AUTOMATION_FOR_TEST, all automation routes MUST short-circuit BEFORE any D1 call!
+    let dbTouched = false;
+    const failingDb = {
+      prepare() {
+        dbTouched = true;
+        throw new Error("D1 must not be queried while globally paused");
+      },
+      batch() {
+        dbTouched = true;
+        throw new Error("D1 must not be batched while globally paused");
+      },
+      exec() {
+        dbTouched = true;
+        throw new Error("D1 must not be executed while globally paused");
+      },
+    } as unknown as D1Database;
+
+    const pausedEnv: Env = {
+      DB: failingDb,
+      MEMES_BUCKET: new MemoryR2() as unknown as R2Bucket,
+      ADMIN_API_TOKEN: adminToken,
+      APPS_SCRIPT_BRIDGE_TOKEN: bridgeToken,
+      R2_PUBLIC_URL: "https://media.test",
+    };
+
+    const getRes = await botStatusGet({
+      request: new Request("https://example.test/api/admin/ingestion/bot-status?check_only=1", {
+        headers: { "X-Bridge-Token": bridgeToken },
+      }),
+      env: pausedEnv,
+    } as any);
+    expect(getRes.status).toBe(200);
+    const getBody = (await getRes.json()) as any;
+    expect(getBody.paused).toBe(true);
+    expect(getBody.should_trigger_ai).toBe(false);
+
+    const leaseRes = await botStatusPost({
+      request: new Request("https://example.test/api/admin/ingestion/bot-status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Bridge-Token": bridgeToken },
+        body: JSON.stringify({ action: "acquire_lease", bot_key: "drive_collector", owner: "gas-1" }),
+      }),
+      env: pausedEnv,
+    } as any);
+    expect(leaseRes.status).toBe(423);
+    expect(((await leaseRes.json()) as any).paused).toBe(true);
+
+    const bridgeRes = await driveBridgePost({
+      request: new Request("https://example.test/api/admin/ingestion/drive-bridge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Bridge-Token": bridgeToken },
+        body: JSON.stringify({ action: "precheck", candidates: [] }),
+      }),
+      env: pausedEnv,
+    } as any);
+    expect(bridgeRes.status).toBe(423);
+    expect(((await bridgeRes.json()) as any).paused).toBe(true);
+
+    const cronRes = await driveCronPost({
+      request: new Request("https://example.test/api/admin/ingestion/drive-cron", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
+        body: JSON.stringify({ trigger: "auto_runner", mode: "ai_only" }),
+      }),
+      env: pausedEnv,
+    } as any);
+    expect(cronRes.status).toBe(423);
+    expect(((await cronRes.json()) as any).paused).toBe(true);
+
+    const pulseRes = await runAutonomousDrivePulse(pausedEnv, { trigger: "cron", mode: "full" });
+    expect(pulseRes.success).toBe(false);
+    expect(pulseRes.status).toBe("disabled");
+    expect(dbTouched).toBe(false);
   });
 });

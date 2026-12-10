@@ -28,6 +28,7 @@ import {
 import {
   ensureDriveAutomationTables,
   extractStructuredShortcode,
+  isAutomationsPaused,
   writePipelineLog,
 } from "../../../_shared/driveConfig";
 import {
@@ -72,6 +73,17 @@ async function isBridgeAuthorized(request: Request, env: Env): Promise<boolean> 
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   if (!(await isBridgeAuthorized(request, env))) {
     return json({ error: "Unauthorized Drive bridge request." }, { status: 401 });
+  }
+  if (isAutomationsPaused(env)) {
+    return json(
+      {
+        success: false,
+        paused: true,
+        skipped_paused: true,
+        error: "All automations are temporarily paused by the owner. No Drive files were processed.",
+      },
+      { status: 423 }
+    );
   }
   if (!(await hasIngestionSchema(env.DB))) {
     return json({ error: "Migration 025 schema is not initialized." }, { status: 503 });

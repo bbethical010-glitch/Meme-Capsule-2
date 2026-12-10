@@ -2,6 +2,20 @@ import type { Env } from "./d1r2";
 import { decryptApiKey, encryptApiKey } from "./crypto";
 import { getDriveServiceAccountInfo } from "./googleDriveAuth";
 
+/**
+ * Global master kill-switch for all autonomous ingestion, Drive bridge, and AI Curator triggers.
+ * Checked BEFORE any D1 query so paused cron/Apps Script/GitHub pings consume ZERO D1 row reads.
+ * Do NOT set to false unless explicitly instructed by the owner.
+ */
+export const AUTOMATIONS_GLOBALLY_PAUSED = true;
+
+export function isAutomationsPaused(env?: Partial<Env> | null): boolean {
+  if (env?.UNPAUSE_AUTOMATION_FOR_TEST === "true") return false;
+  if (env?.AUTOMATIONS_PAUSED === "false") return false;
+  if (env?.AUTOMATIONS_PAUSED === "true") return true;
+  return AUTOMATIONS_GLOBALLY_PAUSED;
+}
+
 export type DuplicateAction = "move_to_skipped" | "leave_in_folder";
 
 export interface DriveIngestionConfigRow {
@@ -647,9 +661,10 @@ export async function tryAcquireBotLease(
            last_started_at = ?,
            updated_at = ?
        WHERE bot_key = ?
+         AND (? = 1 OR enabled = 1)
          AND (? = 1 OR lease_owner IS NULL OR lease_expires_at IS NULL OR lease_expires_at < ?)`
     )
-    .bind(owner, expiresIso, nowIso, nowIso, botKey, force ? 1 : 0, nowIso)
+    .bind(owner, expiresIso, nowIso, nowIso, botKey, force ? 1 : 0, force ? 1 : 0, nowIso)
     .run();
 
   if (Number(res.meta?.changes || 0) === 1) {
