@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-11
+
+- **D1 read budget (analytics)**: The daily 5M rows-read limit was being hit most days. Two analytics paths re-read whole tables:
+  - **Analytics dashboard polling**: the LIVE tab polled three full scans of `android_analytics_events` every 10 s (`MAX(COALESCE(received_at, timestamp_utc))` and a `COALESCE(...)` "today" filter cannot use `idx_android_events_received_at`). Live endpoints now filter and take `MAX` on `received_at` directly (always set on insert, NOT NULL since migration 015), and today's totals in `/api/analytics/live/summary` come from the `android_live_minute` / `android_live_presence` rollups, as `/api/analytics/trends` already does for the current day.
+  - **Other dashboard tabs**: after one manual refresh, every 10 s auto-refresh sent `fresh=1` and bypassed the KV cache, re-running the all-time Android readers. Only a manual refresh bypasses the cache now, and `ANDROID_ANALYTICS_TTL` is 300 s instead of 60 s.
+  - **Analytics aggregator cron (every 30 min)**: the Android daily summary filtered with `substr(COALESCE(...))` (full scan) and carried a stray `.bind()` with no placeholder; it now uses `received_at >= date('now', '-1 day')` on the index. The legacy `meme_events` pass (four full scans) is skipped when `MAX(id)` has not moved and the last full pass is under 6 h old; the manual trigger and an admin reset still force it.
+
 ## 2026-11-04
 
 - **Admin Console & Ingestion Pipeline Overhaul**:
