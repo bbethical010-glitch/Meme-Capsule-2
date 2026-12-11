@@ -6,9 +6,9 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   try {
     await requireSuperadmin(request, env);
     const rows = await env.DB.prepare(`
-      SELECT substr(COALESCE(received_at, timestamp_utc), 1, 16) AS minute_utc, event_name, COUNT(*) AS event_count
+      SELECT substr(received_at, 1, 16) AS minute_utc, event_name, COUNT(*) AS event_count
       FROM android_analytics_events
-      WHERE COALESCE(received_at, timestamp_utc) >= datetime('now', '-2 hours')
+      WHERE received_at >= datetime('now', '-2 hours')
       GROUP BY minute_utc, event_name
     `).all<{ minute_utc: string; event_name: string; event_count: number }>();
     for (let index = 0; index < (rows.results || []).length; index += 50) {

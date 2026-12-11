@@ -25,9 +25,14 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
           SELECT app_version, COUNT(*) AS users FROM android_live_presence
           WHERE last_seen_at >= datetime('now', '-5 minutes') GROUP BY app_version ORDER BY users DESC
         `).all<{ app_version: string; users: number }>(),
+        // Today's totals come from the per-minute and presence rollups (as /api/analytics/trends
+        // does for the current day) instead of re-reading every raw event on each 10-second poll.
         env.DB.prepare(`
-          SELECT COUNT(*) AS events, COUNT(DISTINCT user_hash) AS active_users
-          FROM android_analytics_events WHERE COALESCE(received_at, timestamp_utc) >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', 'start of day')
+          SELECT
+            (SELECT COALESCE(SUM(event_count), 0) FROM android_live_minute
+              WHERE minute_utc >= strftime('%Y-%m-%dT%H:%M', 'now', 'start of day')) AS events,
+            (SELECT COUNT(*) FROM android_live_presence
+              WHERE last_seen_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', 'start of day')) AS active_users
         `).first<{ events: number; active_users: number }>(),
         env.DB.prepare("SELECT component, last_ok_at, last_error_at, last_error, detail FROM android_pipeline_health WHERE component IN ('worker','ingest_rollup')").all(),
         env.DB.prepare(`
@@ -36,7 +41,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
           GROUP BY event_name ORDER BY count DESC
         `).all<{ event_name: string; count: number }>()
       ]);
-      const latest = await env.DB.prepare("SELECT MAX(COALESCE(received_at, timestamp_utc)) AS value FROM android_analytics_events").first<{ value: string | null }>();
+      const latest = await env.DB.prepare("SELECT MAX(received_at) AS value FROM android_analytics_events").first<{ value: string | null }>();
       const lastEventAt = latest?.value || null;
       const worker = (health.results || []).find((row) => (row as { component: string }).component === "worker") as { last_ok_at?: string | null } | undefined;
       const age = lastEventAt ? Math.max(0, Math.floor((Date.now() - Date.parse(lastEventAt)) / 1000)) : null;

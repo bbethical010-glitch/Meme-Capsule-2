@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 type TabKey = "LIVE" | "Overview" | "Audience" | "Content" | "AI";
 type RangeKey = "7d" | "30d" | "90d";
@@ -131,6 +131,9 @@ export default function AnalyticsPreviewPage() {
   const [liveRetryDelay, setLiveRetryDelay] = useState(5000);
   const [autoRefresh, setAutoRefresh] = useState(() => localStorage.getItem("analytics_auto_refresh") || "10");
   const [refreshNonce, setRefreshNonce] = useState(0);
+  // Only a manual refresh (button or "R") bypasses the server cache. Timed
+  // auto-refresh ticks reuse it, so polling does not re-scan the events table.
+  const handledRefreshNonceRef = useRef(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [refreshCooldown, setRefreshCooldown] = useState(false);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
@@ -153,18 +156,19 @@ export default function AnalyticsPreviewPage() {
       return;
     }
 
-    const loadAnalytics = async () => {
+    const loadAnalytics = async (forceFresh = false) => {
       if (!liveOverview) setIsLoading(true);
+      const freshFlag = forceFresh ? "1" : "0";
       try {
         const headers = { Authorization: "Bearer " + token };
         const responses = await Promise.all([
-          fetch(`/api/analytics/overview?days=${days}${platformQuery}&fresh=${refreshNonce ? "1" : "0"}`, { headers, cache: "no-store" }),
-          fetch(`/api/analytics/trends?days=${days}&fresh=${refreshNonce ? "1" : "0"}`, { headers, cache: "no-store" }),
-          fetch(`/api/analytics/audience?fresh=${refreshNonce ? "1" : "0"}`, { headers, cache: "no-store" }),
-          fetch(`/api/analytics/content?fresh=${refreshNonce ? "1" : "0"}`, { headers, cache: "no-store" }),
-          fetch(`/api/analytics/retention?fresh=${refreshNonce ? "1" : "0"}`, { headers, cache: "no-store" }),
-          fetch(`/api/analytics/funnel?fresh=${refreshNonce ? "1" : "0"}`, { headers, cache: "no-store" }),
-          fetch(`/api/analytics/ai-insights?fresh=${refreshNonce ? "1" : "0"}`, { headers, cache: "no-store" })
+          fetch(`/api/analytics/overview?days=${days}${platformQuery}&fresh=${freshFlag}`, { headers, cache: "no-store" }),
+          fetch(`/api/analytics/trends?days=${days}&fresh=${freshFlag}`, { headers, cache: "no-store" }),
+          fetch(`/api/analytics/audience?fresh=${freshFlag}`, { headers, cache: "no-store" }),
+          fetch(`/api/analytics/content?fresh=${freshFlag}`, { headers, cache: "no-store" }),
+          fetch(`/api/analytics/retention?fresh=${freshFlag}`, { headers, cache: "no-store" }),
+          fetch(`/api/analytics/funnel?fresh=${freshFlag}`, { headers, cache: "no-store" }),
+          fetch(`/api/analytics/ai-insights?fresh=${freshFlag}`, { headers, cache: "no-store" })
         ]);
         const [overviewResponse, trendResponse, audienceResponse, contentResponse, retentionResponse, funnelResponse, insightsResponse] = responses;
         const overview = await overviewResponse.json() as typeof liveOverview;
@@ -205,7 +209,9 @@ export default function AnalyticsPreviewPage() {
       }
     };
 
-    loadAnalytics();
+    const manualRefresh = refreshNonce !== handledRefreshNonceRef.current;
+    handledRefreshNonceRef.current = refreshNonce;
+    loadAnalytics(manualRefresh);
     const refreshTimer = autoRefresh === "OFF" ? 0 : window.setInterval(() => {
       if (!document.hidden) void loadAnalytics();
     }, Math.max(5, Number(autoRefresh) || 30) * 1000);

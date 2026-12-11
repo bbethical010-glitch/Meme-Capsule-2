@@ -8,7 +8,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     const [recent, previous, latest, worker] = await Promise.all([
       env.DB.prepare("SELECT SUM(event_count) AS count FROM android_live_minute WHERE minute_utc >= strftime('%Y-%m-%dT%H:%M', 'now', '-60 minutes')").first<{ count: number }>(),
       env.DB.prepare("SELECT SUM(event_count) AS count FROM android_live_hourly WHERE hour_utc >= strftime('%Y-%m-%dT%H:00', 'now', '-25 hours') AND hour_utc < strftime('%Y-%m-%dT%H:00', 'now', '-24 hours')").first<{ count: number }>(),
-      env.DB.prepare("SELECT MAX(COALESCE(received_at, timestamp_utc)) AS value FROM android_analytics_events").first<{ value: string | null }>(),
+      env.DB.prepare("SELECT MAX(received_at) AS value FROM android_analytics_events").first<{ value: string | null }>(),
       env.DB.prepare("SELECT last_ok_at FROM android_pipeline_health WHERE component = 'worker'").first<{ last_ok_at: string | null }>()
     ]);
     const current = Number(recent?.count || 0);
