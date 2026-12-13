@@ -39,7 +39,6 @@ interface Env {
 const DEFAULT_ANDROID_ANALYTICS_RETENTION_DAYS = 90;
 const MAX_ANDROID_ANALYTICS_RETENTION_DAYS = 365;
 const RETENTION_DELETE_BATCH_SIZE = 10_000;
-const ANDROID_SUMMARY_DAYS = 90;
 
 const getRetentionDays = (env: Env): number => {
   const configured = Number.parseInt(env.ANALYTICS_RAW_RETENTION_DAYS || "", 10);
@@ -85,9 +84,9 @@ const refreshAndroidDailySummary = async (env: Env): Promise<number> => {
       SUM(CASE WHEN event_name = 'meme_share' THEN 1 ELSE 0 END) AS shares,
       SUM(CASE WHEN event_name = 'meme_save' THEN 1 ELSE 0 END) AS saves
     FROM android_analytics_events
-    WHERE substr(COALESCE(received_at, timestamp_utc), 1, 10) IN (date('now'), date('now', '-1 day'))
+    WHERE received_at >= date('now', '-1 day')
     GROUP BY summary_date, platform, event_name, category, app_version
-  `).bind(`-${ANDROID_SUMMARY_DAYS} days`).all<Record<string, string | number>>();
+  `).all<Record<string, string | number>>();
 
   if (!results?.length) return 0;
   const statements = results.map((row) => env.DB.prepare(`
@@ -165,6 +164,28 @@ const BATCH_WRITE_SIZE = 100;
 const CURSOR_KEY = "aggregator:cursor";
 const TIMEOUT_MS = 25000; // 25 seconds safety margin
 
+// D1 read budget: the legacy meme_events aggregation below scans the whole
+// meme_events table four times. Only redo it when new events have arrived
+// (MAX(id) moved) or the last full pass is older than this, so time-decayed
+// trending scores still refresh a few times a day.
+const LEGACY_FULL_REFRESH_MS = 6 * 60 * 60 * 1000;
+const LEGACY_MAX_ID_KEY = "meme_events_max_id";
+
+const checkLegacyAggregationDue = async (env: Env): Promise<{ due: boolean; maxId: number }> => {
+  const [maxRow, statRows] = await Promise.all([
+    env.DB.prepare("SELECT MAX(id) AS max_id FROM meme_events").first<{ max_id: number | null }>(),
+    env.DB.prepare(
+      "SELECT stat_key, stat_value FROM app_global_stats WHERE stat_key IN ('last_aggregation_run', ?)"
+    ).bind(LEGACY_MAX_ID_KEY).all<{ stat_key: string; stat_value: number }>()
+  ]);
+  const maxId = Number(maxRow?.max_id || 0);
+  const stats = new Map((statRows.results || []).map((row) => [row.stat_key, Number(row.stat_value)]));
+  const lastRun = stats.get("last_aggregation_run") || 0;
+  const lastMaxId = stats.has(LEGACY_MAX_ID_KEY) ? stats.get(LEGACY_MAX_ID_KEY) : -1;
+  const due = maxId !== lastMaxId || Date.now() - lastRun >= LEGACY_FULL_REFRESH_MS;
+  return { due, maxId };
+};
+
 // ────────────────────────────────────────────────────────────
 // Aggregation SQL
 // ────────────────────────────────────────────────────────────
@@ -209,8 +230,31 @@ GROUP BY meme_id, date
 // Core aggregation logic
 // ────────────────────────────────────────────────────────────
 
-const runAggregation = async (env: Env): Promise<{ processed: number; seeded: number; androidSummaryRows: number }> => {
+const recordLegacyAggregationMarker = async (env: Env, maxId: number): Promise<void> => {
+  const now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT OR REPLACE INTO app_global_stats (stat_key, stat_value, updated_at) VALUES ('last_aggregation_run', ?, ?)"
+    ).bind(now, now),
+    env.DB.prepare(
+      "INSERT OR REPLACE INTO app_global_stats (stat_key, stat_value, updated_at) VALUES (?, ?, ?)"
+    ).bind(LEGACY_MAX_ID_KEY, maxId, now)
+  ]);
+};
+
+const runAggregation = async (
+  env: Env,
+  options: { force?: boolean } = {}
+): Promise<{ processed: number; seeded: number; androidSummaryRows: number; legacySkipped?: boolean }> => {
   const startTime = Date.now();
+
+  // 0. Skip the full meme_events re-scan when nothing changed (see LEGACY_FULL_REFRESH_MS).
+  const legacy = await checkLegacyAggregationDue(env);
+  if (!options.force && !legacy.due) {
+    const androidSummaryRows = await refreshAndroidDailySummary(env);
+    if (env.ANALYTICS_KV) await bustAnalyticsCache(env.ANALYTICS_KV);
+    return { processed: 0, seeded: 0, androidSummaryRows, legacySkipped: true };
+  }
 
   // 1. Fetch raw aggregations from meme_events
   const { results: rawRows } = await env.DB.prepare(AGGREGATION_SQL).all<AggRow>();
@@ -219,7 +263,9 @@ const runAggregation = async (env: Env): Promise<{ processed: number; seeded: nu
     // No events yet — seed from legacy columns if any memes exist
     const androidSummaryRows = await refreshAndroidDailySummary(env);
     if (env.ANALYTICS_KV) await bustAnalyticsCache(env.ANALYTICS_KV);
-    return { processed: 0, seeded: await seedFromLegacy(env), androidSummaryRows };
+    const seeded = await seedFromLegacy(env);
+    await recordLegacyAggregationMarker(env, legacy.maxId);
+    return { processed: 0, seeded, androidSummaryRows };
   }
 
   // 2. Convert to RawMemeAggregation and compute metrics
@@ -289,7 +335,7 @@ const runAggregation = async (env: Env): Promise<{ processed: number; seeded: nu
   await updateDailyStats(env);
 
   // 6. Update global stats
-  await updateGlobalStats(env, rankedMemes);
+  await updateGlobalStats(env, rankedMemes, legacy.maxId);
 
   // 7. Bust KV cache
   if (env.ANALYTICS_KV) {
@@ -372,7 +418,7 @@ const updateDailyStats = async (env: Env): Promise<void> => {
 // Global stats update
 // ────────────────────────────────────────────────────────────
 
-const updateGlobalStats = async (env: Env, memes: RankedMeme[]): Promise<void> => {
+const updateGlobalStats = async (env: Env, memes: RankedMeme[], memeEventsMaxId: number): Promise<void> => {
   const now = Date.now();
 
   const totalViews = memes.reduce((sum, m) => sum + m.view_count, 0);
@@ -409,7 +455,8 @@ const updateGlobalStats = async (env: Env, memes: RankedMeme[]): Promise<void> =
     ["total_skips", totalSkips],
     ["total_unique_devices", devicesResult?.cnt ?? 0],
     ["avg_engagement_score", avgEngagement],
-    ["last_aggregation_run", now]
+    ["last_aggregation_run", now],
+    [LEGACY_MAX_ID_KEY, memeEventsMaxId]
   ];
 
   const statements = stats.map(([key, value]) =>
@@ -470,7 +517,7 @@ export default {
     }
 
     try {
-      const result = await runAggregation(env);
+      const result = await runAggregation(env, { force: true });
       const hourly = await refreshLiveHourly(env);
       const purged = await purgeExpiredAndroidEvents(env);
       const livePurged = await purgeLiveTables(env);

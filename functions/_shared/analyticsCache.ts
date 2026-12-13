@@ -20,7 +20,9 @@ export const INSIGHTS_TTL = 1800; // 30 minutes
 
 /** Cache for /api/admin/analytics/trends */
 export const TRENDS_TTL = 900; // 15 minutes
-export const ANDROID_ANALYTICS_TTL = 60; // 1 minute
+// 5 minutes: these Android readers scan the raw events table, so a short TTL
+// re-runs them about once a minute per open dashboard. Manual refresh still bypasses it.
+export const ANDROID_ANALYTICS_TTL = 300;
 
 // No TTL for /api/admin/analytics/meme/:memeId — always fresh
 
