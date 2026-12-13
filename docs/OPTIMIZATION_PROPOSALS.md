@@ -1,0 +1,165 @@
+# Cloudflare Free-Tier & Pipeline Optimization Proposals
+
+> **Version:** `1.0.0`  
+> **Prepared:** `2026-12-13` (UTC)  
+> **Status:** **`PROPOSED — AWAITING OWNER REVIEW & APPROVAL`**  
+> **Scope Rule:** **NONE** of the behavioral changes, caching trade-offs, external-service refactors, or column/table removals below have been applied yet. Confirmed bug fixes (pause/resume controls, rolling batch status accuracy, schedule isolation, `.webp`-in-`.jpg` normalization) are handled separately so existing features stay 100% intact.
+
+---
+
+## Core Optimization Principles (Preserving Functionality First)
+1. **Optimize before removing:** Keep every curation safeguard, security validation, consensus rule, notification schedule, and public delivery guarantee unchanged.
+2. **Quantify honestly:** Separate **[MEASURED — Live D1]** baselines from **[CALCULATED]** estimates.
+3. **Require explicit approval** before changing caching semantics, throttling telemetry, altering Worker schedules, or dropping any database column/table.
+
+---
+
+## Part A: High-Impact Resource Optimization Proposals
+
+### OPT-01: Eliminate Per-Request KV Writes (`kv.put`) on `/api/events` & `/api/analytics/events`
+- **Current Implementation & Inefficiency:**
+  - `functions/api/events.ts` (`checkRateLimit`) reads AND writes `ANALYTICS_KV` on **every** telemetry request (`1R + 1W` per batch).
+  - `functions/api/analytics/events.ts` (`consumeRateLimit` + `recordMetric`) executes **3 KV writes per valid batch** (`ip` rate key, `token` rate key, `accepted` hourly counter — and up to 4 if duplicates occur).
+  - Because Cloudflare KV Free Tier strictly caps writes at **1,000 writes/day**, as few as **334 Android analytics uploads/day** or **1,001 web/app batches** exhaust 100% of KV writes quota account-wide.
+- **Alternative Approaches:**
+  1. **Option 1A [Recommended]: Isolate-Memory Token Bucket + Probabilistic / Batched Sampling (`rateLimit`) + Replace Hourly `recordMetric` KV Writes with In-Memory/D1 Rollup Counter**
+     - Keep strict request schema/token/D1 `android_live_presence` per-install quota checks (`MAX_INSTALL_EVENTS_PER_HOUR`), while performing fast burst rate limiting in isolate memory (plus D1 cleanup already present in `android_live_minute` / `android_live_presence`).
+     - *Pros:* Drops KV writes from **3–4 per batch to 0** (`100%` KV write reduction); unlimited telemetry throughput without KV `429`/quota failures.
+     - *Cons:* Rate-limit burst counters reset per Cloudflare PoP isolate rather than globally across PoPs (acceptable because D1 `android_live_presence` still enforces strict global hourly install caps!).
+  2. **Option 1B:** Keep KV rate limiting ONLY when `contentLength` or error spike occurs (`on violation write`, write KV once per 10-minute window only when nearing limit).
+     - *Pros:* Global rate limit if triggered; cuts normal KV writes ~95%. *Cons:* Still consumes KV writes on threshold checks or busy PoPs.
+- **Estimated Impact (at 500–2,000 telemetry batches/day):**
+  - **KV Writes:** `1,500–8,000/day` → **`0/day`** (**100% saved** — eliminates guaranteed Free-Tier KV quota outage).
+  - **Risks / Compatibility:** None for normal APK telemetry; D1 install quota in `android_live_presence` remains active.
+
+---
+
+### OPT-02: Cache & Consolidate `getCorpusSummary()` (`~26.5k` D1 Reads/Call) & `/api/curate/stats` (`13.7k` Reads/Call)
+- **Current Implementation & Inefficiency:**
+  - `functions/_shared/corpus.ts::getCorpusSummary()` executes **12–14 separate SQL queries** (`~26,500` D1 rows read **[MEASURED]**) on every call to `/api/admin/corpus/summary`, `/api/curate/super/summary`, and `/api/admin/memes?stats=1`.
+  - `functions/api/curate/stats.ts` reads every row of `meme_curation` (`5,530` rows with `NOT IN`, **[MEASURED] `11,031` rows read**) + `COUNT(*) FROM memes` (`2,676`) = `13,707` rows per open.
+- **Alternative Approaches:**
+  1. **Option 2A [Recommended]: SQL Consolidation + KV Cache (`30–60s` TTL) with Explicit Write-Through Invalidations**
+     - Collapse the 3 per-judge loops in `getCorpusSummary()` into **2 aggregate SQL queries** (one single `GROUP BY user_id, corpus_status` over `meme_curation`, plus one Conditional-SUM `COUNT` query across `archive` memes), cutting raw D1 reads from **`~26,500` down to `~8,000`**, AND cache the summary in `ANALYTICS_KV` for `60s` (invalidating/bypassing via `?fresh=1` or after votes/consensus/purge).
+     - Similarly cache `/api/curate/stats` in `ANALYTICS_KV` for `5 minutes` (or `LEFT JOIN` instead of `NOT IN` + cache), reading `0` D1 rows on repeat judge opens!
+  2. **Option 2B:** Maintain an incremental `corpus_counters_cache` table in D1 updated inside `transitionMeme()`, `intakeMeme()`, and `purgeMeme()` (`1` row read per summary call).
+     - *Pros:* Always exact (`0ms` staleness) with **<10 rows read**. *Cons:* Higher complexity & risk of drift if any edge script touches `memes` directly without updating the counter table (requires careful reconciliation).
+- **Estimated Impact (per 100 Admin/Curator dashboard loads/day):**
+  - **D1 Rows Read:** `~2,650,000 + ~1,370,000 = ~4,020,000` → **`~150,000–350,000`** (**91–96% reduction**).
+  - **KV Ops:** Adds ~100 KV reads + ~15 KV writes/day (trivial within `100k` reads / `1k` writes).
+  - **Risks:** Up to `60s` counter lag on passive Admin reloads unless `fresh=1` is passed after mutations (mutations already refresh explicitly).
+
+---
+
+### OPT-03: Optimize `/api/curate/batches` (`7,349` D1 Rows/Call) & Admin Vault Count/Filter Queries
+- **Current Implementation & Inefficiency:**
+  - `functions/api/curate/batches.ts` joins 7 tables across ALL batches on every Curate queue load (**[MEASURED] `7,349` rows read**). As batches & memes reach `25,000`, this single dropdown fetch climbs past `75,000` rows/call.
+  - `functions/api/admin/memes.ts` calls `getCorpusSummary(env)` + `SELECT COUNT(*) FROM memes WHERE is_nsfw = 1` (**[MEASURED] `2,676` full table scan — no index on `is_nsfw`**) + a `3-table LEFT JOIN COUNT(*)` on every filter change.
+- **Alternative Approaches:**
+  1. **Option 3A [Recommended]:**
+     - Pass `include_stats=0` when paginating/searching Meme Vault pages `>1` (summary already fetched on initial tab mount).
+     - Pre-compute/maintain `batch` counters in `ingestion_batches` cleanly & only compute AI/Human `COUNT`s for non-completed or recently updated batches (`limit=20` instead of `50`, plus index `idx_memes_is_nsfw` if kept).
+  2. **Option 3B:** Replace live 7-table `curate/batches` aggregation with per-batch cached counters + single indexed query against active `batch_id` when selected in `/curate`.
+- **Estimated Impact:** Cuts `/api/curate/batches` + Admin Vault pagination reads by **70–85%** (`~10,000` → `~1,500–2,500` rows per session, and avoids quadratic growth at `25k` memes).
+
+---
+
+### OPT-04: Reduce `notificationScheduler.ts` `* * * * *` Cron Cost (`1,440` Worker Requests/Day)
+- **Current Implementation & Inefficiency:**
+  - `workers/wrangler.notifications.toml` runs **`* * * * *` (`1,440` invocations/day)** even though there are only **3 enabled daily schedules** (`11:00`, `16:30`, `22:30` `Asia/Calcutta` — i.e., **1,431 completely idle wakeups/day**!).
+  - Consumes **`1,440` Worker Requests/day** (`1.44%` of shared `100k` quota account-wide) and **`~8,640–17,280` D1 rows read/day** (`notification_schedules JOIN notification_messages JOIN notification_content_files`) simply to check the clock.
+- **Alternative Approaches:**
+  1. **Option 4A [Recommended — Zero Precision Loss]: Move to `*/15 * * * *` or `*/5 * * * *` + Time-Window Catch-Up (for `:00` and `:30` slots)**
+     - Notice all 4 configured schedules end in `:00` or `:30`! Changing `crons` to **`*/15 * * * *`** (`96` runs/day) with a `minuteOffsets` window checking `0..14` minutes (using existing `ON CONFLICT(schedule_id, occurrence_key)` idempotency!) reduces Worker requests by **93.3%** (`1,440` → `96/day`) while supporting `:00, :15, :30, :45` schedules within ≤14m (actually 0s late on `:00` / `:30`!). If custom arbitrary minutes like `:17` are needed, use `*/5 * * * *` (`288/day`, 80% savings).
+  2. **Option 4B:** Store active schedule times (`time_local`, `days_of_week`) in KV cache (`notification:schedules`), reading 1 KV key per tick instead of D1 (`0` D1 reads on non-matching minutes!).
+     - *Pros:* Keeps 1-minute precision (`* * * * *`) while cutting idle D1 reads from `~17k/day` to **`0/day`**. *Cons:* Still uses `1,440` Worker requests/day unless combined with Option 4A.
+- **Recommendation:** Combine **Option 4A (`*/5 * * * *` or `*/15 * * * *` if Admin limits schedules to 5m/15m steps) + Option 4B (KV schedule metadata check)**: cuts D1 idle reads to **`0/day`** and cuts Worker cron requests by **`80–93%`**!
+
+---
+
+### OPT-05: Fix `analyticsAggregator.ts` & `analyticsCache.ts` KV List/Delete Storm & `AnalyticsPreviewPage` `10s` Polling
+- **Current Implementation & Inefficiency:**
+  - Every `30m` (`48×/day`), `workers/analyticsAggregator.ts` calls `bustAnalyticsCache(env.ANALYTICS_KV)` **even when `legacySkipped: true` AND `androidSummaryRows: 0`** (i.e., zero new data!). Each bust triggers **2 `kv.list()` ops (`96/day`) + `5+` `kv.delete()` ops (`240+/day`)** — burning ~`34%` of KV daily delete/list quotas even with zero traffic!
+  - `functions/api/analytics/live/_shared.ts` sets a **3-second KV TTL** (`setCache(..., 3)`), while `AnalyticsPreviewPage.tsx` calls `summary?fresh=1` + `feed` + `insights` every **10 seconds** (`18` req/min = `1,080` req/hr + `~15,000` D1 rows/hr per open browser tab!).
+- **Alternative Approaches:**
+  1. **Option 5A [Recommended]: Conditional Cache Bust + Clean `Live` Polling Defaults**
+     - Inside `analyticsAggregator.ts`, ONLY call `bustAnalyticsCache()` if `processed > 0 || androidSummaryRows > 0`. Even better: instead of `kv.list()`, overwrite/version a single `analytics:epoch` key (`1` KV write only when data changed!).
+     - Raise `ANALYTICS_KV` `live:*` TTL from `3s` to `15s`, remove default `?fresh=1` on passive 10s ticks (keep `?fresh=1` ONLY for manual Refresh click), and slow default `AnalyticsPreviewPage` `LIVE` auto-refresh from `10s` to `30s`.
+  2. **Option 5B:** Disable automatic KV cache busting entirely when TTL is short (`15m`), relying on TTL expiration (`0` KV deletes, `0` KV lists).
+- **Estimated Impact:**
+  - **KV Lists:** `96/day` → **`0/day`** (**100% saved**).
+  - **KV Deletes:** `240+/day` → **`0/day`** when idle (**95–100% saved**).
+  - **Live Analytics Tab D1 Reads / Hour (when open):** Drops by **~70%** (`10s ?fresh=1` → `30s` KV-cached).
+
+---
+
+### OPT-06: Google Drive Collector Transport & Double R2 Read Elimination
+- **Current Implementation & Inefficiency:**
+  - `drive-bridge.ts` (`action=upload_one`) writes bytes to R2 (`MEMES_BUCKET.put`), then immediately calls `intakeMeme()`, which calls `verifyObject()` -> **`MEMES_BUCKET.get(cleanPath)`** -> reads the entire file back from R2 and recomputes `SHA-256` in Worker memory a second time! At `1,000` Drive uploads, that's `1,000` redundant R2 Class B reads + double Worker CPU hashing.
+  - Apps Script `meme-capsule-drive-sync.gs` uses `DriveApp.getFolderById().getFiles()`, which **cannot read `md5Checksum`** without extra overhead and cannot filter/order cleanly by `createdTime` without iterating every existing file linearly.
+- **Alternative Approaches:**
+  1. **Option 6A [Recommended]: Drive REST v3 + Client SHA-256 Pre-Check + Verified Buffer Pass-Through**
+     - In `meme-capsule-drive-sync.gs`, optionally use Drive REST v3 via `UrlFetchApp` + `ScriptApp.getOAuthToken()` (zero Cloud Console needed!) to fetch `(id, name, md5Checksum, mimeType, size)` in a single paged list call AND compute `SHA-256` on candidate files (`Utilities.computeDigest`) before sending multipart bytes over HTTPS — stopping renamed duplicates **100% client-side** before bandwidth or Worker upload!
+     - Inside trusted server code (`drive-bridge.ts` -> `intakeMeme()`), add an internal typed parameter allowing `intakeMeme` to verify/use the already-sniffed & already-hashed bytes (`R2 PUT` with `sha256` checksum check or head verification) rather than re-downloading up to `20 MiB` via `R2 GET` 5 milliseconds after `R2 PUT`.
+  2. **Option 6B:** Keep `verifyObject()` reading from R2 (`MEMES_BUCKET.get`) for every upload, optimize only Apps Script multi-file batching & `confirm_relocated` batching.
+- **Estimated Impact (per `1,000` Drive uploads):**
+  - **R2 Class B GETs:** `1,000` → **`0`** (**100% saved** during intake).
+  - **Worker CPU:** Halved (single SHA-256 hash instead of 2 per image); eliminates `~20%` wasted HTTP uploads on renamed byte duplicates.
+- **Note on Separation:** Simple `confirm_relocated` HTTP batching and `refreshBatchStatus` once-per-run fixes are treated as **bug/throughput fixes** (Step 4), while altering `verifyObject()` R2 read-back behavior (`Option 6A` server pass-through) and `ScriptApp.getOAuthToken()` REST switch await **your explicit approval** here!
+
+---
+
+### OPT-07: Incremental `sync-r2` & Paginated `loadKnownPaths` (Admin R2 Sync)
+- **Current Implementation & Inefficiency:**
+  - Look at `functions/api/admin/sync-r2.ts#L53-L77`: on **every single paginated chunk** (6 intakes/call = **hundreds of HTTP calls** for 1,000+ objects!), `loadKnownPaths()` executes **`SELECT storage_path FROM memes`** + **`SELECT storage_path FROM ingestion_jobs ...`** (**[MEASURED] `4,678` rows read per call**!). Syncing 600 memes (`100` calls) consumes **`~467,800` D1 row reads**!
+- **Alternative Approaches:**
+  1. **Option 7A [Recommended]: Targeted Key Lookup (`WHERE storage_path IN (...)`) Instead of Full Table Load!**
+     - First call `env.MEMES_BUCKET.list({ limit: 500 })` (up to `500` keys), and query ONLY `memes` / `ingestion_jobs` for keys in that slice (`WHERE storage_path IN (...)` in chunks of `50`, skipping keys that start with prefixes or querying indexed ranges)! Reads **~`50–500` rows instead of `4,678+`** per call (and stays flat even when `memes` has `50,000` rows!). Also add an index on `memes(storage_path)`.
+  2. **Option 7B:** Cache the known path set in KV for `10m` during an active sync session (`analytics:sync:paths`).
+- **Estimated Impact (syncing 600 new R2 files):**
+  - **D1 Rows Read:** `~470,000` → **`~15,000–35,000`** (**93%+ saved**).
+
+---
+
+### OPT-08: Public APK Delivery Protection (`100k` Workers Requests & `getRandomMeme` Temp Sort)
+- **Current Implementation & Inefficiency:**
+  - `GET /api/random-meme` + `GET /api/memes/random` require **1 Worker request per meme** (unless the APK uses `/api/catalog` deck caching) and our live **`EXPLAIN QUERY PLAN`** (`d1_snapshot_6.json`) showed:
+    `SEARCH m USING INDEX memes_active_random_key_idx (is_active=? AND random_key>?)` → `SEARCH f USING INDEX sqlite_autoindex_meme_curation_final_1` → **`USE TEMP B-TREE FOR LAST TERM OF ORDER BY`**!
+  - Note: A coordinated APK-side deck-batching & uniqueness plan was already requested separately and paused while prioritizing these core pipeline audits & fixes.
+- **Optimization Opportunity:**
+  - Serve multi-meme shuffled batches (`GET /api/memes/deck?count=20` or `/api/catalog` edge-cached with ETag/KV) + composite index `memes(corpus_status, is_active, status, is_nsfw, random_key, id)` so `ORDER BY random_key ASC, id ASC` eliminates the Temp B-Tree sort!
+  - **Projected Impact:** **10×–20× reduction in Worker Requests** per DAU session once paired with the paused APK deck rollout.
+
+---
+
+### OPT-09: Safe Redundancy, Obsolete Columns, Tables & Cron Workers Audit
+
+> **Policy:** No column, table, or worker will be deleted until you review this dependency map and explicitly approve removal!
+
+| Candidate | Live Size / Rows | What It Currently Does & Code Dependencies | Consequences If Removed | Recommendation |
+| :--- | :--- | :--- | :--- | :--- |
+| **`workers/driveAutomationWorker.ts`** (`*/10 * * * *`) | `144` runs/day if deployed | Legacy Cloudflare Cron Worker running `mode: "full"` (Google Drive SA + AI Judge). Clashes with Apps Script + GitHub Actions design and ignores `bot_schedules.enabled` (unless patched). | None if Apps Script + GitHub Actions are your permanent runners (saves `144` cron reqs/day + removes risk of Firebase SA `403` errors). | **Recommend Approve Retirement** (keep only as disabled fallback) |
+| **Retired `judge5` rows in `ingestion_ai_evaluations`** | **573 rows** | Leftover `'pending'` rows for retired Judge 5 (`0` active code reads — queries filter `judge_key = 'judge4'`). | Zero impact; reduces `ingestion_ai_evaluations` table scan by **~23%**. | **Recommend Approve One-Time Data Purge** (`DELETE ... WHERE judge_key = 'judge5'`) |
+| **`22` Legacy `meme_force_removals` rows still in `memes`** | **22 rows** (`5` draft, `16` archive, `1` active) | Leftover rows where `r2_deleted = 1` from pre-v2 Force Remove. Currently skipped by queries (`LEFT JOIN meme_force_removals`), adding join overhead & inflating `total` corpus by 22. | Removes 22 ghost rows from `memes`, fixes the `5`-meme gap in `draft` counts, aligns `total` cleanly. *(Cleanup endpoint `/api/admin/corpus/ghosts` already exists!)* | **Recommend Approve Cleanup** (run existing ghost cleaner cleanly) |
+| **`memes.status` & `memes.is_active` & `memes.curation_status`** | `2,676` rows | Legacy pre-Migration-029 columns kept synchronized alongside `corpus_status` and queried by `d1r2.ts::getRandomMeme()`, `batches.ts`, `sync-r2`, and Admin filters. | Dropping now would break `d1r2.ts`, `admin/memes.ts`, and `check-state-writers.ts`! | **DO NOT REMOVE YET** (defer until unified single-column migration) |
+| **`ai_cat_decisions`** (table) | **0 rows** | Empty legacy table referenced inside `corpus.ts` `CLEANUP_TABLES` & `admin/ai-stats.ts`. | Low priority (`0` rows consume `~0` read cost); dropping requires updating cleanup/stats lists. | **Keep for now** (zero runtime cost) |
+| **`device_tokens`** (table) | **0 rows** | Legacy push token table superseded by `notification_tokens` (`78` rows). Referenced in `api/notifications/register.ts`? | Verify `register.ts` before ever removing; `0` rows = negligible cost today. | **Keep / Verify before deprecating** |
+| **`ai_curation_predictions`** (table) | **1,394 rows** | Actively queried in **`corpus.ts::resolveActiveMetadata()`** and **`curate/advisory-save.ts`** and **`curate/next.ts`**! | Removing NOW **breaks advisory topic/tone fallback** when meme promotes to Active! | **KEEP — Do NOT remove** |
+| **`cat_decisions`** (table) | **16 rows** | Legacy early judge decision table; historical audit record (`curate/next.ts` does not rely on it for consensus; `corpus.ts` cleans it on purge). | Minimal size (`16` rows); harmless historical artifact. | **Keep** (zero meaningful cost) |
+
+---
+
+## Part B: Combined Savings Estimate (If Approved)
+
+| Resource Quota | Current Daily Estimate *(Moderately Active)* | After Approved Optimizations | Savings % |
+| :--- | :--- | :--- | ---: |
+| **KV Writes / Day** (`1k` Free Cap) | `500–2,000+` *(hits cap easily)* | **`< 25`** | **~98%** |
+| **KV Lists / Deletes / Day** (`1k` Free Cap) | `96 Lists + 240+ Deletes` (idle!) | **`0 Lists, 0–5 Deletes`** | **~98%** |
+| **D1 Rows Read (Admin/Curate/Sync)** | `~1.5M–4.5M/day` during active bursts | **`~150k–400k/day`** | **~88–92%** |
+| **Worker Cron Requests (`notificationScheduler`)** | `1,440/day` | **`96–288/day`** (`*/15` or `*/5`) | **80–93%** |
+| **Drive Sync R2 GETs + HTTP Req/Upload** | `1 R2 GET + 2.3 HTTP/file` | **`0 R2 GET + 1 HTTP/file`** | **55–100%** |
+
+---
+
+## Next Step
+Please review **OPT-01 through OPT-09** above and reply with which items (e.g., *"Approve OPT-01..OPT-07 and judge5/22-ghost cleanup in OPT-09, hold OPT-08"*) you approve for implementation. No listed optimization or cleanup will be applied until you confirm.

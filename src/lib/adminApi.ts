@@ -341,14 +341,27 @@ export type DuplicateConflictInfo = {
 export type IngestionBatchSummary = {
   id: string;
   idempotency_key: string;
+  actor_id?: string;
   actor_name: string;
-  status: "queued" | "processing" | "partial" | "complete" | "failed" | "cancelled";
+  source?: string | null;
+  source_category?: "google_drive" | "r2_sync" | "admin_portal" | "legacy";
+  source_label?: string;
+  display_name?: string;
+  batch_kind?: string;
+  max_items?: number;
+  batch_sealed?: boolean;
+  is_open_rolling?: boolean;
+  status: "queued" | "open" | "processing" | "partial" | "complete" | "failed" | "cancelled";
+  raw_status?: string;
   total_items: number;
   uploaded_items: number;
   upload_failed_items: number;
+  curated_purged_items?: number;
+  ignored_mime_mismatch_items?: number;
   total_bytes: number;
   uploaded_bytes: number;
   created_at: string;
+  updated_at?: string | null;
   completed_at: string | null;
 };
 
@@ -762,16 +775,21 @@ export interface RollingBatchStatusData {
   max_items: number;
   remaining_slots: number;
   sealed: boolean;
+  uploaded_items?: number;
+  curated_purged_items?: number;
   ready_items: number;
   failed_items: number;
   status: string;
   created_at: string;
+  updated_at?: string | null;
 }
 
 export interface BotStatusOverviewResponse {
   success: boolean;
   paused?: boolean;
   pause_reason?: string;
+  paused_bots_count?: number;
+  automation_source?: string;
   server_now_utc: string;
   bots: BotScheduleStatusItem[];
   rolling_batch: RollingBatchStatusData | null;
@@ -791,7 +809,7 @@ export const getBotStatusApi = async (adminToken: string) => {
 export const postBotControlApi = async (
   adminToken: string,
   payload: {
-    action: "configure" | "seal_batch" | "dispatch_github";
+    action: "configure" | "pause_all" | "resume_all" | "seal_batch" | "dispatch_github";
     bot_key?: string;
     enabled?: boolean;
     cadence_seconds?: number;
@@ -807,5 +825,13 @@ export const postBotControlApi = async (
     body: JSON.stringify(payload),
     cache: "no-store"
   });
-  return response.json() as Promise<{ success: boolean; error?: string; configured?: boolean; rolling_batch?: RollingBatchStatusData | null }>;
+  return response.json() as Promise<{
+    success: boolean;
+    error?: string;
+    paused?: boolean;
+    configured?: boolean;
+    bot?: BotScheduleStatusItem;
+    bots?: BotScheduleStatusItem[];
+    rolling_batch?: RollingBatchStatusData | null;
+  }>;
 };

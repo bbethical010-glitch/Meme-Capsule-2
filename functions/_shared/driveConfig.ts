@@ -3,16 +3,26 @@ import { decryptApiKey, encryptApiKey } from "./crypto";
 import { getDriveServiceAccountInfo } from "./googleDriveAuth";
 
 /**
- * Global master kill-switch for all autonomous ingestion, Drive bridge, and AI Curator triggers.
- * Checked BEFORE any D1 query so paused cron/Apps Script/GitHub pings consume ZERO D1 row reads.
- * Do NOT set to false unless explicitly instructed by the owner.
+ * Persisted KV + D1 pause controller for Drive Bridge, Cron, and AI Curator bots.
+ * External cron/script check_only pings hit ANALYTICS_KV first (`0` D1 row reads when paused),
+ * while Admin UI Pause / Resume controls update both D1 `bot_schedules` and KV immediately.
+ * Emergency env override: set `AUTOMATIONS_PAUSED = "true"` to hard-lock all runners at edge.
  */
-export const AUTOMATIONS_GLOBALLY_PAUSED = true;
+export const AUTOMATIONS_GLOBALLY_PAUSED = false;
+export const AUTOMATION_PAUSE_KV_KEY = "automation:pause_state_v1";
+
+export interface AutomationPauseState {
+  drive_collector_enabled: boolean;
+  ai_curator_enabled: boolean;
+  master_paused: boolean;
+  updated_at: string;
+  source: "kv" | "d1" | "env";
+}
 
 export function isAutomationsPaused(env?: Partial<Env> | null): boolean {
   if (env?.UNPAUSE_AUTOMATION_FOR_TEST === "true") return false;
-  if (env?.AUTOMATIONS_PAUSED === "false") return false;
   if (env?.AUTOMATIONS_PAUSED === "true") return true;
+  if (env?.AUTOMATIONS_PAUSED === "false") return false;
   return AUTOMATIONS_GLOBALLY_PAUSED;
 }
 
@@ -636,17 +646,116 @@ export interface BotScheduleRow {
   updated_at: string;
 }
 
+export function computeNextRunAtIso(
+  runnerPlatform: string,
+  cadenceSeconds: number,
+  referenceNowMs: number = Date.now()
+): string {
+  const safeCadence = Math.max(60, Math.min(86400, Math.round(cadenceSeconds || 900)));
+  if (runnerPlatform === "github_actions" && safeCadence <= 3600 && 3600 % safeCadence === 0) {
+    const stepMs = safeCadence * 1000;
+    const nextSlot = Math.floor(referenceNowMs / stepMs) * stepMs + stepMs;
+    return new Date(nextSlot).toISOString();
+  }
+  return new Date(referenceNowMs + safeCadence * 1000).toISOString();
+}
+
+export async function syncAutomationPauseCache(env: Partial<Env>): Promise<AutomationPauseState> {
+  const nowIso = new Date().toISOString();
+  if (!env.DB) {
+    return {
+      drive_collector_enabled: false,
+      ai_curator_enabled: false,
+      master_paused: true,
+      updated_at: nowIso,
+      source: "env",
+    };
+  }
+  await ensureDriveAutomationTables(env.DB);
+  const res = await env.DB.prepare("SELECT bot_key, enabled FROM bot_schedules")
+    .all<{ bot_key: string; enabled: number }>()
+    .catch(() => ({ results: [] as Array<{ bot_key: string; enabled: number }> }));
+
+  let driveEnabled = false;
+  let aiEnabled = false;
+  for (const r of res.results || []) {
+    if (r.bot_key === "drive_collector") driveEnabled = Number(r.enabled) !== 0;
+    if (r.bot_key === "ai_curator") aiEnabled = Number(r.enabled) !== 0;
+  }
+
+  const state: AutomationPauseState = {
+    drive_collector_enabled: driveEnabled,
+    ai_curator_enabled: aiEnabled,
+    master_paused: !driveEnabled && !aiEnabled,
+    updated_at: nowIso,
+    source: "d1",
+  };
+
+  if (env.ANALYTICS_KV) {
+    await env.ANALYTICS_KV
+      .put(AUTOMATION_PAUSE_KV_KEY, JSON.stringify(state))
+      .catch(() => undefined);
+  }
+  return state;
+}
+
+export async function getAutomationPauseState(env: Partial<Env>): Promise<AutomationPauseState> {
+  const nowIso = new Date().toISOString();
+  if (env?.UNPAUSE_AUTOMATION_FOR_TEST === "true") {
+    return {
+      drive_collector_enabled: true,
+      ai_curator_enabled: true,
+      master_paused: false,
+      updated_at: nowIso,
+      source: "env",
+    };
+  }
+  if (isAutomationsPaused(env)) {
+    return {
+      drive_collector_enabled: false,
+      ai_curator_enabled: false,
+      master_paused: true,
+      updated_at: nowIso,
+      source: "env",
+    };
+  }
+
+  if (env?.ANALYTICS_KV) {
+    try {
+      const cached = (await env.ANALYTICS_KV.get(AUTOMATION_PAUSE_KV_KEY, "json")) as Partial<AutomationPauseState> | null;
+      if (
+        cached &&
+        typeof cached.drive_collector_enabled === "boolean" &&
+        typeof cached.ai_curator_enabled === "boolean"
+      ) {
+        return {
+          drive_collector_enabled: cached.drive_collector_enabled,
+          ai_curator_enabled: cached.ai_curator_enabled,
+          master_paused: !cached.drive_collector_enabled && !cached.ai_curator_enabled,
+          updated_at: cached.updated_at || nowIso,
+          source: "kv",
+        };
+      }
+    } catch {
+      // Fall through cleanly to authoritative D1 state
+    }
+  }
+
+  return syncAutomationPauseCache(env);
+}
+
 /**
  * Strictly non-overlapping lease acquisition per bot.
- * If another job currently holds an active non-expired lease, refuses immediately (`acquired: false`).
+ * If another job currently holds an active non-expired lease (or bot is paused), refuses immediately (`acquired: false`).
  */
 export async function tryAcquireBotLease(
   db: D1Database,
   botKey: "drive_collector" | "ai_curator" | string,
   owner: string,
   ttlSeconds: number = 120,
-  force: boolean = false
-): Promise<{ acquired: boolean; activeOwner?: string | null; leaseExpiresAt?: string | null }> {
+  force: boolean = false,
+  allowWhenPaused: boolean = false
+): Promise<{ acquired: boolean; paused?: boolean; activeOwner?: string | null; leaseExpiresAt?: string | null }> {
   await ensureDriveAutomationTables(db);
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
@@ -664,7 +773,7 @@ export async function tryAcquireBotLease(
          AND (? = 1 OR enabled = 1)
          AND (? = 1 OR lease_owner IS NULL OR lease_expires_at IS NULL OR lease_expires_at < ?)`
     )
-    .bind(owner, expiresIso, nowIso, nowIso, botKey, force ? 1 : 0, force ? 1 : 0, nowIso)
+    .bind(owner, expiresIso, nowIso, nowIso, botKey, force || allowWhenPaused ? 1 : 0, force ? 1 : 0, nowIso)
     .run();
 
   if (Number(res.meta?.changes || 0) === 1) {
@@ -672,13 +781,14 @@ export async function tryAcquireBotLease(
   }
 
   const current = await db
-    .prepare("SELECT lease_owner, lease_expires_at FROM bot_schedules WHERE bot_key = ?")
+    .prepare("SELECT enabled, lease_owner, lease_expires_at FROM bot_schedules WHERE bot_key = ?")
     .bind(botKey)
-    .first<{ lease_owner: string | null; lease_expires_at: string | null }>()
+    .first<{ enabled: number; lease_owner: string | null; lease_expires_at: string | null }>()
     .catch(() => null);
 
   return {
     acquired: false,
+    paused: current ? Number(current.enabled) === 0 : false,
     activeOwner: current?.lease_owner ?? null,
     leaseExpiresAt: current?.lease_expires_at ?? null,
   };
@@ -698,17 +808,18 @@ export async function releaseBotLease(
 ): Promise<void> {
   await ensureDriveAutomationTables(db);
   const row = await db
-    .prepare("SELECT cadence_seconds, enabled FROM bot_schedules WHERE bot_key = ?")
+    .prepare("SELECT cadence_seconds, enabled, runner_platform FROM bot_schedules WHERE bot_key = ?")
     .bind(botKey)
-    .first<{ cadence_seconds: number; enabled: number }>()
+    .first<{ cadence_seconds: number; enabled: number; runner_platform: string }>()
     .catch(() => null);
 
   const cadence = Math.max(60, Math.min(86400, outcome.cadenceSecondsOverride ?? Number(row?.cadence_seconds || 900)));
+  const runnerPlatform = row?.runner_platform || (botKey === "ai_curator" ? "github_actions" : "apps_script");
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
   const enabled = row ? Number(row.enabled) !== 0 : true;
   const effectiveStatus = !enabled ? "paused" : outcome.status;
-  const nextRunIso = enabled ? new Date(now + cadence * 1000).toISOString() : null;
+  const nextRunIso = enabled ? computeNextRunAtIso(runnerPlatform, cadence, now) : null;
   const isFailure = outcome.status === "error";
   const ownerClause = owner ? "AND (lease_owner = ? OR lease_owner IS NULL)" : "";
   const bindings: unknown[] = [
@@ -780,26 +891,78 @@ export async function configureBotSchedule(
     nextEnabled === 0
       ? null
       : patch.reset_next_run || !current.next_run_at
-      ? new Date(now + nextCadence * 1000).toISOString()
+      ? computeNextRunAtIso(nextPlatform, nextCadence, now)
       : current.next_run_at;
   const nextStatus = nextEnabled === 0 ? "paused" : current.status === "paused" ? "idle" : current.status;
+  const clearLeaseSql = nextEnabled === 0 ? ", lease_owner = NULL, lease_expires_at = NULL" : "";
 
   await db
     .prepare(
       `UPDATE bot_schedules
        SET enabled = ?, cadence_seconds = ?, threshold_trigger = ?, runner_platform = ?,
-           status = ?, next_run_at = ?, updated_at = ?
+           status = ?, next_run_at = ?, updated_at = ? ${clearLeaseSql}
        WHERE bot_key = ?`
     )
     .bind(nextEnabled, nextCadence, nextThreshold, nextPlatform, nextStatus, nextRunIso, nowIso, botKey)
     .run();
 
+  if (botKey === "drive_collector" && patch.enabled !== undefined) {
+    await db
+      .prepare("UPDATE drive_ingestion_config SET enabled = ?, updated_at = ? WHERE id = 'default'")
+      .bind(nextEnabled, nowIso)
+      .run()
+      .catch(() => undefined);
+  }
+
   return db.prepare("SELECT * FROM bot_schedules WHERE bot_key = ?").bind(botKey).first<BotScheduleRow>();
+}
+
+export async function setAllBotsEnabled(db: D1Database, enabled: boolean): Promise<BotScheduleRow[]> {
+  await ensureDriveAutomationTables(db);
+  const rows = await db
+    .prepare("SELECT bot_key, cadence_seconds, runner_platform FROM bot_schedules ORDER BY bot_key ASC")
+    .all<{ bot_key: string; cadence_seconds: number; runner_platform: string }>()
+    .catch(() => ({ results: [] as Array<{ bot_key: string; cadence_seconds: number; runner_platform: string }> }));
+
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const enabledInt = enabled ? 1 : 0;
+
+  const stmts: D1PreparedStatement[] = [];
+  for (const r of rows.results || []) {
+    const nextRun = enabled
+      ? computeNextRunAtIso(r.runner_platform, Number(r.cadence_seconds || 900), now)
+      : null;
+    stmts.push(
+      db
+        .prepare(
+          `UPDATE bot_schedules
+           SET enabled = ?,
+               status = ?,
+               next_run_at = ?,
+               lease_owner = NULL,
+               lease_expires_at = NULL,
+               updated_at = ?
+           WHERE bot_key = ?`
+        )
+        .bind(enabledInt, enabled ? "idle" : "paused", nextRun, nowIso, r.bot_key)
+    );
+  }
+  stmts.push(
+    db
+      .prepare("UPDATE drive_ingestion_config SET enabled = ?, updated_at = ? WHERE id = 'default'")
+      .bind(enabledInt, nowIso)
+  );
+  if (stmts.length > 0) {
+    await db.batch(stmts).catch(() => undefined);
+  }
+  return getBotSchedulesStatus(db);
 }
 
 export async function getBotSchedulesStatus(db: D1Database): Promise<BotScheduleRow[]> {
   await ensureDriveAutomationTables(db);
-  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
   // Cleanly expire orphaned leases so UI doesn't display permanent "running" after crash
   await db
     .prepare(
@@ -807,21 +970,10 @@ export async function getBotSchedulesStatus(db: D1Database): Promise<BotSchedule
        SET status = CASE WHEN enabled = 0 THEN 'paused' ELSE 'idle' END,
            lease_owner = NULL,
            lease_expires_at = NULL,
-           next_run_at = COALESCE(next_run_at, strftime('%Y-%m-%dT%H:%M:%fZ', datetime('now', '+' || cadence_seconds || ' seconds'))),
            updated_at = ?
        WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at < ?`
     )
     .bind(nowIso, nowIso)
-    .run()
-    .catch(() => undefined);
-
-  // Initialize any blank next_run_at for active schedules once
-  await db
-    .prepare(
-      `UPDATE bot_schedules
-       SET next_run_at = strftime('%Y-%m-%dT%H:%M:%fZ', datetime('now', '+' || cadence_seconds || ' seconds'))
-       WHERE enabled = 1 AND next_run_at IS NULL`
-    )
     .run()
     .catch(() => undefined);
 
@@ -830,5 +982,19 @@ export async function getBotSchedulesStatus(db: D1Database): Promise<BotSchedule
     .all<BotScheduleRow>()
     .catch(() => ({ results: [] as BotScheduleRow[] }));
 
-  return res.results || [];
+  const rows = res.results || [];
+  // Ensure active schedules always have an accurate future next_run_at
+  for (const b of rows) {
+    if (Number(b.enabled) === 1 && !b.next_run_at) {
+      const nextIso = computeNextRunAtIso(b.runner_platform, Number(b.cadence_seconds || 900), nowMs);
+      b.next_run_at = nextIso;
+      await db
+        .prepare("UPDATE bot_schedules SET next_run_at = ?, updated_at = ? WHERE bot_key = ?")
+        .bind(nextIso, nowIso, b.bot_key)
+        .run()
+        .catch(() => undefined);
+    }
+  }
+
+  return rows;
 }

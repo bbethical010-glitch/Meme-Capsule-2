@@ -1,7 +1,7 @@
 ---
 project: Meme Capsule — Serverless Edge Backend & Curation Engine
 status: production
-current_phase: Corpus Restructure v2 (5-State Exclusivity), D1 Read Optimization & Automation Hard-Paused
+current_phase: Corpus Restructure v2 (5-State Exclusivity), Resource Audit & Persisted Multi-Bot Pause/Resume Control
 architecture: Cloudflare Pages + Functions + D1 (SQLite) + R2 Media CDN
 deployed_url: https://meme-capsule-eww.pages.dev
 mobile_companion_app: com.meme.capsule (v3.8 / versionCode 29; v3.7 / versionCode 28 on Google Play)
@@ -21,12 +21,18 @@ This repository serves as the **Serverless Edge Backend, Multi-Judge Curation En
   - Raised `ANALYTICS_KV` TTL for Android summary readers (`ANDROID_ANALYTICS_TTL`) from `60s` to `300s` (`functions/_shared/analyticsCache.ts`) and ensured `AnalyticsPreviewPage` auto-refresh respects KV cache (bypassing cache only on explicit manual refresh).
   - Updated `workers/analyticsAggregator.ts` to filter `android_analytics_daily_summary` cleanly with `received_at >= date('now', '-1 day')`, dropped a stray unused `.bind()`, and gated the legacy `meme_events` full-scan pass (skipped when `MAX(id)` is unchanged within 6 hours unless triggered manually or reset).
 
-### Global Automation Hard-Pause Lock (`2026-12-10` — `4cc3389`):
-- **Temporary Full Pause (`AUTOMATIONS_GLOBALLY_PAUSED = true`)**: Per owner instruction, all autonomous Drive collection, bridge uploads, and AI Curator loops are **hard-paused** across both GitHub Actions and Cloudflare Edge until explicitly requested to re-enable:
-  - `.github/workflows/autonomous-curator.yml`: Commented out `schedule` cron (`*/30 * * * *`) and gated `run-ai-curator` with `if: false` so neither scheduled timers nor external `workflow_dispatch` triggers execute.
-  - Zero-D1 edge short-circuit (`functions/_shared/driveConfig.ts::isAutomationsPaused`): `GET/POST /api/admin/ingestion/bot-status`, `POST /api/admin/ingestion/drive-bridge`, `GET/POST /api/admin/ingestion/drive-cron`, `runAutonomousDrivePulse()`, and `workers/driveAutomationWorker.ts` return `paused: true` (`HTTP 423` on triggers/leases/bridge) **before any D1 query**, consuming `0` D1 row reads/writes while external timers settle.
-  - Hardened `tryAcquireBotLease()` to enforce `AND (? = 1 OR enabled = 1)` in D1 `bot_schedules` so disabled bots cannot acquire leases once unlocked.
-  - Added amber paused banner in `src/admin/DriveAutomationPanel.tsx` and dedicated unit tests in `tests/rollingBatchAndBridge.test.ts`.
+### Latest Implementation (`2026-12-13` — Cloudflare Resource Audit, Persisted Bot Controls, MIME Fix & Rolling Batch Ledger):
+- **Cloudflare Free-Tier Audit & Optimization Backlog (`docs/CLOUDFLARE_RESOURCE_AUDIT.md`, `docs/OPTIMIZATION_PROPOSALS.md`)**:
+  - Measured live D1 metrics (`2,676` active+archive+draft memes, `17.86 MB` DB size), full per-workflow row read/write counts, and documented `9` non-destructive optimization proposals (`OPT-01`..`OPT-09`) strictly **awaiting owner review & approval** before altering any caching or query trade-offs.
+- **True Persisted Pause / Resume (`functions/_shared/driveConfig.ts`, `bot-status.ts`, `drive-bridge.ts`, `drive-cron.ts`, `workers/driveAutomationWorker.ts`, `DriveAutomationPanel.tsx`)**:
+  - Removed the compile-time `AUTOMATIONS_GLOBALLY_PAUSED = true` lockout (`4cc3389`) that blocked Admin UI `▶ Resume` buttons (`HTTP 423`) and hid real telemetry behind fake zeros.
+  - Replaced it with D1 `bot_schedules.enabled` + Workers KV (`ANALYTICS_KV` key `automation:pause_state_v1`) fast-path caching: paused external checks (`?check_only=1`, Apps Script preflight, GitHub Actions `.github/workflows/autonomous-curator.yml`, `drive-cron`) exit with `0` D1 reads while full Admin Console requests still display accurate `run_count`, rolling batch capacity, and `drafts_awaiting_ai`. Both `drive_collector` and `ai_curator` remain **PAUSED (`enabled = 0`) in live D1 by default** until clicked **`▶ Resume`** / **`▶ Resume All Bots`** in Admin Control. Emergency env flag `AUTOMATIONS_PAUSED = "true"` remains supported.
+- **Strict Bot Schedule Separation & Accurate Countdowns (`computeNextRunAtIso`, `.github/workflows/autonomous-curator.yml`, `scripts/apps-script/meme-capsule-drive-sync.gs`)**:
+  - Aligned `github_actions` (`ai_curator`) countdowns to real `:00/:30 UTC` cron ticks (plus `>= 100` Draft threshold wake-up when Bot 2 is armed), and decoupled `runAutonomousDrivePulse(trigger="cron")` / `driveAutomationWorker` (`mode="ingest_only"`) so Drive Collector never silently steals AI Judge work.
+  - Added mid-loop pause checks inside `gdrivePipeline.ts` and `aiVisionEvaluator.ts`.
+- **Apps Script Throughput, WebP-in-`.jpg` Normalization & Batch Ledger Clarity (`drive-bridge.ts`, `gdrivePipeline.ts`, `functions/_shared/ingestion.ts`, `batches.ts`, `BatchHistoryDrawer.tsx`, `BatchInfoModal.tsx`)**:
+  - Normalized R2 storage extensions to match sniffed magic bytes (`MIME_BY_EXT[sniffedMime]`, fixing `.webp`-in-`.jpg` `mime_mismatch` false rejections while keeping original filenames), eliminated per-upload `refreshBatchStatus` D1 scans (~`796+` wasted rows/upload), raised safe Apps Script throughput (`MAX_PRECHECK_PER_RUN = 80`, `MAX_UPLOADS_PER_RUN = 35`), and batched relocation confirmations into `confirm_relocated_batch`.
+  - Updated `buildBatchPresentation()` + Batch Ledger UI so rolling Drive batches (`746 / 1,000` slots used = `694 live + 52 curated-purged`, ignoring historical pre-intake `mime_mismatch` rows) show clear `OPEN` status, source badges (`Google Drive Bot`, `Wrangler / R2 Sync`, `Admin Portal Upload`), readable names, and creation/update timestamps.
 
 ### Latest Implementation (Apps Script + GitHub Actions Autonomy, Rolling 1,000-Meme Batches & Live Bot Countdowns):
 1. **Database Schema & Free-Tier Index Optimization (`d1/migrations/033_bot_schedules_and_rolling_batches.sql`, `functions/_shared/rollingBatch.ts`)**:

@@ -50,6 +50,6 @@ This file provides guidance to Claude Code when working with code in this reposi
 ## Development Rules
 - Follow all permanent instructions in [`AGENT_RULES.md`](./AGENT_RULES.md).
 - Do not modify past database migrations (`000_complete_setup.sql` through `033_bot_schedules_and_rolling_batches.sql`).
-- Respect `AUTOMATIONS_GLOBALLY_PAUSED = true` in `functions/_shared/driveConfig.ts` and `.github/workflows/autonomous-curator.yml`; never re-enable automations without explicit owner authorization.
+- Multi-bot automation state (`drive_collector` / `ai_curator`) is persisted in D1 `bot_schedules` + `ANALYTICS_KV` (`automation:pause_state_v1`) and toggled via Admin Console; keep bots paused in live D1 by default unless testing/resumed, and use `AUTOMATIONS_PAUSED = "true"` only as an optional emergency env kill-switch.
 - Configure the server-side `ANALYTICS_APP_TOKEN` before enabling Android analytics ingestion.
 - Always verify changes with `npm run build` and `npm test` before considering any task complete.

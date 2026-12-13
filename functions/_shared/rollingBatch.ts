@@ -19,10 +19,13 @@ export interface RollingBatchSummary {
   max_items: number;
   remaining_slots: number;
   sealed: boolean;
+  uploaded_items: number;
+  curated_purged_items: number;
   ready_items: number;
   failed_items: number;
   status: string;
   created_at: string;
+  updated_at?: string | null;
 }
 
 /**
@@ -200,10 +203,16 @@ export async function getActiveRollingBatchSummary(db: D1Database): Promise<Roll
   await ensureRollingBatchSchema(db);
   const row = await db
     .prepare(
-      `SELECT id, actor_name, total_items, max_items, batch_sealed, ready_items, failed_items, status, created_at
-       FROM ingestion_batches
-       WHERE batch_kind = 'rolling_drive'
-       ORDER BY batch_sealed ASC, created_at DESC
+      `SELECT
+         b.id, b.actor_name, b.total_items, b.max_items, b.batch_sealed,
+         b.ready_items, b.failed_items, b.status, b.created_at, b.updated_at,
+         COUNT(CASE WHEN j.upload_state = 'uploaded' THEN 1 END) AS live_uploaded_items,
+         COUNT(CASE WHEN j.upload_state = 'failed' AND COALESCE(j.reject_reason, '') != 'mime_mismatch' THEN 1 END) AS real_failed_items
+       FROM ingestion_batches b
+       LEFT JOIN ingestion_jobs j ON b.id = j.batch_id
+       WHERE b.batch_kind = 'rolling_drive'
+       GROUP BY b.id
+       ORDER BY b.batch_sealed ASC, b.created_at DESC
        LIMIT 1`
     )
     .first<{
@@ -216,12 +225,17 @@ export async function getActiveRollingBatchSummary(db: D1Database): Promise<Roll
       failed_items: number;
       status: string;
       created_at: string;
+      updated_at: string | null;
+      live_uploaded_items: number;
+      real_failed_items: number;
     }>()
     .catch(() => null);
 
   if (!row) return null;
   const maxItems = Number(row.max_items || ROLLING_BATCH_MAX_ITEMS);
   const totalItems = Number(row.total_items || 0);
+  const liveUploaded = Number(row.live_uploaded_items || 0);
+  const purgedAfterUpload = Math.max(0, totalItems - liveUploaded);
   const sealed = Number(row.batch_sealed || 0) === 1 || totalItems >= maxItems;
 
   return {
@@ -231,10 +245,13 @@ export async function getActiveRollingBatchSummary(db: D1Database): Promise<Roll
     max_items: maxItems,
     remaining_slots: sealed ? 0 : Math.max(0, maxItems - totalItems),
     sealed,
+    uploaded_items: liveUploaded,
+    curated_purged_items: purgedAfterUpload,
     ready_items: Number(row.ready_items || 0),
-    failed_items: Number(row.failed_items || 0),
-    status: row.status,
+    failed_items: Number(row.real_failed_items || 0),
+    status: !sealed && liveUploaded > 0 ? "processing" : row.status,
     created_at: row.created_at,
+    updated_at: row.updated_at,
   };
 }
 

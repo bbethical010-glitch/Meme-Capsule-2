@@ -19,8 +19,8 @@
  *   GITHUB_PAT        = <fine-grained PAT actions:write>       (optional: immediate AI wake-up)
  */
 
-var MAX_PRECHECK_PER_RUN = 40;
-var MAX_UPLOADS_PER_RUN = 12;
+var MAX_PRECHECK_PER_RUN = 80;
+var MAX_UPLOADS_PER_RUN = 35;
 var TIME_BUDGET_MS = 260000; // 4m 20s safe ceiling below Google's 6-min execution limit
 var CADENCE_SECONDS = 900;   // 15 minutes
 
@@ -229,13 +229,42 @@ function runDriveSyncPulse() {
   var cfg = getConfig_();
   var owner = "gas-" + Utilities.getUuid().slice(0, 8);
   var startMs = Date.now();
+  var acquiredLease = false;
   var uploadedCount = 0;
   var duplicateCount = 0;
   var recoveredCount = 0;
   var errorCount = 0;
   var finalError = null;
+  var pendingConfirmations = [];
+  var touchedBatchIds = {};
+
+  function flushConfirmations_() {
+    if (!pendingConfirmations.length) return;
+    var batchIds = Object.keys(touchedBatchIds);
+    var copy = pendingConfirmations.slice();
+    pendingConfirmations = [];
+    touchedBatchIds = {};
+    for (var idx = 0; idx < copy.length; idx += 50) {
+      var chunk = copy.slice(idx, idx + 50);
+      callJsonApi_(cfg, "/api/admin/ingestion/drive-bridge", "POST", {
+        action: "confirm_relocated_batch",
+        items: chunk,
+        batch_ids: idx === 0 ? batchIds : [],
+      });
+    }
+  }
 
   try {
+    // 0. Zero-D1-read preflight check via KV cache BEFORE touching leases or Drive!
+    var preflight = callJsonApi_(cfg, "/api/admin/ingestion/bot-status?check_only=1&bot_key=drive_collector", "GET");
+    if (
+      preflight.status === 423 ||
+      (preflight.data && (preflight.data.paused || preflight.data.drive_collector_enabled === false))
+    ) {
+      Logger.log("Skipped: Bot 1 (Drive Collector) is paused in Admin Control (0 D1 reads/writes used).");
+      return;
+    }
+
     // 1. Acquire strict non-overlapping D1 lease
     var leaseRes = callJsonApi_(cfg, "/api/admin/ingestion/bot-status", "POST", {
       action: "acquire_lease",
@@ -243,10 +272,18 @@ function runDriveSyncPulse() {
       owner: owner,
       ttl_seconds: 360,
     });
+    if (leaseRes.status === 423 || (leaseRes.data && leaseRes.data.paused)) {
+      Logger.log("Skipped: Drive collector paused in Admin Control.");
+      return;
+    }
     if (leaseRes.status === 409 || (leaseRes.data && leaseRes.data.busy)) {
       Logger.log("Skipped: Cloudflare reports another Drive collector job is currently running.");
       return;
     }
+    if (leaseRes.status !== 200) {
+      throw new Error("acquire_lease failed HTTP " + leaseRes.status + ": " + JSON.stringify(leaseRes.data));
+    }
+    acquiredLease = true;
 
     // 2. Discover candidate images (skip Cloudflare precheck completely if empty -> 0 wasted DB reads!)
     var candidates = listPendingImages_(cfg, MAX_PRECHECK_PER_RUN);
@@ -272,6 +309,10 @@ function runDriveSyncPulse() {
       }),
     });
 
+    if (preRes.status === 423 || (preRes.data && preRes.data.paused)) {
+      Logger.log("Stopped: paused mid-run in Admin Control.");
+      return;
+    }
     if (preRes.status !== 200 || !preRes.data || !preRes.data.success) {
       throw new Error("Precheck failed (HTTP " + preRes.status + "): " + JSON.stringify(preRes.data));
     }
@@ -294,10 +335,10 @@ function runDriveSyncPulse() {
 
       if (item.action === "recover_relocate" || item.action === "already_relocated") {
         entry.file.moveTo(uploadedFolder);
-        callJsonApi_(cfg, "/api/admin/ingestion/drive-bridge", "POST", {
-          action: "confirm_relocated",
+        pendingConfirmations.push({
           drive_file_id: entry.drive_file_id,
           relocated_folder: cfg.uploadedName,
+          status: "relocated",
         });
         recoveredCount++;
         continue;
@@ -305,6 +346,11 @@ function runDriveSyncPulse() {
 
       if (item.action === "skip_confirmed_dup" || item.action === "invalid") {
         entry.file.moveTo(skippedFolder);
+        pendingConfirmations.push({
+          drive_file_id: entry.drive_file_id,
+          relocated_folder: cfg.skippedName,
+          status: item.action === "invalid" ? "rejected" : "duplicate",
+        });
         duplicateCount++;
         continue;
       }
@@ -314,16 +360,27 @@ function runDriveSyncPulse() {
         uploadsAttempted++;
 
         var upRes = uploadFileBinary_(cfg, entry.file, entry.parentFolderId);
+        if (upRes.status === 423 || (upRes.data && upRes.data.paused)) {
+          Logger.log("Stopped mid-loop: Drive Collector was paused in Admin Control.");
+          break;
+        }
         if (upRes.data && upRes.data.action === "move_uploaded") {
           entry.file.moveTo(uploadedFolder);
-          callJsonApi_(cfg, "/api/admin/ingestion/drive-bridge", "POST", {
-            action: "confirm_relocated",
+          if (upRes.data.batch_id) touchedBatchIds[upRes.data.batch_id] = true;
+          pendingConfirmations.push({
             drive_file_id: entry.drive_file_id,
             relocated_folder: cfg.uploadedName,
+            status: "relocated",
+            batch_id: upRes.data.batch_id || undefined,
           });
           uploadedCount++;
         } else if (upRes.data && upRes.data.action === "move_skipped") {
           entry.file.moveTo(skippedFolder);
+          pendingConfirmations.push({
+            drive_file_id: entry.drive_file_id,
+            relocated_folder: cfg.skippedName,
+            status: upRes.data.reason === "duplicate" || upRes.data.reason === "previously_purged" ? "duplicate" : "rejected",
+          });
           duplicateCount++;
         } else {
           errorCount++;
@@ -338,11 +395,21 @@ function runDriveSyncPulse() {
       }
     }
 
-    // 4. Threshold wake-up: if waiting Drafts >= ai_threshold (e.g. 100), nudge GitHub AI Curator immediately!
-    var postStatus = callJsonApi_(cfg, "/api/admin/ingestion/bot-status?check_only=1", "GET");
-    if (postStatus.status === 200 && postStatus.data && postStatus.data.should_trigger_ai) {
-      Logger.log("Draft threshold reached (" + postStatus.data.drafts_awaiting_ai + "). Triggering AI Curator...");
-      triggerGitHubAiCurator_(cfg);
+    // Batch-confirm all Drive moves & refresh rolling batch status in ONE HTTP call
+    flushConfirmations_();
+
+    // 4. Threshold wake-up: only nudge AI Curator if Bot 2 is enabled and Drafts >= threshold
+    if (uploadedCount > 0 || (preRes.data && preRes.data.should_trigger_ai)) {
+      var postStatus = callJsonApi_(cfg, "/api/admin/ingestion/bot-status?check_only=1&bot_key=ai_curator", "GET");
+      if (
+        postStatus.status === 200 &&
+        postStatus.data &&
+        postStatus.data.should_trigger_ai &&
+        postStatus.data.ai_curator_enabled !== false
+      ) {
+        Logger.log("Draft threshold reached (" + postStatus.data.drafts_awaiting_ai + "). Triggering AI Curator...");
+        triggerGitHubAiCurator_(cfg);
+      }
     }
   } catch (err) {
     finalError = err && err.message ? err.message : String(err);
@@ -350,19 +417,22 @@ function runDriveSyncPulse() {
     Logger.log("Apps Script run failed: " + finalError);
   } finally {
     try {
-      callJsonApi_(cfg, "/api/admin/ingestion/bot-status", "POST", {
-        action: "heartbeat",
-        bot_key: "drive_collector",
-        owner: owner,
-        phase: finalError ? "error" : "finished",
-        cadence_seconds: CADENCE_SECONDS,
-        result_text:
-          "+" + uploadedCount + " uploaded, " +
-          duplicateCount + " dups skipped" +
-          (recoveredCount ? ", " + recoveredCount + " recovered" : "") +
-          (errorCount ? ", " + errorCount + " errors" : ""),
-        error_text: finalError,
-      });
+      flushConfirmations_();
+      if (acquiredLease) {
+        callJsonApi_(cfg, "/api/admin/ingestion/bot-status", "POST", {
+          action: "heartbeat",
+          bot_key: "drive_collector",
+          owner: owner,
+          phase: finalError ? "error" : "finished",
+          cadence_seconds: CADENCE_SECONDS,
+          result_text:
+            "+" + uploadedCount + " uploaded, " +
+            duplicateCount + " dups skipped" +
+            (recoveredCount ? ", " + recoveredCount + " recovered" : "") +
+            (errorCount ? ", " + errorCount + " errors" : ""),
+          error_text: finalError,
+        });
+      }
     } catch (hbErr) {
       Logger.log("Heartbeat release warning: " + hbErr);
     }

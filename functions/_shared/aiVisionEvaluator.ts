@@ -9,6 +9,7 @@ import {
 import { transitionMeme } from "./corpus";
 import {
   createAdminNotification,
+  isAutomationsPaused,
   releaseBotLease,
   tryAcquireBotLease,
   writePipelineLog,
@@ -441,6 +442,7 @@ export async function runBatchAiReviewPulse(
     force?: boolean;
     skipLease?: boolean;
     lockOwner?: string;
+    allowWhenPaused?: boolean;
   } = {}
 ): Promise<BatchAiReviewResult> {
   const maxItems = Math.max(1, Math.min(5, options.maxItems ?? 2));
@@ -461,7 +463,14 @@ export async function runBatchAiReviewPulse(
   }
 
   if (!holdsOuterLock) {
-    const lease = await tryAcquireBotLease(env.DB, "ai_curator", pulseOwner, 120, Boolean(options.force));
+    const lease = await tryAcquireBotLease(
+      env.DB,
+      "ai_curator",
+      pulseOwner,
+      120,
+      Boolean(options.force),
+      Boolean(options.allowWhenPaused)
+    );
     if (!lease.acquired) {
       return {
         picked: 0,
@@ -539,7 +548,19 @@ export async function runBatchAiReviewPulse(
         ? await loadJudge4PresetCandidates(env, options.aiFallbackEnabled !== false)
         : [];
 
-    for (const item of candidates) {
+    for (let idx = 0; idx < candidates.length; idx++) {
+      const item = candidates[idx];
+      if (idx > 0 && !options.allowWhenPaused) {
+        if (isAutomationsPaused(env)) break;
+        const midBot = await env.DB.prepare(
+          "SELECT enabled FROM bot_schedules WHERE bot_key = 'ai_curator'"
+        )
+          .first<{ enabled: number }>()
+          .catch(() => null);
+        if (midBot && Number(midBot.enabled) === 0) {
+          break;
+        }
+      }
       const attemptNow = new Date().toISOString();
       const leaseExpires = new Date(Date.now() + INGESTION_LEASE_MS).toISOString();
       const leaseOwner = `ai-bot-${crypto.randomUUID().slice(0, 8)}`;

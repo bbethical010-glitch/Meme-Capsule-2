@@ -9,6 +9,7 @@ import { runAutonomousDrivePulse } from "../functions/_shared/gdrivePipeline";
 import { onRequestPost as driveBridgePost } from "../functions/api/admin/ingestion/drive-bridge";
 import { onRequestGet as botStatusGet, onRequestPost as botStatusPost } from "../functions/api/admin/ingestion/bot-status";
 import { onRequestPost as driveCronPost } from "../functions/api/admin/ingestion/drive-cron";
+import { onRequestGet as batchesGet } from "../functions/api/admin/ingestion/batches";
 
 const PNG_HEADER = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -30,6 +31,34 @@ function makePng(tag: number): Uint8Array {
   buf[PNG_HEADER.length + 2] = (tag >> 8) & 0xff;
   buf[PNG_HEADER.length + 3] = tag & 0xff;
   return buf;
+}
+
+function makeWebp(tag: number): Uint8Array {
+  const buf = new Uint8Array(24);
+  new TextEncoder().encodeInto("RIFF", buf.subarray(0, 4));
+  new TextEncoder().encodeInto("WEBP", buf.subarray(8, 12));
+  new TextEncoder().encodeInto("VP8 ", buf.subarray(12, 16));
+  buf[20] = (tag >> 24) & 0xff;
+  buf[21] = (tag >> 16) & 0xff;
+  buf[22] = (tag >> 8) & 0xff;
+  buf[23] = tag & 0xff;
+  return buf;
+}
+
+class MemoryKV {
+  public store = new Map<string, string>();
+  async get(key: string, type?: string) {
+    const val = this.store.get(key);
+    if (val === undefined) return null;
+    if (type === "json") return JSON.parse(val);
+    return val;
+  }
+  async put(key: string, value: string) {
+    this.store.set(key, String(value));
+  }
+  async delete(key: string) {
+    this.store.delete(key);
+  }
 }
 
 class MemoryR2 {
@@ -607,7 +636,7 @@ describe("Rolling 1,000-Meme Batcher, Apps Script Bridge & Non-Overlapping Bot T
     expect(Date.parse(aiBot.next_run_at)).toBeGreaterThan(Date.now());
   });
 
-  it("hard-pauses all automation endpoints with ZERO D1 reads/writes and blocks disabled bot leases", async () => {
+  it("enforces KV-cached Admin pause & PAUSE_ALL_AUTOMATIONS with ZERO D1 reads/writes on scheduled pings", async () => {
     const { env, adminToken, bridgeToken } = await createTestHarness();
 
     // 1. Even if automation is enabled at test harness level, a disabled bot_schedules row (enabled = 0) MUST reject non-forced lease acquisition
@@ -616,7 +645,7 @@ describe("Rolling 1,000-Meme Batcher, Apps Script Bridge & Non-Overlapping Bot T
     const disabledLease = await tryAcquireBotLease(env.DB, "drive_collector", "apps-script-test", 120, false);
     expect(disabledLease.acquired).toBe(false);
 
-    // 2. Without UNPAUSE_AUTOMATION_FOR_TEST, all automation routes MUST short-circuit BEFORE any D1 call!
+    // 2. When KV cache reports both bots paused (after Admin Pause), automation checks short-circuit with 0 D1 calls!
     let dbTouched = false;
     const failingDb = {
       prepare() {
@@ -633,23 +662,36 @@ describe("Rolling 1,000-Meme Batcher, Apps Script Bridge & Non-Overlapping Bot T
       },
     } as unknown as D1Database;
 
-    const pausedEnv: Env = {
+    const kv = new MemoryKV();
+    await kv.put(
+      "automation:pause_state_v1",
+      JSON.stringify({
+        drive_collector_enabled: false,
+        ai_curator_enabled: false,
+        master_paused: true,
+        updated_at: new Date().toISOString(),
+      })
+    );
+
+    const pausedKvEnv: Env = {
       DB: failingDb,
       MEMES_BUCKET: new MemoryR2() as unknown as R2Bucket,
+      ANALYTICS_KV: kv as unknown as KVNamespace,
       ADMIN_API_TOKEN: adminToken,
       APPS_SCRIPT_BRIDGE_TOKEN: bridgeToken,
       R2_PUBLIC_URL: "https://media.test",
     };
 
     const getRes = await botStatusGet({
-      request: new Request("https://example.test/api/admin/ingestion/bot-status?check_only=1", {
+      request: new Request("https://example.test/api/admin/ingestion/bot-status?check_only=1&bot_key=ai_curator", {
         headers: { "X-Bridge-Token": bridgeToken },
       }),
-      env: pausedEnv,
+      env: pausedKvEnv,
     } as any);
     expect(getRes.status).toBe(200);
     const getBody = (await getRes.json()) as any;
     expect(getBody.paused).toBe(true);
+    expect(getBody.ai_curator_enabled).toBe(false);
     expect(getBody.should_trigger_ai).toBe(false);
 
     const leaseRes = await botStatusPost({
@@ -658,7 +700,7 @@ describe("Rolling 1,000-Meme Batcher, Apps Script Bridge & Non-Overlapping Bot T
         headers: { "Content-Type": "application/json", "X-Bridge-Token": bridgeToken },
         body: JSON.stringify({ action: "acquire_lease", bot_key: "drive_collector", owner: "gas-1" }),
       }),
-      env: pausedEnv,
+      env: pausedKvEnv,
     } as any);
     expect(leaseRes.status).toBe(423);
     expect(((await leaseRes.json()) as any).paused).toBe(true);
@@ -669,7 +711,7 @@ describe("Rolling 1,000-Meme Batcher, Apps Script Bridge & Non-Overlapping Bot T
         headers: { "Content-Type": "application/json", "X-Bridge-Token": bridgeToken },
         body: JSON.stringify({ action: "precheck", candidates: [] }),
       }),
-      env: pausedEnv,
+      env: pausedKvEnv,
     } as any);
     expect(bridgeRes.status).toBe(423);
     expect(((await bridgeRes.json()) as any).paused).toBe(true);
@@ -680,14 +722,164 @@ describe("Rolling 1,000-Meme Batcher, Apps Script Bridge & Non-Overlapping Bot T
         headers: { "Content-Type": "application/json", "X-Admin-Token": adminToken },
         body: JSON.stringify({ trigger: "auto_runner", mode: "ai_only" }),
       }),
-      env: pausedEnv,
+      env: pausedKvEnv,
     } as any);
     expect(cronRes.status).toBe(423);
     expect(((await cronRes.json()) as any).paused).toBe(true);
 
-    const pulseRes = await runAutonomousDrivePulse(pausedEnv, { trigger: "cron", mode: "full" });
-    expect(pulseRes.success).toBe(false);
+    const pulseRes = await runAutonomousDrivePulse(pausedKvEnv, { trigger: "cron", mode: "full" });
     expect(pulseRes.status).toBe("disabled");
     expect(dbTouched).toBe(false);
+
+    // 3. Explicit AUTOMATIONS_PAUSED='true' emergency env flag also blocks even without KV
+    const emergencyPausedEnv: Env = {
+      DB: failingDb,
+      MEMES_BUCKET: new MemoryR2() as unknown as R2Bucket,
+      ADMIN_API_TOKEN: adminToken,
+      APPS_SCRIPT_BRIDGE_TOKEN: bridgeToken,
+      R2_PUBLIC_URL: "https://media.test",
+      AUTOMATIONS_PAUSED: "true",
+    };
+    const emergencyPulse = await runAutonomousDrivePulse(emergencyPausedEnv, { trigger: "manual_admin", mode: "ai_only" });
+    expect(emergencyPulse.status).toBe("disabled");
+    expect(dbTouched).toBe(false);
+  });
+
+  it("persists Admin pause_all & resume_all, exposes live telemetry when paused, and aligns GitHub Actions :00/:30 UTC countdowns", async () => {
+    const { env, adminToken, sqlite } = await createTestHarness();
+    const kv = new MemoryKV();
+    const liveEnv: Env = {
+      ...env,
+      UNPAUSE_AUTOMATION_FOR_TEST: undefined,
+      ANALYTICS_KV: kv as unknown as KVNamespace,
+    };
+    await ensureDriveAutomationTables(liveEnv.DB);
+    sqlite.prepare("UPDATE bot_schedules SET run_count = 77 WHERE bot_key = 'drive_collector'").run();
+
+    // Admin pauses all bots cleanly
+    const pauseRes = await botStatusPost({
+      request: new Request("https://example.test/api/admin/ingestion/bot-status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${adminToken}` },
+        body: JSON.stringify({ action: "pause_all" }),
+      }),
+      env: liveEnv,
+    } as any);
+    expect(pauseRes.status).toBe(200);
+    const pauseJson = (await pauseRes.json()) as any;
+    expect(pauseJson.paused).toBe(true);
+    expect(kv.store.get("automation:pause_state_v1")).toContain('"master_paused":true');
+
+    // Full Admin UI fetch (no check_only) MUST still return true run_count & stats while paused!
+    const uiRes = await botStatusGet({
+      request: new Request("https://example.test/api/admin/ingestion/bot-status", {
+        headers: { "Authorization": `Bearer ${adminToken}` },
+      }),
+      env: liveEnv,
+    } as any);
+    expect(uiRes.status).toBe(200);
+    const uiJson = (await uiRes.json()) as any;
+    expect(uiJson.paused).toBe(true);
+    const driveBotPaused = uiJson.bots.find((b: any) => b.bot_key === "drive_collector");
+    expect(driveBotPaused.run_count).toBe(77);
+    expect(driveBotPaused.enabled).toBe(false);
+
+    // Admin resumes all bots -> enabled=1, aligned :00/:30 UTC next_run_at for github_actions, KV updated
+    const resumeRes = await botStatusPost({
+      request: new Request("https://example.test/api/admin/ingestion/bot-status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${adminToken}` },
+        body: JSON.stringify({ action: "resume_all" }),
+      }),
+      env: liveEnv,
+    } as any);
+    expect(resumeRes.status).toBe(200);
+    const resumeJson = (await resumeRes.json()) as any;
+    expect(resumeJson.paused).toBe(false);
+    const aiBotResumed = resumeJson.bots.find((b: any) => b.bot_key === "ai_curator");
+    expect(aiBotResumed.enabled).toBe(true);
+    const nextMinute = new Date(aiBotResumed.next_run_at).getUTCMinutes();
+    expect([0, 30]).toContain(nextMinute);
+    expect(kv.store.get("automation:pause_state_v1")).toContain('"master_paused":false');
+  });
+
+  it("normalizes WebP-in-.jpg uploads to .webp R2 paths, batches confirm_relocated_batch, and formats open rolling Drive batches accurately", async () => {
+    const { env, sqlite, adminToken, bridgeToken, bucket } = await createTestHarness();
+
+    // 1. Upload WebP bytes under an Instagram-style .jpg filename via Apps Script bridge
+    const webpBytes = makeWebp(9001);
+    const fd = new FormData();
+    fd.append("action", "upload_one");
+    fd.append("drive_file_id", "gd-webp-1");
+    fd.append("parent_folder_id", "root-folder");
+    fd.append("file_name", "2026-12-08_10-00_UTC_ABC123DEF45.jpg");
+    fd.append("file", new File([webpBytes], "2026-12-08_10-00_UTC_ABC123DEF45.jpg", { type: "image/jpeg" }));
+
+    const upRes = await driveBridgePost({
+      request: new Request("https://example.test/api/admin/ingestion/drive-bridge", {
+        method: "POST",
+        headers: { "X-Bridge-Token": bridgeToken },
+        body: fd,
+      }),
+      env,
+    } as any);
+    expect(upRes.status).toBe(200);
+    const upJson = (await upRes.json()) as any;
+    expect(upJson.action).toBe("move_uploaded");
+    expect(upJson.mime_type).toBe("image/webp");
+    expect(bucket.objects.size).toBe(1);
+    const savedR2Key = Array.from(bucket.objects.keys())[0];
+    expect(savedR2Key.endsWith(".webp")).toBe(true);
+
+    // 2. Simulate historical pre-intake mime_mismatch noise & 1 curated purge row in same rolling batch
+    const batchId = upJson.batch_id as string;
+    sqlite
+      .prepare(
+        `INSERT INTO ingestion_jobs (job_id, idempotency_key, batch_id, meme_id, original_filename, title, content_hash, byte_size, mime_type, upload_state, state, reject_reason, created_at, updated_at)
+         VALUES ('job-legacy-mm', 'idem-mm-1', ?, 'meme-mm-1', 'bad.jpg', 'bad', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 100, 'image/webp', 'failed', 'failed', 'mime_mismatch', '2026-12-08T10:00:00Z', '2026-12-08T10:00:00Z')`
+      )
+      .run(batchId);
+    // Simulate another rolling slot previously uploaded then purged during curation
+    sqlite.prepare("UPDATE ingestion_batches SET total_items = 2 WHERE id = ?").run(batchId);
+
+    // 3. Batch-confirm relocation & verify Batch Ledger presentation shows OPEN + source_label + curated_purged_items
+    const batchConfirmRes = await driveBridgePost({
+      request: new Request("https://example.test/api/admin/ingestion/drive-bridge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Bridge-Token": bridgeToken },
+        body: JSON.stringify({
+          action: "confirm_relocated_batch",
+          items: [{ drive_file_id: "gd-webp-1", relocated_folder: "_Uploaded_Memes", status: "relocated", batch_id: batchId }],
+          batch_ids: [batchId],
+        }),
+      }),
+      env,
+    } as any);
+    expect(batchConfirmRes.status).toBe(200);
+
+    const ledgerRow = sqlite
+      .prepare("SELECT status, relocated_folder FROM drive_file_ledger WHERE drive_file_id = 'gd-webp-1'")
+      .get() as { status: string; relocated_folder: string };
+    expect(ledgerRow.status).toBe("relocated");
+    expect(ledgerRow.relocated_folder).toBe("_Uploaded_Memes");
+
+    const batchesRes = await batchesGet({
+      request: new Request("https://example.test/api/admin/ingestion/batches", {
+        headers: { "Authorization": `Bearer ${adminToken}` },
+      }),
+      env,
+    } as any);
+    expect(batchesRes.status).toBe(200);
+    const batchesJson = (await batchesRes.json()) as any;
+    const driveBatch = batchesJson.batches.find((b: any) => b.id === batchId);
+    expect(driveBatch).toBeTruthy();
+    expect(driveBatch.status).toBe("open");
+    expect(driveBatch.source_category).toBe("google_drive");
+    expect(driveBatch.source_label).toBe("Google Drive Bot");
+    expect(driveBatch.display_name).toContain("Google Drive Batch #1 (Rolling)");
+    expect(driveBatch.uploaded_items).toBe(1);
+    expect(driveBatch.curated_purged_items).toBe(1);
+    expect(driveBatch.ignored_mime_mismatch_items).toBe(1);
+    expect(driveBatch.upload_failed_items).toBe(0);
   });
 });

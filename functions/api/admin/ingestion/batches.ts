@@ -5,6 +5,7 @@ import {
   INGESTION_MAX_BATCH_BYTES,
   INGESTION_MAX_FILE_BYTES,
   INGESTION_MAX_ITEMS,
+  buildBatchPresentation,
   getBatchStatus,
   hasIngestionSchema,
   isSupportedImageType,
@@ -15,6 +16,7 @@ import {
   toPublicUrl,
   type IngestionBatchRow
 } from "../../../_shared/ingestion";
+import { ensureRollingBatchSchema } from "../../../_shared/rollingBatch";
 
 type BatchItemInput = {
   idempotency_key?: string;
@@ -72,35 +74,73 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     const offset = Math.max(0, parseInt(url.searchParams.get("offset") || "0", 10));
 
     try {
+      await ensureRollingBatchSchema(env.DB);
       const batchesRes = await env.DB.prepare(`
-        SELECT b.id, b.idempotency_key, b.actor_name, b.status,
+        SELECT b.id, b.idempotency_key, b.actor_id, b.actor_name, b.source,
+               b.batch_kind, b.max_items, b.batch_sealed, b.status,
                b.total_items, b.total_bytes, b.ready_items, b.failed_items,
-               b.created_at, b.completed_at,
+               b.created_at, b.updated_at, b.completed_at,
                COUNT(j.job_id) as total_jobs,
                SUM(CASE WHEN j.upload_state = 'uploaded' THEN 1 ELSE 0 END) as uploaded_items,
                SUM(CASE WHEN j.upload_state = 'failed' THEN 1 ELSE 0 END) as upload_failed_items,
+               SUM(CASE WHEN j.upload_state = 'failed' AND COALESCE(j.reject_reason, '') != 'mime_mismatch' THEN 1 ELSE 0 END) as real_upload_failed_items,
+               SUM(CASE WHEN j.upload_state = 'uploading' OR j.state = 'processing' THEN 1 ELSE 0 END) as busy_items,
                COALESCE(SUM(CASE WHEN j.upload_state = 'uploaded' THEN j.byte_size ELSE 0 END), 0) as uploaded_bytes
         FROM ingestion_batches b
         LEFT JOIN ingestion_jobs j ON b.id = j.batch_id
         GROUP BY b.id
-        ORDER BY b.created_at DESC
+        ORDER BY COALESCE(b.updated_at, b.created_at) DESC, b.created_at DESC
         LIMIT ? OFFSET ?
       `).bind(limit, offset).all();
 
       return json({
-        batches: (batchesRes.results || []).map((row: any) => ({
-          id: row.id,
-          idempotency_key: row.idempotency_key,
-          actor_name: row.actor_name || "Admin",
-          status: row.status,
-          total_items: Number(row.total_items) || Number(row.total_jobs) || 0,
-          uploaded_items: Number(row.uploaded_items) || 0,
-          upload_failed_items: Number(row.upload_failed_items) || 0,
-          total_bytes: Number(row.total_bytes) || 0,
-          uploaded_bytes: Number(row.uploaded_bytes) || 0,
-          created_at: row.created_at,
-          completed_at: row.completed_at
-        }))
+        batches: (batchesRes.results || []).map((row: any) => {
+          const totalItems = Number(row.total_items) || Number(row.total_jobs) || 0;
+          const uploadedItems = Number(row.uploaded_items) || 0;
+          const allFailed = Number(row.upload_failed_items) || 0;
+          const realFailed = Number(row.real_upload_failed_items) || 0;
+          const pres = buildBatchPresentation({
+            id: row.id,
+            source: row.source,
+            batch_kind: row.batch_kind,
+            actor_id: row.actor_id,
+            actor_name: row.actor_name,
+            status: row.status,
+            max_items: row.max_items,
+            batch_sealed: row.batch_sealed,
+            total_items: totalItems,
+            uploaded_items: uploadedItems,
+            real_upload_failed_items: realFailed,
+            all_upload_failed_items: allFailed,
+            busy_items: Number(row.busy_items) || 0,
+          });
+          return {
+            id: row.id,
+            idempotency_key: row.idempotency_key,
+            actor_id: row.actor_id,
+            actor_name: row.actor_name || "Admin",
+            source: row.source || null,
+            source_category: pres.source_category,
+            source_label: pres.source_label,
+            display_name: pres.display_name,
+            batch_kind: pres.is_rolling_drive ? "rolling_drive" : row.batch_kind || "standard",
+            max_items: pres.max_items,
+            batch_sealed: pres.batch_sealed,
+            is_open_rolling: pres.is_open_rolling,
+            status: pres.effective_status,
+            raw_status: row.status,
+            total_items: totalItems,
+            uploaded_items: uploadedItems,
+            upload_failed_items: pres.is_rolling_drive ? realFailed : allFailed,
+            curated_purged_items: pres.curated_purged_items,
+            ignored_mime_mismatch_items: pres.ignored_mime_mismatch_items,
+            total_bytes: Number(row.total_bytes) || 0,
+            uploaded_bytes: Number(row.uploaded_bytes) || 0,
+            created_at: row.created_at,
+            updated_at: row.updated_at || null,
+            completed_at: row.completed_at
+          };
+        })
       });
     } catch (error) {
       return json({ error: error instanceof Error ? error.message : "Unable to list ingestion batches." }, { status: 503 });

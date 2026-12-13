@@ -1,4 +1,4 @@
-﻿# MEME CAPSULE — MASTER KNOWLEDGE DOCUMENT & CANONICAL SYSTEM SPECIFICATION
+# MEME CAPSULE — MASTER KNOWLEDGE DOCUMENT & CANONICAL SYSTEM SPECIFICATION
 ### The Definitive System Reference for Developers, AI Coding Agents, Curators, Product Teams & Marketers
 
 > **Document Type:** Canonical Master Architecture, Technical & Product Specification  
@@ -153,7 +153,7 @@ Modern internet culture is trapped inside social media feeds (Instagram, TikTok,
 - **Pro Tier In-App Purchase:** One-time upgrade (`remove_ads_forever` via `@capgo/native-purchases`) unlocking Zero Ads, Unlimited Vault, and permanent Triple Drop access.
 - **Multi-Judge Consensus & SuperAdmin Arbitration:** Three-human majority consensus (`Judges 1–3`) in `/curate` backed by sole advisory AI Judge (`ai-judge` / `user-judge4`), inspectable `/curate/failures` retry modal, and binding SuperAdmin arbitration on splits.
 - **5-State Corpus Restructure v2 (Migrations 029–033):** Strictly enforced mutually exclusive lifecycle (`draft`, `archive`, `active`, `conflict`, `excluded`) governed by `functions/_shared/corpus.ts::transitionMeme()` and `functions/_shared/intake.ts::intakeMeme()`, plus Machine 7 R2 ghost-row reconciliation.
-- **Admin Control Panel & SQL Runner (`/admin`):** Grouped Collection/Curation/Operations navigation, unified 5-state corpus breakdown cards (`CorpusCategoryCards`), dedicated `[EXCLUDED]` filter tab, R2-to-D1 pagination sync, SQL Playground, Push Notifications, rolling 1,000-meme batch Google Drive intake & AI Curator controls (**currently globally hard-paused via `AUTOMATIONS_GLOBALLY_PAUSED = true`**), and Live Notifications & Automation Logs.
+- **Admin Control Panel & SQL Runner (`/admin`):** Grouped Collection/Curation/Operations navigation, unified 5-state corpus breakdown cards (`CorpusCategoryCards`), dedicated `[EXCLUDED]` filter tab, R2-to-D1 pagination sync, SQL Playground, Push Notifications, rolling 1,000-meme batch Google Drive intake & AI Curator controls (persisted KV+D1 **`⏸ Pause All` / `▶ Resume All`** toggles; paused by default in live D1 with `0` D1 reads on paused polling), Batch Ledger source/purge attribution, and Live Notifications & Automation Logs.
 - **Token-Gated Safety Moderation (`/reports`):** Ingestion of user-flagged content (`POST /api/report`) with one-click soft-archival and `content_blacklist` enforcement.
 - **Multimodal AI Pre-Curator Loop (`/ai-judge`):** Gemini Vision and Python NVIDIA NIM Llama 3.2 11B Vision pipeline categorizing humor mechanisms, topics, and safety.
 
@@ -1019,7 +1019,7 @@ All transitions must execute through the single authoritative state writer (`fun
 5. **`ingestion_batches`, `ingestion_jobs`, `ingestion_ai_evaluations` (Durable Rolling Batches & AI Queue):**
    - Tracks idempotent uploads, rolling `1,000`-meme Drive batches (`batch_kind = 'rolling_drive'`, `max_items = 1000`, `batch_sealed`), single-AI `judge4` evaluation results/errors, and `human_ready` promotion.
 6. **`drive_ingestion_config`, `drive_file_ledger`, `bot_schedules`, `admin_notifications`, `system_event_logs` (Migrations 026, 031–033):**
-   - Stores Drive source folder config, shortcode/SHA-256 ledger (`_Uploaded_Memes` / `_Duplicates_Skipped`), non-overlapping bot lease locks & countdowns, and structured admin alerts. (**Note:** Automated intake, Drive bridge, and AI Curator triggers are currently globally hard-paused via `AUTOMATIONS_GLOBALLY_PAUSED = true` so pollers consume `0` D1 reads/writes until re-enabled by the owner.)
+   - Stores Drive source folder config, shortcode/SHA-256 ledger (`_Uploaded_Memes` / `_Duplicates_Skipped`), non-overlapping bot lease locks & countdowns, and structured admin alerts. (**Note:** Pause/resume state is persisted in D1 `bot_schedules` + `ANALYTICS_KV` key `automation:pause_state_v1`, consuming `0` D1 reads on paused `check_only` pollers until resumed in `/admin`.)
 7. **`meme_force_removals`, `meme_purge_log`, `meme_state_log`, `corpus_maintenance_runs` (Immutable Audit & Purge Logs):**
    - Records every state transition, irreversible Force Remove / Machine 7 R2 ghost purge, and scheduled maintenance run.
 8. **`meme_reports` & `content_blacklist` (Safety Moderation):**
@@ -1060,7 +1060,8 @@ Token-protected control center (`ADMIN_API_TOKEN`):
 - **Grouped Navigation:** Collection (`Meme Vault`, `Add Memes`), Curation links (`Human Curation`, `AI Judge Workflow`, `Reports / Moderation`), and Operations (`Push Notifications`, `Scheduled Drops`, `Notifications & Logs`, `SQL Playground`, local drafts, and R2 sync).
 - **Add Memes — Drive Automation Control & Manual Bulk Intake (`DriveAutomationPanel.tsx`, `BulkIngestionWorkspace.tsx`):**
   - Supports automated Google Drive collection via Google Apps Script Bridge (`drive-bridge.ts`) packing validated new memes into rolling `1,000`-meme batches (`rollingBatch.ts`) and GitHub Actions AI Judge runner (`autonomous-curator.yml`), plus manual drag/drop bulk upload (up to 50 files per browser batch, IndexedDB blob recovery).
-  - **Currently Hard-Paused:** Scheduled cron, Apps Script bridge uploads, and automatic AI Curator triggers are globally hard-paused (`AUTOMATIONS_GLOBALLY_PAUSED = true`, returning `paused: true` / `HTTP 423` before touching D1) until explicitly re-enabled by the owner.
+  - **Persisted Admin Pause/Resume & KV Fast-Path:** Pause/resume controls toggle D1 `bot_schedules` + `ANALYTICS_KV` (`automation:pause_state_v1`) directly from `/admin` (`0` D1 reads when paused); live production remains paused (`enabled = 0`) at rest until resumed by the owner (optional `AUTOMATIONS_PAUSED = "true"` emergency env override available).
+  - **Resource Audit & Pending Optimizations:** See [`CLOUDFLARE_RESOURCE_AUDIT.md`](./CLOUDFLARE_RESOURCE_AUDIT.md) and [`OPTIMIZATION_PROPOSALS.md`](./OPTIMIZATION_PROPOSALS.md) (9 proposals awaiting owner approval).
 - **Machine 7 Ghost Row Purge & Paginated R2 Sync:** Full R2 cursor pagination (`/api/admin/sync-r2`) with unhashed draft verification and `[🔥 PURGE GHOST ROWS]` (`/api/admin/corpus/reconcile-r2`) to cascade-clean missing-media rows cleanly.
 - **SQL Runner & Live Telemetry Logs:** Token-protected raw SQLite execution (`POST /api/admin/sql`) plus centralized `system_event_logs` and `admin_notifications` tabs.
 
@@ -1153,7 +1154,7 @@ All three codebases share a unified **Neo-Brutalist Cyber-Arcade** design langua
 | **Edge Backend** | Multi-Judge Consensus Portal (`/curate`) | `[IMPLEMENTED]` | `src/curate/CurateApp.tsx` (3 Human Judges + 1 AI Judge `ai-judge`) |
 | **Edge Backend** | SuperAdmin Arbitration Dashboard | `[IMPLEMENTED]` | `src/curate/super/CurateSuperDashboard.tsx` |
 | **Edge Backend** | Admin Console, Shared 5-State Cards & Notifications (`/admin`)| `[IMPLEMENTED]` | `src/admin/AdminApp.tsx`, `CorpusCategoryCards.tsx`, `AutomationLogsTab.tsx` |
-| **Edge Backend** | Durable Rolling 1k Batches, Drive Bridge & AI Bot | `[PAUSED BY OWNER]` | `drive-bridge.ts`, `bot-status.ts`, `autonomous-curator.yml` (`AUTOMATIONS_GLOBALLY_PAUSED = true`) |
+| **Edge Backend** | Durable Rolling 1k Batches, Drive Bridge & AI Bot | `[IMPLEMENTED · PAUSED BY DEFAULT]` | `drive-bridge.ts`, `bot-status.ts`, `autonomous-curator.yml` (KV+D1 Pause/Resume; `0` D1 reads paused) |
 | **Edge Backend** | Analytics D1 Read Budget Optimization (PR #24) | `[IMPLEMENTED]` | Direct `received_at` indexes, rollup today totals, 300s `ANALYTICS_KV` TTL |
 | **Edge Backend** | Token-Gated Moderation Dashboard (`/reports`)| `[IMPLEMENTED]` | `functions/reports.ts` (Archive & Blacklist actions) |
 | **Edge Backend** | Multimodal AI Pre-Curator Loop (`/ai-judge` & `/curate`)| `[IMPLEMENTED]` | Gemini / NVIDIA NIM Vision via `judge4` + `/api/curate/failures` retry modal |
@@ -1276,9 +1277,9 @@ ECOSYSTEM STRUCTURE:
    - Tech: Cloudflare Pages Functions + Standalone Cron Workers (`workers/`) + Google Apps Script Bridge + GitHub Actions Curator, Cloudflare D1 (SQLite with additive migrations through 033), Cloudflare R2 (bucket memes bound as `MEMES_BUCKET`, $0.00 egress).
    - 5-State Mutually Exclusive Corpus (`draft`, `archive`, `active`, `conflict`, `excluded`):
      * Strictly managed through single authoritative state writer (`functions/_shared/corpus.ts::transitionMeme`) and single intake entry (`functions/_shared/intake.ts::intakeMeme`). Judge 5 permanently retired in Migration 027; 3 Human Judges + 1 active AI Judge (`ai-judge` / `user-judge4`).
-   - Autonomous Apps Script + GitHub Actions Pipeline (CURRENTLY HARD-PAUSED BY OWNER):
+   - Autonomous Apps Script + GitHub Actions Pipeline (Persisted KV+D1 Pause/Resume, paused by default at rest):
      * `functions/_shared/rollingBatch.ts`, `driveDedup.ts`, `aiVisionEvaluator.ts`, `drive-bridge.ts`, `bot-status.ts`, `scripts/apps-script/meme-capsule-drive-sync.gs`, `.github/workflows/autonomous-curator.yml`.
-     * HARD PAUSE ACTIVE (`AUTOMATIONS_GLOBALLY_PAUSED = true`): Scheduled cron (`autonomous-curator.yml` `if: false`), Apps Script bridge (`423`), and auto AI loops short-circuit BEFORE any D1 query (0 D1 reads/writes) until explicitly re-enabled by the owner.
+     * PERSISTED PAUSE FAST-PATH (`ANALYTICS_KV` key `automation:pause_state_v1` + D1 `bot_schedules`): Paused scheduled/script checks exit cleanly with 0 D1 reads/writes while `/admin` Resume/Pause controls work without code edits (`AUTOMATIONS_PAUSED="true"` optional emergency env kill-switch).
    - Analytics D1 Read Budget Optimization (PR #24):
      * Live analytics endpoints filter directly on indexed `received_at` and read today's totals from `android_live_minute` / `android_live_presence`; `ANDROID_ANALYTICS_TTL` raised to `300s` and `workers/analyticsAggregator.ts` skips unchanged legacy `meme_events` full scans (max 6h staleness).
    - Internal Tools (Neo-Brutalist dark theme #121212, Anton/Oswald fonts):

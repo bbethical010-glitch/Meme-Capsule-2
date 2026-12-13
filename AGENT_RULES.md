@@ -21,6 +21,7 @@
 4. **Do Not Fix What Is Not Broken**: Never refactor working components, remove existing functionality, or change architectures without explicit user consent.
 5. **No Blind Completion**: Every change must be tested with `npm run build` and relevant tests.
 6. **Mandatory Documentation Synchronization**: Update all affected Markdown documents in `docs/` after every task.
+7. **Cloudflare Free-Tier Resource Discipline**: Evaluate every feature, query, cron job, and polling change against Cloudflare Free Tier limits (Workers requests, D1 row reads/writes, KV writes/lists/deletes, R2 ops) before editing, optimize without removing security or core features, and keep [`docs/CLOUDFLARE_RESOURCE_AUDIT.md`](./docs/CLOUDFLARE_RESOURCE_AUDIT.md) and [`docs/OPTIMIZATION_PROPOSALS.md`](./docs/OPTIMIZATION_PROPOSALS.md) synchronized per the Resource Audit Policy in `docs/AGENT_RULES.md`.
 
 For full guidelines, protected areas, testing requirements, and the pre-commit checklist, consult:
 [**docs/AGENT_RULES.md**](./docs/AGENT_RULES.md)

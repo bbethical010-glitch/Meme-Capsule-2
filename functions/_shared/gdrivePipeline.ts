@@ -1,14 +1,14 @@
 import type { Env } from "./d1r2";
 import { getGoogleDriveAuth } from "./googleDriveAuth";
 import { boundError, hasIngestionSchema, refreshBatchStatus, sanitizeFileName } from "./ingestion";
-import { computeSha256, detectMediaMime, intakeMeme, isExtensionSupported } from "./intake";
+import { ALLOWED_MEDIA, computeSha256, detectMediaMime, intakeMeme, isExtensionSupported } from "./intake";
 import { runBatchAiReviewPulse } from "./aiVisionEvaluator";
 import {
   createAdminNotification,
   ensureDriveAutomationTables,
   extractDriveFolderIds,
   extractStructuredShortcode,
-  isAutomationsPaused,
+  getAutomationPauseState,
   loadDriveConfig,
   releaseBotLease,
   tryAcquireBotLease,
@@ -549,7 +549,8 @@ export async function runAutonomousDrivePulse(
   const maxFiles = Math.max(1, Math.min(8, options.maxFiles ?? 4));
   const maxAi = Math.max(1, Math.min(5, options.maxAi ?? 2));
 
-  if (isAutomationsPaused(env)) {
+  const pauseState = await getAutomationPauseState(env);
+  if (pauseState.source === "env" && pauseState.master_paused) {
     stepLog("watchdogNotifierBot", "All automations are temporarily paused by owner until explicitly re-enabled.");
     return {
       success: false,
@@ -570,6 +571,38 @@ export async function runAutonomousDrivePulse(
       message: "All automations are temporarily paused by the owner.",
       logs,
     };
+  }
+
+  if (trigger !== "manual_admin") {
+    const blockedByPause =
+      mode === "ai_only"
+        ? !pauseState.ai_curator_enabled
+        : mode === "ingest_only"
+        ? !pauseState.drive_collector_enabled
+        : pauseState.master_paused || (!pauseState.drive_collector_enabled && !pauseState.ai_curator_enabled);
+
+    if (blockedByPause) {
+      stepLog("watchdogNotifierBot", `${mode === "ai_only" ? "AI Judge" : "Drive Collector"} is paused in Admin Control.`);
+      return {
+        success: true,
+        status: "disabled",
+        batch_id: null,
+        discovered_in_folder: 0,
+        ingested_count: 0,
+        relocated_count: 0,
+        skipped_duplicates: 0,
+        rejected_count: 0,
+        error_count: 0,
+        ai_reviewed_succeeded: 0,
+        ai_retry_scheduled: 0,
+        ai_failed: 0,
+        remaining_in_folder: 0,
+        remaining_drafts_for_ai: 0,
+        has_more: false,
+        message: `${mode === "ai_only" ? "Autonomous AI Judge" : "Google Drive Collector"} is paused in Admin Control.`,
+        logs,
+      };
+    }
   }
 
   if (!(await hasIngestionSchema(env.DB))) {
@@ -598,7 +631,7 @@ export async function runAutonomousDrivePulse(
   await ensureDriveAutomationTables(env.DB);
   const config: ResolvedDriveConfig = await loadDriveConfig(env);
 
-  if (trigger === "cron" && !config.enabled) {
+  if (trigger !== "manual_admin" && mode !== "ai_only" && (!config.enabled || !pauseState.drive_collector_enabled)) {
     stepLog("watchdogNotifierBot", "Scheduled Drive automation is currently paused in Admin settings.");
     return {
       success: true,
@@ -632,7 +665,8 @@ export async function runAutonomousDrivePulse(
       "drive_collector",
       leaseOwner,
       Math.ceil(LEASE_TTL_MS / 1000),
-      Boolean(options.force)
+      Boolean(options.force),
+      trigger === "manual_admin"
     );
     const lockRes = await env.DB.prepare(`
       UPDATE drive_ingestion_config
@@ -851,7 +885,24 @@ export async function runAutonomousDrivePulse(
 
           const touchedBatchIds = new Set<string>();
 
-          for (const file of slice) {
+          for (let fileIdx = 0; fileIdx < slice.length; fileIdx++) {
+            const file = slice[fileIdx];
+            if (fileIdx > 0 && trigger !== "manual_admin") {
+              const midPauseCheck = await env.DB.prepare(
+                "SELECT enabled FROM bot_schedules WHERE bot_key = 'drive_collector'"
+              )
+                .first<{ enabled: number }>()
+                .catch(() => null);
+              if (midPauseCheck && Number(midPauseCheck.enabled) === 0) {
+                stepLog(
+                  "watchdogNotifierBot",
+                  "Drive Collector paused mid-run by Admin; stopping cleanly between files.",
+                  "warning"
+                );
+                remainingInFolder = Math.max(0, actionableCandidates.length - fileIdx);
+                break;
+              }
+            }
             const sourceFolderId = file.parentFolderId || primaryRoot;
             const shortcode = extractStructuredShortcode(file.name);
             const ledgerNow = new Date().toISOString();
@@ -994,11 +1045,29 @@ export async function runAutonomousDrivePulse(
 
               const sha256 = await computeSha256(bytes);
 
-              // Ensure storage path has valid supported extension matching sniffed bytes
+              // Normalize R2 storage path extension to match sniffed bytes (e.g. WebP saved under .jpg)
+              // while keeping original safe filename for display and shortcode provenance.
               const cleanBase = sanitizeFileName(file.name);
-              const safeFilename = isExtensionSupported(cleanBase)
+              const lowerName = file.name.toLowerCase();
+              const extMatch = lowerName.match(/\.[a-z0-9]{2,5}$/);
+              const declaredExt = extMatch ? extMatch[0] : "";
+              const declaredExtMime = declaredExt ? ALLOWED_MEDIA[declaredExt] || null : null;
+              const isCompatibleExt =
+                !declaredExt ||
+                declaredExtMime === sniffedMime ||
+                ((declaredExt === ".heic" || declaredExt === ".heif") && sniffedMime === "image/heic");
+
+              if (!isCompatibleExt && declaredExtMime && !declaredExtMime.startsWith("image/")) {
+                throw new Error(`Unsupported file extension (${declaredExt}) for image bytes (${sniffedMime}).`);
+              }
+
+              const r2Ext = MIME_BY_EXT[sniffedMime] || ".jpg";
+              const originalSafeName = isExtensionSupported(cleanBase)
                 ? cleanBase
-                : `${cleanBase}${MIME_BY_EXT[sniffedMime] || ".jpg"}`;
+                : `${cleanBase}${r2Ext}`;
+              const r2SafeFilename = isCompatibleExt && isExtensionSupported(cleanBase)
+                ? cleanBase
+                : `${cleanBase.replace(/\.[a-z0-9]{2,5}$/i, "") || "meme"}${r2Ext}`;
 
               // Claim slot in open rolling batch (up to 1,000 items across hours/days)
               const slot = await claimRollingBatchSlot(env.DB, "bot-drive", bytes.byteLength);
@@ -1007,7 +1076,7 @@ export async function runAutonomousDrivePulse(
               claimedBytes = bytes.byteLength;
               batchId = activeBatchId;
               touchedBatchIds.add(activeBatchId);
-              tempR2Path = `ingestion/${activeBatchId}/${sha256.slice(0, 16)}-${safeFilename}`;
+              tempR2Path = `ingestion/${activeBatchId}/${sha256.slice(0, 16)}-${r2SafeFilename}`;
 
               await env.MEMES_BUCKET.put(tempR2Path, bytes, {
                 httpMetadata: { contentType: sniffedMime },
@@ -1022,7 +1091,7 @@ export async function runAutonomousDrivePulse(
                 storagePath: tempR2Path,
                 source: "google_drive",
                 batchId: activeBatchId,
-                originalFilename: safeFilename,
+                originalFilename: originalSafeName,
                 title: titleWithCode.slice(0, 140),
                 clientHash: sha256,
                 actor: "drive-automation-bot",
@@ -1187,14 +1256,20 @@ export async function runAutonomousDrivePulse(
 
     // ---------------------------------------------------------------
     // PART B: Autonomous AI Judge Bot (Draft -> Archive)
+    // Strictly decoupled from scheduled Drive Collector crons so Bot 1 never triggers Bot 2 unexpectedly.
     // ---------------------------------------------------------------
-    if (mode !== "ingest_only" && (config.aiAutoReview || mode === "ai_only")) {
+    const allowAutoAiHere =
+      mode === "ai_only" ||
+      (mode === "full" && trigger !== "cron" && config.aiAutoReview);
+    const aiEnabledForTrigger = trigger === "manual_admin" || pauseState.ai_curator_enabled;
+    if (mode !== "ingest_only" && allowAutoAiHere && aiEnabledForTrigger) {
       const aiRes = await runBatchAiReviewPulse(env, {
         maxItems: maxAi,
         aiFallbackEnabled: config.aiFallbackEnabled,
         actor: "ai-judge",
         force: options.force,
         lockOwner: options.lockOwner,
+        allowWhenPaused: trigger === "manual_admin",
       });
       if (aiRes.busy && mode === "ai_only") {
         return {

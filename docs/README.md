@@ -35,6 +35,8 @@ Meme Capsule operates across three decoupled codebases:
 
 - [`STATE.md`](./STATE.md) — Current implementation snapshot, active production status, and live endpoints.
 - [`AGENT_RULES.md`](./AGENT_RULES.md) — Mandatory operating guidelines, protected areas, and testing protocols.
+- [`CLOUDFLARE_RESOURCE_AUDIT.md`](./CLOUDFLARE_RESOURCE_AUDIT.md) — Authoritative Cloudflare Free-Tier baseline & measured per-workflow resource audit (`v1.1.0`).
+- [`OPTIMIZATION_PROPOSALS.md`](./OPTIMIZATION_PROPOSALS.md) — Separate explicit-approval optimization registry (`OPT-01`..`OPT-09`, awaiting owner review).
 - [`MEME_CAPSULE_KNOWLEDGE.md`](./MEME_CAPSULE_KNOWLEDGE.md) — Master product & technical specification, core product FAQs, and multi-codebase architecture.
 - [`PRIVACY_COOKIES_AND_DATA_FLOWS.md`](./PRIVACY_COOKIES_AND_DATA_FLOWS.md) — Exhaustive audit of website cookies, Formspree contact form, GA4 telemetry, AdMob integration, and Google Play Data Safety declarations.
 - [`DATABASE.md`](./DATABASE.md) — Cloudflare D1 SQLite database schemas, additive migrations (`000` through `033`), 5-state corpus rules, and R2 media bucket architecture.
@@ -140,7 +142,7 @@ Admin backend routes:
 - `GET/POST/PATCH /api/admin/notifications/schedules` - manage recurring schedules; GET also returns the latest 50 detailed delivery runs, including saved entry snapshots after Migration 030
 - `GET/POST/DELETE /api/admin/notifications/content-files` - list, permanently store, and delete validated JSON/CSV/TXT message libraries. JSON uploads may be a flat array of `{ "title": "...", "body": "..." }` entries, an `{ "entries": [...] }` wrapper, or the sectioned catalog shape with `sections[].entries[]`; UTF-8 BOMs are accepted. Deletes are blocked while a library is attached to any schedule.
 - `POST /api/admin/rebalance-random-keys` - authenticated redistribution of active meme random keys.
-- `GET/PUT/POST /api/admin/ingestion/drive-config`, `/api/admin/ingestion/drive-bridge`, `/api/admin/ingestion/bot-status`, `/api/admin/ingestion/drive-cron`, `/api/admin/ingestion/drive-dedup`, `/api/admin/ingestion/drive-notifications` - Google Apps Script Drive bridge (`scripts/apps-script/meme-capsule-drive-sync.gs`), GitHub Actions AI Curator (`.github/workflows/autonomous-curator.yml`), rolling 1,000-meme batch packer, non-overlapping bot locks & live `HH:MM:SS` countdowns, strict duplicate safety checker, and Admin alert inbox (**currently hard-paused by owner via `AUTOMATIONS_GLOBALLY_PAUSED = true`** to guarantee 0 D1 reads/writes until re-enabled).
+- `GET/PUT/POST /api/admin/ingestion/drive-config`, `/api/admin/ingestion/drive-bridge`, `/api/admin/ingestion/bot-status`, `/api/admin/ingestion/drive-cron`, `/api/admin/ingestion/drive-dedup`, `/api/admin/ingestion/drive-notifications` - Google Apps Script Drive bridge (`scripts/apps-script/meme-capsule-drive-sync.gs`, WebP-in-`.jpg` normalized, batched `confirm_relocated_batch`), GitHub Actions AI Curator (`.github/workflows/autonomous-curator.yml`, `:00/:30 UTC`), rolling 1,000-meme batch packer, non-overlapping bot locks & live `HH:MM:SS` countdowns, strict duplicate safety checker, and Admin alert inbox (**persisted KV+D1 Pause/Resume controls** keeping paused `check_only=1` pollers at `0` D1 reads; live D1 bots remain paused at rest until resumed in `/admin`).
 
 The admin token is not bundled into the frontend. Type it into the `/admin` backend panel when you want to manage R2/D1 content.
 

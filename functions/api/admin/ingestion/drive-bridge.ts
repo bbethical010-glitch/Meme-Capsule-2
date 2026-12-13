@@ -28,7 +28,7 @@ import {
 import {
   ensureDriveAutomationTables,
   extractStructuredShortcode,
-  isAutomationsPaused,
+  getAutomationPauseState,
   writePipelineLog,
 } from "../../../_shared/driveConfig";
 import {
@@ -74,13 +74,14 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   if (!(await isBridgeAuthorized(request, env))) {
     return json({ error: "Unauthorized Drive bridge request." }, { status: 401 });
   }
-  if (isAutomationsPaused(env)) {
+  const pauseState = await getAutomationPauseState(env);
+  if (!pauseState.drive_collector_enabled) {
     return json(
       {
         success: false,
         paused: true,
         skipped_paused: true,
-        error: "All automations are temporarily paused by the owner. No Drive files were processed.",
+        error: "Drive Collector is paused in Admin Control. Click Resume to process Drive files.",
       },
       { status: 423 }
     );
@@ -204,9 +205,13 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       return json({ success: false, ok: false, action: "move_skipped", reason: "mime_extension_mismatch" }, { status: 400 });
     }
 
-    const safeFilename = isExtensionSupported(cleanBase)
+    const r2Ext = MIME_BY_EXT[sniffedMime] || ".jpg";
+    const originalSafeName = isExtensionSupported(cleanBase)
       ? cleanBase
-      : `${cleanBase}${MIME_BY_EXT[sniffedMime] || ".jpg"}`;
+      : `${cleanBase}${r2Ext}`;
+    const r2SafeFilename = isCompatibleExt && isExtensionSupported(cleanBase)
+      ? cleanBase
+      : `${cleanBase.replace(/\.[a-z0-9]{2,5}$/i, "") || "meme"}${r2Ext}`;
 
     const sha256 = await computeSha256(bytes);
 
@@ -261,7 +266,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
     // 3. Verified unique image -> Claim atomic rolling batch slot (1..1,000), write R2, call unified intakeMeme()
     const slot = await claimRollingBatchSlot(env.DB, "apps-script-bridge", bytes.byteLength);
-    const r2Path = `ingestion/${slot.batchId}/${sha256.slice(0, 16)}-${safeFilename}`;
+    const r2Path = `ingestion/${slot.batchId}/${sha256.slice(0, 16)}-${r2SafeFilename}`;
     let didCreateMeme = false;
 
     try {
@@ -276,7 +281,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         storagePath: r2Path,
         source: "google_drive",
         batchId: slot.batchId,
-        originalFilename: safeFilename,
+        originalFilename: originalSafeName,
         title: titleWithCode.slice(0, 140),
         clientHash: sha256,
         actor: "apps-script-bridge",
@@ -332,7 +337,9 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       }
 
       didCreateMeme = true;
-      await refreshBatchStatus(env.DB, slot.batchId).catch(() => undefined);
+      if (slot.sealed) {
+        await refreshBatchStatus(env.DB, slot.batchId).catch(() => undefined);
+      }
 
       await env.DB.prepare(`
         INSERT INTO drive_file_ledger (
@@ -368,6 +375,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         action: "move_uploaded",
         meme_id: intake.memeId,
         job_id: intake.jobId,
+        mime_type: sniffedMime,
         batch_id: slot.batchId,
         batch_label: slot.batchLabel,
         slot_number: slot.slotNumber,
@@ -403,10 +411,10 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   }
 
   // -----------------------------------------------------------------
-  // JSON Actions (`precheck` | `confirm_relocated` | `report_error`)
+  // JSON Actions (`precheck` | `confirm_relocated` | `confirm_relocated_batch` | `report_error`)
   // -----------------------------------------------------------------
   let body: {
-    action?: "precheck" | "confirm_relocated" | "report_error";
+    action?: "precheck" | "confirm_relocated" | "confirm_relocated_batch" | "report_error";
     candidates?: Array<{
       drive_file_id: string;
       parent_folder_id?: string;
@@ -414,6 +422,13 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       md5_checksum?: string | null;
       mime_type?: string | null;
     }>;
+    items?: Array<{
+      drive_file_id: string;
+      relocated_folder?: string;
+      status?: "relocated" | "duplicate" | "rejected";
+      batch_id?: string | null;
+    }>;
+    batch_ids?: string[];
     drive_file_id?: string;
     relocated_folder?: string;
     error_message?: string;
@@ -440,8 +455,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       ),
       getDraftsAwaitingAiCount(env),
       getActiveRollingBatchSummary(env.DB),
-      env.DB.prepare("SELECT threshold_trigger FROM bot_schedules WHERE bot_key = 'ai_curator'")
-        .first<{ threshold_trigger: number }>()
+      env.DB.prepare("SELECT enabled, status, lease_expires_at, threshold_trigger FROM bot_schedules WHERE bot_key = 'ai_curator'")
+        .first<{ enabled: number; status: string; lease_expires_at: string | null; threshold_trigger: number }>()
         .catch(() => null),
     ]);
 
@@ -500,14 +515,48 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     });
 
     const aiThreshold = Number(aiBotRow?.threshold_trigger ?? 100);
+    const aiEnabled = aiBotRow ? Number(aiBotRow.enabled) !== 0 : false;
+    const aiBusy = Boolean(
+      aiBotRow &&
+        aiBotRow.status === "running" &&
+        aiBotRow.lease_expires_at &&
+        Date.parse(aiBotRow.lease_expires_at) > Date.now()
+    );
     return json({
       success: true,
       decisions,
       drafts_awaiting_ai: draftsAwaitingAi,
       ai_threshold: aiThreshold,
-      should_trigger_ai: aiThreshold > 0 && draftsAwaitingAi >= aiThreshold,
+      ai_curator_enabled: aiEnabled,
+      should_trigger_ai: aiEnabled && !aiBusy && aiThreshold > 0 && draftsAwaitingAi >= aiThreshold,
       open_rolling_batch: openBatch,
     });
+  }
+
+  if (body.action === "confirm_relocated_batch") {
+    const items = (body.items || []).slice(0, 60).filter((it) => it && it.drive_file_id);
+    if (items.length > 0) {
+      const stmts = items.map((it) => {
+        const dest = (it.relocated_folder || "_Uploaded_Memes").slice(0, 80);
+        const nextStatus = it.status === "duplicate" || it.status === "rejected" ? it.status : "relocated";
+        return env.DB.prepare(
+          "UPDATE drive_file_ledger SET status = ?, relocated_folder = ?, error_message = NULL, updated_at = ? WHERE drive_file_id = ?"
+        ).bind(nextStatus, dest, nowIso, it.drive_file_id);
+      });
+      for (let i = 0; i < stmts.length; i += 25) {
+        await env.DB.batch(stmts.slice(i, i + 25)).catch(() => undefined);
+      }
+    }
+    const batchIdsToRefresh = new Set<string>(
+      (body.batch_ids || []).filter((id): id is string => Boolean(id && id.trim()))
+    );
+    for (const it of items) {
+      if (it.batch_id) batchIdsToRefresh.add(it.batch_id);
+    }
+    for (const bId of batchIdsToRefresh) {
+      await refreshBatchStatus(env.DB, bId).catch(() => undefined);
+    }
+    return json({ success: true, confirmed_count: items.length });
   }
 
   if (body.action === "confirm_relocated" && body.drive_file_id) {

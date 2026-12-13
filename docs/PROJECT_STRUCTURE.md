@@ -1611,12 +1611,14 @@ meme application/
 │   ├── CLOUDFLARE_D1_USAGE_AND_OPTIMIZATION_REPORT.md
 │   ├── CLOUDFLARE_FREE_TIER_CAPACITY_AUDIT.md
 │   ├── CLOUDFLARE_LIMITS_AND_SCALING_RESEARCH.md
+│   ├── CLOUDFLARE_RESOURCE_AUDIT.md
 │   ├── DATABASE.md                                   # Database and storage architecture docs
 │   ├── FORCE_REMOVE_FEATURE.md
 │   ├── FUTURE_ENHANCEMENTS_AND_SCALING_BACKLOG.md
 │   ├── GEMINI.md
 │   ├── majority-consensus-curation-walkthrough.md
 │   ├── MEME_CAPSULE_KNOWLEDGE.md
+│   ├── OPTIMIZATION_PROPOSALS.md
 │   ├── PRIVACY_COOKIES_AND_DATA_FLOWS.md
 │   ├── PROJECT_STRUCTURE.md                          # This file
 │   ├── README_ANALYTICS.md

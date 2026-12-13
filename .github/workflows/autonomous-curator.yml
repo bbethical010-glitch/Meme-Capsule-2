@@ -1,9 +1,11 @@
 name: Autonomous AI Judge Curator
 
 on:
-  # TEMPORARILY PAUSED BY OWNER — do not re-enable schedule or triggers until explicitly requested.
-  # schedule:
-  #   - cron: '*/30 * * * *'
+  # Controlled dynamically by Admin Console Pause/Resume (bot_schedules + Workers KV fast-path).
+  # When Bot 2 (ai_curator) is paused in Admin, step 1 (?check_only=1&bot_key=ai_curator) exits cleanly
+  # in ~2s with 0 D1 reads. (For zero GitHub runner VM pings during multi-week downtime, click Disable workflow in Actions UI.)
+  schedule:
+    - cron: '*/30 * * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -31,8 +33,6 @@ concurrency:
 
 jobs:
   run-ai-curator:
-    # Global pause guard: blocks both scheduled runs and Apps Script workflow_dispatch nudges until owner re-enables.
-    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -88,8 +88,12 @@ jobs:
               let pulsesRun = 0;
 
               try {
-                // 1. Lightweight queue check (skips acquiring lease + AI loop if 0 waiting drafts!)
-                const check = await api("/api/admin/ingestion/bot-status?check_only=1", "GET");
+                // 1. Lightweight KV-cached pause & queue check (0 D1 reads when paused, skips lease if 0 waiting drafts!)
+                const check = await api("/api/admin/ingestion/bot-status?check_only=1&bot_key=ai_curator", "GET");
+                if (check.status === 423 || (check.data && (check.data.paused || check.data.ai_curator_enabled === false))) {
+                  console.log("AI Curator is paused in Admin Control (KV cache hit, 0 D1 reads); skipping cleanly.");
+                  return;
+                }
                 if (check.status !== 200) {
                   throw new Error("bot-status failed HTTP " + check.status + ": " + JSON.stringify(check.data));
                 }
@@ -123,6 +127,10 @@ jobs:
                   ttl_seconds: 1200,
                   force,
                 });
+                if (lease.status === 423 || (lease.data && lease.data.paused)) {
+                  console.log("AI Curator paused before lease acquisition; exiting cleanly.");
+                  return;
+                }
                 if (lease.status === 409 || (lease.data && lease.data.busy)) {
                   console.log("Another AI Curator job is active; exiting cleanly to prevent overlap.");
                   return;
@@ -149,6 +157,10 @@ jobs:
 
                   console.log(`Pulse #${pulsesRun}: +${d.ai_reviewed_succeeded || 0} -> Archive, remaining=${d.remaining_drafts_for_ai ?? "?"}`);
 
+                  if (pulse.status === 423 || d.status === "paused" || d.status === "disabled") {
+                    console.log("AI Curator paused mid-run in Admin Control; stopping cleanly.");
+                    break;
+                  }
                   if (pulse.status >= 500 || d.status === "busy") {
                     if (d.status === "busy") break;
                     throw new Error(d.message || "AI pulse failed with HTTP " + pulse.status);

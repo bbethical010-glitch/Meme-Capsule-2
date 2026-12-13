@@ -51,6 +51,8 @@ export default function BatchHistoryDrawer({
     switch (status) {
       case "complete":
         return { bg: "#00bb7722", text: "#00bb77", border: "#00bb77" };
+      case "open":
+        return { bg: "#34c75922", text: "#34C759", border: "#34C759" };
       case "processing":
         return { bg: "#00f0ff22", text: "#00f0ff", border: "#00f0ff" };
       case "partial":
@@ -59,6 +61,19 @@ export default function BatchHistoryDrawer({
         return { bg: "#ff336622", text: "#ff3366", border: "#ff3366" };
       default:
         return { bg: "#ffe60022", text: "#ffe600", border: "#ffe600" };
+    }
+  };
+
+  const sourceBadgeColor = (category?: IngestionBatchSummary["source_category"]) => {
+    switch (category) {
+      case "google_drive":
+        return { bg: "#0d2415", text: "#86efac", border: "#34C759" };
+      case "r2_sync":
+        return { bg: "#291d06", text: "#fde047", border: "#f4c300" };
+      case "legacy":
+        return { bg: "#1c1c22", text: "#a1a1aa", border: "#52525b" };
+      default:
+        return { bg: "#1f1635", text: "#d8b4fe", border: "#9b30ff" };
     }
   };
 
@@ -177,6 +192,9 @@ export default function BatchHistoryDrawer({
             {/* Batch Cards */}
             {batches.map((batch) => {
               const badge = statusBadgeColor(batch.status);
+              const srcBadge = sourceBadgeColor(batch.source_category);
+              const isRolling = batch.batch_kind === "rolling_drive";
+              const purgedCount = batch.curated_purged_items || 0;
               return (
                 <div
                   key={batch.id}
@@ -191,23 +209,43 @@ export default function BatchHistoryDrawer({
                   }}
                 >
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "6px" }}>
-                    <div style={{ overflow: "hidden" }}>
+                    <div style={{ overflow: "hidden", minWidth: 0 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", marginBottom: "2px" }}>
+                        <span
+                          style={{
+                            fontSize: "9px",
+                            fontFamily: "monospace",
+                            padding: "1px 5px",
+                            background: srcBadge.bg,
+                            color: srcBadge.text,
+                            border: `1px solid ${srcBadge.border}`,
+                            fontWeight: 700,
+                          }}
+                        >
+                          {batch.source_label || "Admin Upload"}
+                        </span>
+                        <span style={{ fontSize: "9px", color: "var(--outline)", fontFamily: "monospace" }}>
+                          {batch.id}
+                        </span>
+                      </div>
                       <div
                         style={{
                           fontSize: "12px",
                           fontWeight: 800,
-                          fontFamily: "monospace",
                           color: "var(--on-surface)",
                           textOverflow: "ellipsis",
                           overflow: "hidden",
                           whiteSpace: "nowrap"
                         }}
-                        title={batch.id}
+                        title={batch.display_name || batch.id}
                       >
-                        {batch.id}
+                        {batch.display_name || batch.id}
                       </div>
                       <div style={{ fontSize: "10px", color: "var(--outline)", fontFamily: "monospace" }}>
-                        {batch.created_at ? new Date(batch.created_at).toLocaleString() : ""}
+                        Created: {batch.created_at ? new Date(batch.created_at).toLocaleString() : "—"}
+                        {batch.updated_at && batch.updated_at !== batch.created_at
+                          ? ` · Updated: ${new Date(batch.updated_at).toLocaleString()}`
+                          : ""}
                       </div>
                     </div>
                     <span
@@ -217,10 +255,11 @@ export default function BatchHistoryDrawer({
                         fontWeight: 900,
                         background: badge.bg,
                         color: badge.text,
-                        borderColor: badge.border
+                        borderColor: badge.border,
+                        flexShrink: 0,
                       }}
                     >
-                      {batch.status.toUpperCase()}
+                      {batch.status === "open" ? "OPEN" : batch.status.toUpperCase()}
                     </span>
                   </div>
 
@@ -237,10 +276,16 @@ export default function BatchHistoryDrawer({
                     }}
                   >
                     <div>
-                      <span style={{ color: "var(--outline)" }}>Uploaded: </span>
+                      <span style={{ color: "var(--outline)" }}>{isRolling ? "Rolling Slots: " : "Uploaded: "}</span>
                       <strong style={{ color: "#fff" }}>
-                        {batch.uploaded_items} / {batch.total_items}
+                        {isRolling ? `${batch.total_items} / ${batch.max_items || 1000}` : `${batch.uploaded_items} / ${batch.total_items}`}
                       </strong>
+                      {isRolling && (
+                        <div style={{ fontSize: "9px", color: "#a1a1aa", marginTop: "2px" }}>
+                          Live: {batch.uploaded_items}
+                          {purgedCount > 0 ? ` (${purgedCount} removed in curation)` : ""}
+                        </div>
+                      )}
                     </div>
                     <div>
                       <span style={{ color: "var(--outline)" }}>R2 Storage: </span>

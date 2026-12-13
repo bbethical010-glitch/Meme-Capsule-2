@@ -12,16 +12,40 @@ import { validateSession } from "../../../_shared/catAuth";
 import {
   configureBotSchedule,
   ensureDriveAutomationTables,
+  getAutomationPauseState,
   getBotSchedulesStatus,
-  isAutomationsPaused,
   releaseBotLease,
+  setAllBotsEnabled,
+  syncAutomationPauseCache,
   tryAcquireBotLease,
+  writePipelineLog,
+  type BotScheduleRow,
 } from "../../../_shared/driveConfig";
+import { refreshBatchStatus } from "../../../_shared/ingestion";
 import {
   getActiveRollingBatchSummary,
   getDraftsAwaitingAiCount,
   sealRollingBatch,
 } from "../../../_shared/rollingBatch";
+
+const formatBotScheduleRow = (b: BotScheduleRow) => ({
+  bot_key: b.bot_key,
+  display_name: b.display_name,
+  runner_platform: b.runner_platform,
+  enabled: Number(b.enabled) !== 0,
+  cadence_seconds: Number(b.cadence_seconds || 900),
+  threshold_trigger: Number(b.threshold_trigger || 0),
+  status: b.status,
+  lease_owner: b.lease_owner,
+  lease_expires_at: b.lease_expires_at,
+  last_started_at: b.last_started_at,
+  last_finished_at: b.last_finished_at,
+  next_run_at: b.next_run_at,
+  last_result: b.last_result,
+  last_error: b.last_error,
+  run_count: Number(b.run_count || 0),
+  consecutive_failures: Number(b.consecutive_failures || 0),
+});
 
 async function authorizeBotStatus(request: Request, env: Env): Promise<boolean> {
   const adminErr = requireAdmin(request, env);
@@ -47,62 +71,77 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     return json({ error: "Unauthorized bot status request." }, { status: 401 });
   }
 
-  // Zero-D1 hard pause guard: stops pollers/scripts immediately without consuming D1 row reads.
-  if (isAutomationsPaused(env)) {
-    const nowIso = new Date().toISOString();
-    return json({
-      success: true,
-      paused: true,
-      pause_reason: "Temporarily paused by owner until explicitly re-enabled.",
-      server_now_utc: nowIso,
-      bots: [
-        {
-          bot_key: "drive_collector",
-          display_name: "Bot 1: Google Drive Collector",
-          runner_platform: "apps_script",
-          enabled: false,
-          cadence_seconds: 900,
-          threshold_trigger: 0,
-          status: "paused",
-          lease_owner: null,
-          lease_expires_at: null,
-          last_started_at: null,
-          last_finished_at: null,
-          next_run_at: null,
-          last_result: "Paused globally by owner",
-          last_error: null,
-          run_count: 0,
-          consecutive_failures: 0,
-        },
-        {
-          bot_key: "ai_curator",
-          display_name: "Bot 2: Autonomous AI Judge",
-          runner_platform: "github_actions",
-          enabled: false,
-          cadence_seconds: 1800,
-          threshold_trigger: 100,
-          status: "paused",
-          lease_owner: null,
-          lease_expires_at: null,
-          last_started_at: null,
-          last_finished_at: null,
-          next_run_at: null,
-          last_result: "Paused globally by owner",
-          last_error: null,
-          run_count: 0,
-          consecutive_failures: 0,
-        },
-      ],
-      rolling_batch: null,
-      drafts_awaiting_ai: 0,
-      ai_threshold: 100,
-      should_trigger_ai: false,
-    });
+  const url = new URL(request.url);
+  const checkOnly = url.searchParams.get("check_only") === "1";
+  const requestedBotKey = (url.searchParams.get("bot_key") || "").trim();
+
+  // Fast KV check for external pollers (check_only=1): consumes ZERO D1 row reads when paused!
+  if (checkOnly) {
+    const pauseState = await getAutomationPauseState(env);
+    const requestedPaused =
+      requestedBotKey === "drive_collector"
+        ? !pauseState.drive_collector_enabled
+        : requestedBotKey === "ai_curator"
+        ? !pauseState.ai_curator_enabled
+        : pauseState.master_paused;
+
+    if (requestedPaused) {
+      const nowIso = new Date().toISOString();
+      return json({
+        success: true,
+        paused: true,
+        drive_collector_enabled: pauseState.drive_collector_enabled,
+        ai_curator_enabled: pauseState.ai_curator_enabled,
+        pause_reason: "Paused via Admin control panel (0 D1 reads consumed).",
+        server_now_utc: nowIso,
+        bots: [
+          {
+            bot_key: "drive_collector",
+            display_name: "Bot 1: Google Drive Collector",
+            runner_platform: "apps_script",
+            enabled: pauseState.drive_collector_enabled,
+            cadence_seconds: 900,
+            threshold_trigger: 0,
+            status: pauseState.drive_collector_enabled ? "idle" : "paused",
+            lease_owner: null,
+            lease_expires_at: null,
+            last_started_at: null,
+            last_finished_at: null,
+            next_run_at: null,
+            last_result: pauseState.drive_collector_enabled ? null : "Paused by admin",
+            last_error: null,
+            run_count: 0,
+            consecutive_failures: 0,
+          },
+          {
+            bot_key: "ai_curator",
+            display_name: "Bot 2: Autonomous AI Judge",
+            runner_platform: "github_actions",
+            enabled: pauseState.ai_curator_enabled,
+            cadence_seconds: 1800,
+            threshold_trigger: 100,
+            status: pauseState.ai_curator_enabled ? "idle" : "paused",
+            lease_owner: null,
+            lease_expires_at: null,
+            last_started_at: null,
+            last_finished_at: null,
+            next_run_at: null,
+            last_result: pauseState.ai_curator_enabled ? null : "Paused by admin",
+            last_error: null,
+            run_count: 0,
+            consecutive_failures: 0,
+          },
+        ],
+        rolling_batch: null,
+        drafts_awaiting_ai: 0,
+        ai_threshold: 100,
+        should_trigger_ai: false,
+      });
+    }
   }
 
   await ensureDriveAutomationTables(env.DB);
-  const url = new URL(request.url);
-  const checkOnly = url.searchParams.get("check_only") === "1";
+  const pauseState = await syncAutomationPauseCache(env);
 
   const [bots, rollingBatch, draftsAwaitingAi] = await Promise.all([
     getBotSchedulesStatus(env.DB),
@@ -111,33 +150,28 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   ]);
 
   const aiBot = bots.find((b) => b.bot_key === "ai_curator");
+  const driveBot = bots.find((b) => b.bot_key === "drive_collector");
   const threshold = Number(aiBot?.threshold_trigger ?? 100);
+  const aiEnabled = aiBot ? Number(aiBot.enabled) !== 0 : false;
+  const aiBusy = Boolean(
+    aiBot &&
+      aiBot.status === "running" &&
+      aiBot.lease_expires_at &&
+      Date.parse(aiBot.lease_expires_at) > Date.now()
+  );
 
   return json({
     success: true,
+    paused: pauseState.master_paused,
+    drive_collector_enabled: driveBot ? Number(driveBot.enabled) !== 0 : false,
+    ai_curator_enabled: aiEnabled,
+    pause_reason: pauseState.master_paused ? "Paused by Admin (click Resume to re-activate bots)." : undefined,
     server_now_utc: new Date().toISOString(),
-    bots: bots.map((b) => ({
-      bot_key: b.bot_key,
-      display_name: b.display_name,
-      runner_platform: b.runner_platform,
-      enabled: Number(b.enabled) !== 0,
-      cadence_seconds: Number(b.cadence_seconds || 900),
-      threshold_trigger: Number(b.threshold_trigger || 0),
-      status: b.status,
-      lease_owner: b.lease_owner,
-      lease_expires_at: b.lease_expires_at,
-      last_started_at: b.last_started_at,
-      last_finished_at: b.last_finished_at,
-      next_run_at: b.next_run_at,
-      last_result: b.last_result,
-      last_error: b.last_error,
-      run_count: Number(b.run_count || 0),
-      consecutive_failures: Number(b.consecutive_failures || 0),
-    })),
+    bots: bots.map(formatBotScheduleRow),
     rolling_batch: rollingBatch,
     drafts_awaiting_ai: draftsAwaitingAi,
     ai_threshold: threshold,
-    should_trigger_ai: threshold > 0 && draftsAwaitingAi >= threshold,
+    should_trigger_ai: aiEnabled && !aiBusy && threshold > 0 && draftsAwaitingAi >= threshold,
   });
 };
 
@@ -146,33 +180,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return json({ error: "Unauthorized bot control request." }, { status: 401 });
   }
 
-  if (isAutomationsPaused(env)) {
-    let rawBody: { action?: string; phase?: string } = {};
-    try {
-      rawBody = (await request.json()) as { action?: string; phase?: string };
-    } catch {
-      rawBody = {};
-    }
-    if (rawBody.action === "heartbeat" && (rawBody.phase === "finished" || rawBody.phase === "error")) {
-      return json({ success: true, paused: true, server_now_utc: new Date().toISOString() });
-    }
-    return json(
-      {
-        success: false,
-        paused: true,
-        acquired: false,
-        busy: true,
-        status: "paused",
-        error: "All automations are temporarily paused by the owner. Re-enable only when explicitly requested.",
-      },
-      { status: 423 }
-    );
-  }
-
-  await ensureDriveAutomationTables(env.DB);
-
   let body: {
-    action?: "acquire_lease" | "heartbeat" | "configure" | "seal_batch" | "dispatch_github";
+    action?: "acquire_lease" | "heartbeat" | "configure" | "pause_all" | "resume_all" | "seal_batch" | "dispatch_github";
     bot_key?: string;
     owner?: string;
     ttl_seconds?: number;
@@ -199,6 +208,94 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
   const botKey = (body.bot_key || "drive_collector").trim();
 
+  // Admin Control Actions (`configure`, `pause_all`, `resume_all`, `seal_batch`) ALWAYS work even while paused!
+  if (body.action === "pause_all" || body.action === "resume_all") {
+    const enableAll = body.action === "resume_all";
+    const bots = await setAllBotsEnabled(env.DB, enableAll);
+    const pauseState = await syncAutomationPauseCache(env);
+    await writePipelineLog(env, {
+      workflow: "gdrive_ingestion",
+      severity: "info",
+      actor: "admin_control",
+      message: enableAll ? "Resumed all autonomous pipeline bots." : "Paused all autonomous pipeline bots.",
+    });
+    return json({
+      success: true,
+      paused: pauseState.master_paused,
+      bots: bots.map(formatBotScheduleRow),
+      server_now_utc: new Date().toISOString(),
+    });
+  }
+
+  if (body.action === "configure") {
+    const updated = await configureBotSchedule(env.DB, botKey, {
+      enabled: body.enabled,
+      cadence_seconds: body.cadence_seconds,
+      threshold_trigger: body.threshold_trigger,
+      runner_platform: body.runner_platform,
+      reset_next_run: body.reset_next_run,
+    });
+    if (!updated) {
+      return json({ error: `Unknown bot_key "${botKey}".` }, { status: 404 });
+    }
+    const pauseState = await syncAutomationPauseCache(env);
+    await writePipelineLog(env, {
+      workflow: botKey === "ai_curator" ? "ai_curation" : "gdrive_ingestion",
+      severity: "info",
+      actor: "admin_control",
+      message: `Updated ${botKey} (${updated.enabled ? "ARMED" : "PAUSED"}, cadence=${updated.cadence_seconds}s, threshold=${updated.threshold_trigger}).`,
+    });
+    return json({
+      success: true,
+      bot: formatBotScheduleRow(updated),
+      paused: pauseState.master_paused,
+      server_now_utc: new Date().toISOString(),
+    });
+  }
+
+  if (body.action === "seal_batch") {
+    await ensureDriveAutomationTables(env.DB);
+    const batchId = (body.batch_id || "").trim();
+    if (!batchId) return json({ error: "batch_id is required." }, { status: 400 });
+    const sealed = await sealRollingBatch(env.DB, batchId);
+    if (sealed) {
+      await refreshBatchStatus(env.DB, batchId).catch(() => undefined);
+    }
+    const nextSummary = await getActiveRollingBatchSummary(env.DB);
+    return json({ success: true, sealed, rolling_batch: nextSummary });
+  }
+
+  // Runtime Execution Actions (`acquire_lease`, `dispatch_github`, `heartbeat:started`) respect persisted Pause State!
+  const pauseState = await getAutomationPauseState(env);
+  const targetKey = body.action === "dispatch_github" ? "ai_curator" : botKey;
+  const targetDisabled =
+    targetKey === "drive_collector"
+      ? !pauseState.drive_collector_enabled
+      : targetKey === "ai_curator"
+      ? !pauseState.ai_curator_enabled
+      : pauseState.master_paused;
+
+  if (
+    targetDisabled &&
+    (body.action === "acquire_lease" ||
+      body.action === "dispatch_github" ||
+      (body.action === "heartbeat" && body.phase === "started"))
+  ) {
+    return json(
+      {
+        success: false,
+        paused: true,
+        acquired: false,
+        busy: true,
+        status: "paused",
+        error: `${targetKey} is currently paused in Admin Control. Click Resume to activate.`,
+      },
+      { status: 423 }
+    );
+  }
+
+  await ensureDriveAutomationTables(env.DB);
+
   if (body.action === "acquire_lease") {
     const owner = (body.owner || `${botKey}-${crypto.randomUUID().slice(0, 8)}`).trim();
     const res = await tryAcquireBotLease(
@@ -213,11 +310,12 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         success: res.acquired,
         acquired: res.acquired,
         busy: !res.acquired,
+        paused: Boolean(res.paused),
         owner,
         active_owner: res.activeOwner ?? null,
         lease_expires_at: res.leaseExpiresAt ?? null,
       },
-      { status: res.acquired ? 200 : 409 }
+      { status: res.paused ? 423 : res.acquired ? 200 : 409 }
     );
   }
 
@@ -226,8 +324,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       const owner = (body.owner || `${botKey}-run`).trim();
       const res = await tryAcquireBotLease(env.DB, botKey, owner, body.ttl_seconds ?? 360, Boolean(body.force));
       return json(
-        { success: res.acquired, acquired: res.acquired, busy: !res.acquired, owner },
-        { status: res.acquired ? 200 : 409 }
+        { success: res.acquired, acquired: res.acquired, busy: !res.acquired, paused: Boolean(res.paused), owner },
+        { status: res.paused ? 423 : res.acquired ? 200 : 409 }
       );
     }
 
@@ -238,30 +336,11 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       cadenceSecondsOverride: body.cadence_seconds,
       incrementRunCount: body.increment_run_count,
     });
+    if (body.batch_id) {
+      await refreshBatchStatus(env.DB, body.batch_id).catch(() => undefined);
+    }
     const bots = await getBotSchedulesStatus(env.DB);
     return json({ success: true, server_now_utc: new Date().toISOString(), bots });
-  }
-
-  if (body.action === "configure") {
-    const updated = await configureBotSchedule(env.DB, botKey, {
-      enabled: body.enabled,
-      cadence_seconds: body.cadence_seconds,
-      threshold_trigger: body.threshold_trigger,
-      runner_platform: body.runner_platform,
-      reset_next_run: body.reset_next_run,
-    });
-    if (!updated) {
-      return json({ error: `Unknown bot_key "${botKey}".` }, { status: 404 });
-    }
-    return json({ success: true, bot: updated, server_now_utc: new Date().toISOString() });
-  }
-
-  if (body.action === "seal_batch") {
-    const batchId = (body.batch_id || "").trim();
-    if (!batchId) return json({ error: "batch_id is required." }, { status: 400 });
-    const sealed = await sealRollingBatch(env.DB, batchId);
-    const nextSummary = await getActiveRollingBatchSummary(env.DB);
-    return json({ success: true, sealed, rolling_batch: nextSummary });
   }
 
   if (body.action === "dispatch_github") {

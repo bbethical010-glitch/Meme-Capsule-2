@@ -176,9 +176,36 @@ export default function DriveAutomationPanel({
       if (res.success) {
         onNotice(`${bot.display_name} ${!bot.enabled ? "resumed" : "paused"}.`);
         await loadOverview();
+      } else {
+        onNotice(res.error || "Failed to update bot status.");
       }
     } catch (err) {
       onNotice(err instanceof Error ? err.message : "Failed to toggle bot");
+    } finally {
+      setBotBusyKey(null);
+    }
+  };
+
+  const handlePauseOrResumeAll = async (pauseAll: boolean) => {
+    setBotBusyKey(pauseAll ? "pause_all" : "resume_all");
+    try {
+      const res = await postBotControlApi(adminToken, {
+        action: pauseAll ? "pause_all" : "resume_all",
+      });
+      if (res.success) {
+        setStatusBanner({
+          tone: pauseAll ? "warning" : "success",
+          text: pauseAll
+            ? "All autonomous bots are now PAUSED (scheduled pings exit immediately using KV cache with 0 D1 reads)."
+            : "All autonomous bots are now ARMED & running on their synced schedules.",
+        });
+        onNotice(pauseAll ? "Paused all bots." : "Resumed all bots.");
+        await loadOverview();
+      } else {
+        onNotice(res.error || "Could not update master automation state.");
+      }
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : "Failed to update automation state");
     } finally {
       setBotBusyKey(null);
     }
@@ -521,6 +548,32 @@ export default function DriveAutomationPanel({
             DRAFTS WAITING AI: {draftsAwaiting} / {botOverview?.ai_threshold ?? 100}
           </span>
 
+          {backendMode && (
+            <button
+              type="button"
+              className="brutalist-border-sm"
+              disabled={botBusyKey === "pause_all" || botBusyKey === "resume_all"}
+              onClick={() => handlePauseOrResumeAll(!botOverview?.paused)}
+              style={{
+                background: botOverview?.paused ? "#0f2e1a" : "#2e1f08",
+                borderColor: botOverview?.paused ? "#34C759" : "#f4c300",
+                color: botOverview?.paused ? "#86efac" : "#fde047",
+                padding: "5px 10px",
+                fontSize: "11px",
+                fontWeight: 700,
+                cursor: "pointer",
+              }}
+            >
+              {botBusyKey === "pause_all"
+                ? "Pausing..."
+                : botBusyKey === "resume_all"
+                ? "Resuming..."
+                : botOverview?.paused
+                ? "▶ Resume All Bots"
+                : "⏸ Pause All Bots"}
+            </button>
+          )}
+
           <button
             type="button"
             className="brutalist-border-sm"
@@ -569,7 +622,7 @@ export default function DriveAutomationPanel({
                 lineHeight: 1.5,
               }}
             >
-              <strong>⏸ ALL AUTOMATIONS PAUSED BY OWNER:</strong> Scheduled GitHub Actions, Apps Script Drive Bridge, and automatic AI Curator triggers are hard-blocked (consuming 0 D1 reads) until you explicitly ask to re-enable them.
+              <strong>⏸ ALL AUTOMATIONS PAUSED IN ADMIN CONTROL:</strong> Automated Drive scans, threshold AI triggers, and scheduled GitHub Actions preflight checks stop immediately via Workers KV cache (<strong>0 D1 reads</strong>). Click <strong>▶ Resume All Bots</strong> (or <strong>▶ Resume</strong> on an individual bot) whenever you want to restart autonomy.
             </div>
           )}
 
@@ -639,7 +692,11 @@ export default function DriveAutomationPanel({
                     </div>
 
                     <div style={{ fontSize: "11px", fontFamily: "monospace", color: "#a1a1aa", display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "6px" }}>
-                      <span>Every {Math.round(bot.cadence_seconds / 60)}m</span>
+                      <span>
+                        {bot.runner_platform === "github_actions"
+                          ? `Every ${Math.round(bot.cadence_seconds / 60)}m (:00/:30 UTC ±3–5m)`
+                          : `Every ${Math.round(bot.cadence_seconds / 60)}m (±1–2m)`}
+                      </span>
                       {bot.threshold_trigger > 0 && (
                         <span style={{ color: "#c084fc" }}>or ≥{bot.threshold_trigger} Drafts</span>
                       )}
@@ -713,7 +770,7 @@ export default function DriveAutomationPanel({
                     <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", fontFamily: "monospace" }}>
                       <strong style={{ color: "#00f0ff" }}>{rolling.label}</strong>
                       <strong style={{ color: "#fff" }}>
-                        {rolling.total_items} / {rolling.max_items}
+                        {rolling.total_items} / {rolling.max_items} slots
                       </strong>
                     </div>
                     <div style={{ height: "8px", background: "#09090c", border: "1px solid #333", overflow: "hidden" }}>
@@ -724,6 +781,14 @@ export default function DriveAutomationPanel({
                           background: rolling.sealed ? "#f4c300" : "#34C759",
                         }}
                       />
+                    </div>
+                    <div style={{ fontSize: "10px", fontFamily: "monospace", color: "#d4d4d8", display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "4px" }}>
+                      <span>Live in corpus: <strong>{rolling.uploaded_items ?? rolling.total_items}</strong></span>
+                      {(rolling.curated_purged_items ?? 0) > 0 && (
+                        <span style={{ color: "#fcd34d" }}>
+                          {rolling.curated_purged_items} removed in curation
+                        </span>
+                      )}
                     </div>
                     <div style={{ fontSize: "11px", color: "#a1a1aa", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                       <span>{rolling.remaining_slots} slot(s) free before Batch #Next</span>
@@ -946,10 +1011,10 @@ export default function DriveAutomationPanel({
                   Under <strong>Project Settings → Script Properties</strong>, set: <code>MC_BASE_URL</code>, <code>MC_BRIDGE_TOKEN</code>, and <code>DRIVE_FOLDER_IDS</code> (comma-separated folder IDs).
                 </li>
                 <li>
-                  Run <code>dryRunDuplicateAudit</code> once to authorize Drive access cleanly (0 Google Cloud Console needed), then run <code>installEvery15MinTrigger</code>.
+                  Run <code>dryRunDuplicateAudit</code> once to authorize Drive access cleanly (0 Google Cloud Console needed), then run <code>installEvery15MinTrigger</code>. Handles ~35 images/pulse, normalizes WebP-in-<code>.jpg</code> paths safely, and stops automatically with 0 D1 reads when paused above.
                 </li>
                 <li>
-                  In GitHub Repo <strong>Settings → Secrets and variables → Actions</strong>, add secret <code>MC_ADMIN_TOKEN</code> so <code>.github/workflows/autonomous-curator.yml</code> sweeps Drafts every 30 min (or immediately when Drafts reach {botOverview?.ai_threshold ?? 100}).
+                  In GitHub Repo <strong>Settings → Secrets and variables → Actions</strong>, add secret <code>MC_ADMIN_TOKEN</code> so <code>.github/workflows/autonomous-curator.yml</code> sweeps Drafts every 30 min (<code>:00/:30 UTC</code>, or immediately when Drafts reach {botOverview?.ai_threshold ?? 100}) whenever Bot 2 is Armed.
                 </li>
               </ol>
               <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap", paddingTop: "4px" }}>

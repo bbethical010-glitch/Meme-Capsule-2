@@ -80,11 +80,12 @@ export default function BatchInfoModal({
             <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
               <span className="material-symbols-outlined" style={{ color: "#00f0ff", fontSize: "24px" }}>info</span>
               <h2 style={{ margin: 0, fontSize: "18px", textTransform: "uppercase", letterSpacing: "1px", color: "#00f0ff" }}>
-                BATCH TELEMETRY & LIFECYCLE SUMMARY
+                {(status?.batch as any)?.display_name || "BATCH TELEMETRY & LIFECYCLE SUMMARY"}
               </h2>
             </div>
             <p style={{ margin: "4px 0 0 0", fontSize: "11px", fontFamily: "monospace", color: "#aaa" }}>
               Batch ID: {batchId}
+              {(status?.batch as any)?.source_label ? ` · Source: ${(status?.batch as any)?.source_label}` : ""}
             </p>
           </div>
           <button
@@ -118,15 +119,20 @@ export default function BatchInfoModal({
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "10px" }}>
               <div style={{ padding: "10px", background: "#202020", border: "1px solid #333" }}>
                 <span style={{ fontSize: "10px", color: "#888", textTransform: "uppercase" }}>Batch Status</span>
-                <div style={{ fontSize: "14px", fontWeight: 900, color: status.batch.status === "complete" ? "#00bb77" : "#00f0ff" }}>
+                <div style={{ fontSize: "14px", fontWeight: 900, color: status.batch.status === "complete" || status.batch.status === "open" ? "#34C759" : "#00f0ff" }}>
                   {status.batch.status.toUpperCase()}
                 </div>
               </div>
               <div style={{ padding: "10px", background: "#202020", border: "1px solid #333" }}>
-                <span style={{ fontSize: "10px", color: "#888", textTransform: "uppercase" }}>Uploaded Memes</span>
+                <span style={{ fontSize: "10px", color: "#888", textTransform: "uppercase" }}>Live / Slots Used</span>
                 <div style={{ fontSize: "14px", fontWeight: 900, color: "#fff" }}>
                   {status.batch.uploaded_items} / {status.batch.total_items}
                 </div>
+                {Number((status.batch as any).curated_purged_items || 0) > 0 && (
+                  <div style={{ fontSize: "10px", color: "#fcd34d", marginTop: "2px" }}>
+                    {(status.batch as any).curated_purged_items} removed during curation
+                  </div>
+                )}
               </div>
               <div style={{ padding: "10px", background: "#202020", border: "1px solid #333" }}>
                 <span style={{ fontSize: "10px", color: "#888", textTransform: "uppercase" }}>Storage Transferred</span>

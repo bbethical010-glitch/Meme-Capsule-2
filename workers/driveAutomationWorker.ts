@@ -7,34 +7,47 @@
  */
 
 import type { Env } from "../functions/_shared/d1r2";
-import { isAutomationsPaused, loadDriveConfig } from "../functions/_shared/driveConfig";
+import { getAutomationPauseState, isAutomationsPaused, loadDriveConfig } from "../functions/_shared/driveConfig";
 import { runAutonomousDrivePulse } from "../functions/_shared/gdrivePipeline";
 
 async function runScheduledCycle(env: Env) {
   if (isAutomationsPaused(env)) {
     return { skipped: true, paused: true, reason: "paused_by_owner" };
   }
+
+  const pauseState = await getAutomationPauseState(env);
+  if (!pauseState.drive_collector_enabled && !pauseState.ai_curator_enabled) {
+    return { skipped: true, paused: true, reason: "paused_in_admin" };
+  }
+
+  // Only execute Cloudflare Cron Worker when explicitly enabled or assigned in bot_schedules,
+  // preventing overlap with external Apps Script (15m) + GitHub Actions (30m) runners.
+  const schedules = await env.DB.prepare("SELECT bot_key, enabled, runner_platform FROM bot_schedules")
+    .all<{ bot_key: string; enabled: number; runner_platform: string }>()
+    .catch(() => ({ results: [] as Array<{ bot_key: string; enabled: number; runner_platform: string }> }));
+
+  const driveRow = schedules.results?.find((r) => r.bot_key === "drive_collector");
+  const aiRow = schedules.results?.find((r) => r.bot_key === "ai_curator");
+  const cfExplicit = env.ENABLE_CF_DRIVE_CRON === "true";
+
+  const allowDrive =
+    (driveRow ? Number(driveRow.enabled) === 1 && (cfExplicit || driveRow.runner_platform === "cloudflare_worker") : false);
+  const allowAi =
+    (aiRow ? Number(aiRow.enabled) === 1 && (cfExplicit || aiRow.runner_platform === "cloudflare_worker") : false);
+
+  if (!allowDrive && !allowAi) {
+    return { skipped: true, reason: "delegated_to_apps_script_and_github_actions" };
+  }
+
   const config = await loadDriveConfig(env);
-  if (!config.enabled) {
+  if (allowDrive && !config.enabled) {
     return { skipped: true, reason: "paused" };
   }
 
-  if (config.lastRunAt) {
-    const elapsedMinutes = (Date.now() - Date.parse(config.lastRunAt)) / 60_000;
-    // Allow follow-up continuation if previous run explicitly noted more items or cadence elapsed
-    const hasPending = Boolean(
-      config.lastRunSummary &&
-      (Number(config.lastRunSummary.remaining_in_folder || 0) > 0 ||
-        Number(config.lastRunSummary.remaining_drafts_for_ai || 0) > 0)
-    );
-    if (!hasPending && Number.isFinite(elapsedMinutes) && elapsedMinutes < config.cadenceMinutes) {
-      return { skipped: true, reason: "cadence_not_elapsed", elapsedMinutes };
-    }
-  }
-
+  const mode = allowDrive && allowAi ? "full" : allowDrive ? "ingest_only" : "ai_only";
   const pulse = await runAutonomousDrivePulse(env, {
     trigger: "cron",
-    mode: "full",
+    mode,
     maxFiles: 4,
     maxAi: 2,
   });
@@ -60,7 +73,8 @@ export default {
     if (!valid.some((t) => bearer === t || workerToken === t)) {
       return new Response("Unauthorized", { status: 401 });
     }
-    if (isAutomationsPaused(env)) {
+    const pauseState = await getAutomationPauseState(env);
+    if (pauseState.master_paused || !pauseState.drive_collector_enabled) {
       return new Response(
         JSON.stringify({ success: false, paused: true, status: "paused", reason: "paused_by_owner" }),
         { status: 423, headers: { "Content-Type": "application/json" } }
@@ -69,9 +83,9 @@ export default {
 
     const result = await runAutonomousDrivePulse(env, {
       trigger: "cron",
-      mode: "full",
+      mode: "ingest_only",
       maxFiles: 4,
-      maxAi: 2,
+      maxAi: 0,
     });
 
     return new Response(JSON.stringify(result, null, 2), {

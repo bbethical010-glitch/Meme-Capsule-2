@@ -8,7 +8,7 @@
 import type { PagesFunction } from "../../../_shared/pages";
 import { json, type Env } from "../../../_shared/d1r2";
 import { validateSession } from "../../../_shared/catAuth";
-import { isAutomationsPaused } from "../../../_shared/driveConfig";
+import { getAutomationPauseState, isAutomationsPaused } from "../../../_shared/driveConfig";
 import { runAutonomousDrivePulse } from "../../../_shared/gdrivePipeline";
 
 const isAuthorizedTrigger = async (request: Request, env: Env): Promise<boolean> => {
@@ -41,8 +41,8 @@ const handleTrigger = async (request: Request, env: Env) => {
         success: false,
         status: "paused",
         paused: true,
-        skipped_reason: "paused_by_owner",
-        error: "All automations are temporarily paused by the owner until explicitly re-enabled.",
+        skipped_reason: "paused_by_env",
+        error: "All automations are hard-paused at edge env until re-enabled.",
       },
       { status: 423 }
     );
@@ -73,6 +73,30 @@ const handleTrigger = async (request: Request, env: Env) => {
     body.trigger ||
     (url.searchParams.get("source") === "cron" ? "cron" : request.method === "GET" ? "cron" : "manual_admin");
   const force = Boolean(body.force ?? url.searchParams.get("force") === "true");
+
+  // Enforce persisted per-bot pause state on scheduled/external runs BEFORE D1 work (0 D1 reads when KV paused)
+  if (trigger !== "manual_admin") {
+    const pauseState = await getAutomationPauseState(env);
+    const botPaused =
+      mode === "ai_only"
+        ? !pauseState.ai_curator_enabled
+        : mode === "ingest_only"
+        ? !pauseState.drive_collector_enabled
+        : pauseState.master_paused || (!pauseState.drive_collector_enabled && !pauseState.ai_curator_enabled);
+
+    if (botPaused) {
+      return json(
+        {
+          success: false,
+          status: "paused",
+          paused: true,
+          skipped_reason: "paused_by_admin",
+          error: `${mode === "ai_only" ? "AI Curator" : "Drive Automation"} is paused in Admin Control.`,
+        },
+        { status: 423 }
+      );
+    }
+  }
 
   const result = await runAutonomousDrivePulse(env, {
     trigger,

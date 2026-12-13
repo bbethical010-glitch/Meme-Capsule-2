@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-13
+
+- **Cloudflare Free-Tier Audit & Explicit-Approval Optimization Registry**: Added [`docs/CLOUDFLARE_RESOURCE_AUDIT.md`](./CLOUDFLARE_RESOURCE_AUDIT.md) (`v1.1.0`) measuring live D1 row reads/writes and worker/KV hotspots, and [`docs/OPTIMIZATION_PROPOSALS.md`](./OPTIMIZATION_PROPOSALS.md) (`v1.0.0`, `OPT-01`..`OPT-09` awaiting owner review/approval), plus added permanent resource-efficiency and audit rules to `AGENT_RULES.md` and `docs/AGENT_RULES.md`.
+- **Persisted Admin Pause/Resume & KV Zero-Read Fast Path**: Replaced compile-time `AUTOMATIONS_GLOBALLY_PAUSED = true` lockout with D1 `bot_schedules` + `ANALYTICS_KV` (`automation:pause_state_v1`) persistence and `⏸ Pause All Bots` / `▶ Resume All Bots` controls in `DriveAutomationPanel.tsx`. External pollers (`bot-status?check_only=1`, Apps Script, GitHub Actions `autonomous-curator.yml`) still exit with `0` D1 reads while paused, while live D1 remains paused (`enabled = 0`) at rest until resumed in Admin.
+- **Bot Schedule Alignment, WebP-in-`.jpg` Fix & Rolling Batch Ledger**: Aligned `github_actions` countdowns to `:00/:30 UTC`, strictly decoupled Bot 1 Drive crons from Bot 2 AI execution, fixed `.webp`-in-`.jpg` `mime_mismatch` rejections by normalizing R2 storage extensions (`MIME_BY_EXT[sniffedMime]`), batched Apps Script `confirm_relocated_batch`, skipped per-upload `refreshBatchStatus` D1 scans (~`9.5k` rows/pulse saved), bumped safe Apps Script throughput (`35`/15m), and updated `buildBatchPresentation()` + `BatchHistoryDrawer.tsx` / `BatchInfoModal.tsx` to display `OPEN` rolling status, source badges, and `curated_purged_items` breakdowns cleanly.
+
 ## 2026-12-11
 
 - **D1 read budget (analytics)**: The daily 5M rows-read limit was being hit most days. Two analytics paths re-read whole tables:

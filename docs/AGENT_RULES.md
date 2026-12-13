@@ -130,6 +130,21 @@ If a test, build, or command fails:
 6. **`GEMINI.md` / `CLAUDE.md`**: AI context files, runtime configurations, and developer operating guidelines.
 7. **`AGENT_RULES.md`**: The permanent operating guide itself — update if workflow policies or protected areas evolve.
 8. **`walkthrough.md`**: Comprehensive record of changes made, files touched, testing commands executed, and verification results.
+9. **`./CLOUDFLARE_RESOURCE_AUDIT.md` & `./OPTIMIZATION_PROPOSALS.md`**: Permanent Cloudflare Free-Tier baseline telemetry audit and explicit-approval optimization registry.
+
+### 6A. Mandatory Resource Efficiency & Audit Documentation Rules
+Every coding agent modifying backend endpoints, D1 queries/indexes/migrations, R2 operations, KV usage, Workers crons, external bots (Apps Script / GitHub Actions), or frontend polling MUST follow these rules:
+- **Resource-Aware Design**: Evaluate Cloudflare Free Tier impact upfront (`100k` Workers req/day, `5M` D1 reads/day, `100k` D1 writes/day, `1k` KV writes/lists/deletes/day, `1M` R2 Class A/mo, `10M` R2 Class B/mo) while preserving security, consensus, and public delivery guarantees.
+- **Optimize, Don't Strip**: Never weaken validation or remove working functionality just to save resources. Route any trade-off optimization or column/table retirement through [`./OPTIMIZATION_PROPOSALS.md`](./OPTIMIZATION_PROPOSALS.md) for explicit owner approval first.
+- **Keep Audit Changelog Current**: Whenever resource-affecting behavior changes, append an entry to [`./CLOUDFLARE_RESOURCE_AUDIT.md`](./CLOUDFLARE_RESOURCE_AUDIT.md) documenting:
+  1. Version number and UTC timestamp
+  2. Reason for change and problem addressed
+  3. Before-and-after implementation summary
+  4. Before-and-after resource consumption + measurement basis (`[MEASURED]` vs `[CALCULATED]` vs `[UNVERIFIED]`)
+  5. Expected and measured efficiency impact
+  6. Newly introduced limitations, risks, or compatibility concerns
+  7. Discovered and resolved issues
+  8. Remaining uncertainties or unverified runtime gaps
 
 ### Rules for Documentation Maintenance:
 - **Never Claim Unverified Functionality:** The documentation must never state that a feature exists or works unless it was physically verified via code inspection, testing, or build validation.
