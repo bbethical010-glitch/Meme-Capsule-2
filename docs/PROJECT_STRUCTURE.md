@@ -611,6 +611,9 @@ meme application/
 │           │   ├── step-4-deliver.md
 │           │   └── tones.md
 │           └── SKILL.md
+├── .github
+│   └── workflows
+│       └── autonomous-curator.yml
 ├── .grok
 │   └── skills
 │       └── brag
@@ -1647,8 +1650,8 @@ meme application/
 │   │   ├── ingestion.ts
 │   │   ├── intake.ts
 │   │   ├── liveAnalytics.ts
-│   │   ├── rollingBatch.ts
-│   │   └── pages.ts                                  # Cloudflare Pages type definitions
+│   │   ├── pages.ts                                  # Cloudflare Pages type definitions
+│   │   └── rollingBatch.ts
 │   ├── api                                           # API route handlers
 │   │   ├── admin                                     # Admin dashboard
 │   │   │   ├── ai
@@ -1904,15 +1907,9 @@ meme application/
 │   ├── intakeVerification.test.ts
 │   ├── notificationDeliveryLog.test.ts
 │   ├── pipelineAuditFixes.test.ts
-│   │   ├── randomMemeDelivery.test.ts
-│   │   ├── rollingBatchAndBridge.test.ts
-│   │   └── vault.test.ts
-├── .github
-│   └── workflows
-│       └── autonomous-curator.yml
-├── scripts
-│   └── apps-script
-│       └── meme-capsule-drive-sync.gs
+│   ├── randomMemeDelivery.test.ts
+│   ├── rollingBatchAndBridge.test.ts
+│   └── vault.test.ts
 ├── workers
 │   ├── analyticsAggregator.ts
 │   ├── curationMaintenance.ts

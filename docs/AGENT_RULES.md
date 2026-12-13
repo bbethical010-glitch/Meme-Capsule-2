@@ -2,7 +2,7 @@
 
 > **STOP. Before making any changes to this workspace, read `AGENT_RULES.md` completely and follow every applicable instruction in it throughout your entire task.**
 >
-> **Canonical AI agent authority:** The authoritative single-source operating manual for this repository is [`AI_AGENT_SINGLE_SOURCE_OF_TRUTH.md`](./AI_AGENT_SINGLE_SOURCE_OF_TRUTH.md). When a rule conflicts with a secondary document, the master guide and this repository rule set take precedence.
+> **Authoritative Operating Guides:** Read both [`AGENT_RULES.md`](../AGENT_RULES.md) and this document alongside [`MEME_CAPSULE_KNOWLEDGE.md`](./MEME_CAPSULE_KNOWLEDGE.md). When a rule conflicts with a secondary document, these rules and the live codebase take precedence.
 
 ---
 
@@ -23,9 +23,9 @@
 The following core architectural assets and components are protected. AI agents **MUST NOT** modify, delete, redesign, replace, or bypass them without explicit user consent:
 
 ### A. Established Architecture & Infrastructure
-- **Cloudflare Pages Functions (`functions/api/`)**: The serverless API architecture using Cloudflare bindings (`env.DB` for D1 and `env.BUCKET` for R2). Do not replace this with Express, Next.js, or external servers.
-- **Cloudflare D1 Database (`d1/migrations/`)**: Existing migration files (`000_complete_setup.sql` through `012_add_curation_status_to_memes.sql`) are historical database artifacts representing 14 production migrations. Never modify or delete past migration files. Add new migration files incrementally.
-- **R2 Storage Integration**: The media bucket binding (`env.BUCKET`) and public asset URL resolution (`env.R2_PUBLIC_URL`).
+- **Cloudflare Pages Functions (`functions/api/`)**: The serverless API architecture using Cloudflare bindings (`env.DB` for D1 and `env.MEMES_BUCKET` for R2). Do not replace this with Express, Next.js, or external servers.
+- **Cloudflare D1 Database (`d1/migrations/`)**: Existing migration files (`000_complete_setup.sql` through `033_bot_schedules_and_rolling_batches.sql`) are historical production database artifacts. Never modify or delete past migration files. Add new migration files incrementally.
+- **R2 Storage Integration**: The media bucket binding (`env.MEMES_BUCKET`) and public asset URL resolution (`env.R2_PUBLIC_URL`).
 - **Cloudflare Configuration**: `wrangler.toml`, `.dev.vars`, and environment bindings.
 
 ### B. UI/UX Identity & Design Systems
@@ -44,9 +44,9 @@ The following core architectural assets and components are protected. AI agents 
 - **Curator & Super Admin Portal (`/curate`)**: Multi-judge login (`cat_users`), keyboard-driven curation (`meme_curation`), conflict arbitration (`CuratorResolveModal`), batch consensus, and authoritative resolutions (`meme_curation_final`).
 - **Multi-Judge Role Division (Strict Business Rule)**:
   - **Judges 1, 2, and 3 (Human)**: Exclusively govern consensus (unanimous keep, unanimous exclude, duplicate agreement, split/conflicts) and SuperAdmin arbitration.
-  - **Judges 4 and 5 (AI Pre-Evaluators)**: Provide assistive pre-evaluations to improve human efficiency. **AI judges MUST NEVER push conflicts, arguments, or blockers onto the SuperAdmin console, nor trigger arbitration states.** Their votes are visible for human reference and quick adoption ("⚡ ADOPT DECISION") only.
-  - **All 5 Judges Visible on Dashboard**: The SuperAdmin live progress strip and comparison matrices MUST always display all 5 configured judges (3 Human + 2 AI). Never filter out Judges 4 and 5 from progress reporting.
-  - **Mandatory Exclude & Force-Remove Audit**: Every judge's "Exclude" votes (`{j.excluded}`) and "Force Remove" purges (`{j.force_removed}`) MUST be explicitly counted and visibly rendered on the SuperAdmin dashboard. All force removals must record an immutable row in `meme_force_removals`.
+  - **AI Judge (`ai-judge` / `user-judge4`, Judge 5 retired in Migration 027)**: Provides assistive pre-evaluations to improve human efficiency. **AI Judge MUST NEVER push conflicts, arguments, or blockers onto the SuperAdmin console, nor trigger arbitration states.** Its votes are visible for human reference and quick adoption ("⚡ ADOPT DECISION") only.
+  - **All 4 Configured Judges Visible on Dashboard**: The SuperAdmin live progress strip and comparison matrices MUST always display all 4 configured judges (3 Human + 1 active AI Judge). Never filter out `ai-judge` / `user-judge4` from progress reporting.
+  - **Mandatory Exclude & Force-Remove Audit**: Every judge's "Exclude" votes (`{j.excluded}`) and "Force Remove" purges (`{j.force_removed}`) MUST be explicitly counted and visibly rendered on the SuperAdmin dashboard. All force removals must record an immutable row in `meme_force_removals` and `meme_purge_log`.
 
 ---
 
@@ -145,8 +145,8 @@ Before committing and pushing to git, confirm:
 - [ ] Did I implement exactly what was requested without touching unrelated features?
 - [ ] Are existing working features (Public app, Admin, Curator, Reports, API) unaffected?
 - [ ] **Did I verify that all SQL column references physically exist in the live D1 schema (Zero Schema Drift)?**
-- [ ] **Are AI Judges (4 & 5) restricted to advisory pre-evaluations without pushing conflicts or arbitration to SuperAdmin?**
-- [ ] **Are all 5 configured judges visible on the SuperAdmin live progress dashboard?**
+- [ ] **Is AI Judge (`ai-judge` / `user-judge4`) restricted to advisory pre-evaluations without pushing conflicts or arbitration to SuperAdmin?**
+- [ ] **Are all 4 configured judges (3 Human + 1 AI Judge) visible on the SuperAdmin live progress dashboard?**
 - [ ] **Are Exclude votes and Force Remove / Purge actions counted and visible for every judge?**
 - [ ] Did `npm run build` and tests pass with 0 errors?
 - [ ] Did I remove all debug `console.log` statements, scratch files, and temporary artifacts?

@@ -1,12 +1,12 @@
 ---
 project: Meme Capsule — Serverless Edge Backend & Curation Engine
 status: production
-current_phase: Corpus Restructure v2, 5-State Mutual Exclusivity & Unified Intake
+current_phase: Corpus Restructure v2 (5-State Exclusivity), D1 Read Optimization & Automation Hard-Paused
 architecture: Cloudflare Pages + Functions + D1 (SQLite) + R2 Media CDN
 deployed_url: https://meme-capsule-eww.pages.dev
 mobile_companion_app: com.meme.capsule (v3.8 / versionCode 29; v3.7 / versionCode 28 on Google Play)
 web_companion_platform: https://memecapsule.wtf
-updated: 2026-12-07
+updated: 2026-12-13
 ---
 
 # Project State: Meme Capsule (Serverless Edge Backend & Curation Engine)
@@ -14,6 +14,19 @@ updated: 2026-12-07
 ## 1. Executive Snapshot
 
 This repository serves as the **Serverless Edge Backend, Multi-Judge Curation Engine, Moderation Hub, and Administration Portal** for the Meme Capsule ecosystem. It is deployed on Cloudflare Pages at `https://meme-capsule-eww.pages.dev`.
+
+### Latest Synchronization & Collaborator Updates (`2026-12-11` — PR #24 / #65 D1 Read Budget Optimization):
+- **Analytics D1 Read Reduction (`a72d600`, `functions/api/analytics/live/*`, `AnalyticsPreviewPage.tsx`, `workers/analyticsAggregator.ts`)**:
+  - Updated live analytics readers (`/api/analytics/live/health`, `/insights`, `/rebuild`, `/summary`) to query `received_at` directly on `idx_android_events_received_at` instead of non-indexable `COALESCE(received_at, timestamp_utc)` scans, and routed `/api/analytics/live/summary` today totals through `android_live_minute` / `android_live_presence` rollups.
+  - Raised `ANALYTICS_KV` TTL for Android summary readers (`ANDROID_ANALYTICS_TTL`) from `60s` to `300s` (`functions/_shared/analyticsCache.ts`) and ensured `AnalyticsPreviewPage` auto-refresh respects KV cache (bypassing cache only on explicit manual refresh).
+  - Updated `workers/analyticsAggregator.ts` to filter `android_analytics_daily_summary` cleanly with `received_at >= date('now', '-1 day')`, dropped a stray unused `.bind()`, and gated the legacy `meme_events` full-scan pass (skipped when `MAX(id)` is unchanged within 6 hours unless triggered manually or reset).
+
+### Global Automation Hard-Pause Lock (`2026-12-10` — `4cc3389`):
+- **Temporary Full Pause (`AUTOMATIONS_GLOBALLY_PAUSED = true`)**: Per owner instruction, all autonomous Drive collection, bridge uploads, and AI Curator loops are **hard-paused** across both GitHub Actions and Cloudflare Edge until explicitly requested to re-enable:
+  - `.github/workflows/autonomous-curator.yml`: Commented out `schedule` cron (`*/30 * * * *`) and gated `run-ai-curator` with `if: false` so neither scheduled timers nor external `workflow_dispatch` triggers execute.
+  - Zero-D1 edge short-circuit (`functions/_shared/driveConfig.ts::isAutomationsPaused`): `GET/POST /api/admin/ingestion/bot-status`, `POST /api/admin/ingestion/drive-bridge`, `GET/POST /api/admin/ingestion/drive-cron`, `runAutonomousDrivePulse()`, and `workers/driveAutomationWorker.ts` return `paused: true` (`HTTP 423` on triggers/leases/bridge) **before any D1 query**, consuming `0` D1 row reads/writes while external timers settle.
+  - Hardened `tryAcquireBotLease()` to enforce `AND (? = 1 OR enabled = 1)` in D1 `bot_schedules` so disabled bots cannot acquire leases once unlocked.
+  - Added amber paused banner in `src/admin/DriveAutomationPanel.tsx` and dedicated unit tests in `tests/rollingBatchAndBridge.test.ts`.
 
 ### Latest Implementation (Apps Script + GitHub Actions Autonomy, Rolling 1,000-Meme Batches & Live Bot Countdowns):
 1. **Database Schema & Free-Tier Index Optimization (`d1/migrations/033_bot_schedules_and_rolling_batches.sql`, `functions/_shared/rollingBatch.ts`)**:
@@ -151,7 +164,7 @@ The legacy prototype landing UI (`src/App.tsx`, `src/styles.css`) has been perma
   - `/api/ai-judge/classify`, `/api/ai-judge/run/start`, `/api/ai-judge/run/stop`, `/api/ai-judge/run/progress`: Autonomous multimodal evaluation loop.
 
 ### B. Cloudflare D1 Database & Migrations (`d1/migrations/`)
-The database `meme-capsule-db` (SQLite at the edge) operates under additive migrations through 025:
+The database `meme-capsule-db` (SQLite at the edge) operates under additive migrations through `033` (`d1/migrations/000_complete_setup.sql` through `033_bot_schedules_and_rolling_batches.sql`):
 1. `000_complete_setup.sql`: Core schema initialization.
 2. `002_analytics.sql`: Event tracking, interactions, and ranking tables.
 3. `003_categorisation.sql`: Multi-judge accounts and editorial taxonomy.
@@ -170,7 +183,13 @@ The database `meme-capsule-db` (SQLite at the edge) operates under additive migr
 16. `021_create_device_tokens.sql` and `022_rename_device_tokens_to_notification_tokens.sql`: FCM device registration storage and the canonical `notification_tokens` table name.
 17. `023_scheduled_notifications.sql`: Reusable notification messages, recurring schedules, and idempotent delivery-run audit records.
 18. `024_notification_content_files.sql`: Persistent R2-backed JSON/CSV content libraries attachable to schedules.
-19. `025_durable_meme_ingestion.sql`: Idempotent bulk image batches, upload/retry leases, independent Judge 4/5 evaluations, and the human-ready gate.
+19. `025_durable_meme_ingestion.sql`: Idempotent bulk image batches, upload/retry leases, independent AI advisory evaluation state, and the human-ready gate.
+20. `026_notification_content_rotation.sql` & `026_system_event_logs.sql`: Notification R2 library cycle rotation state and centralized admin automation/event telemetry logs (`system_event_logs`).
+21. `027_retire_judge5_rename_ai_judge.sql`: Permanently retires `user-judge5`, renames `user-judge4` to `ai-judge` (`AI Judge`), and auto-promotes completed single-AI drafts.
+22. `028_assign_legacy_batches.sql`: Assigns legacy pre-ingestion memes into synthetic reviewable batches (`Legacy Batch 1`–`5`, max 1,000 each) without altering decisions.
+23. `029_corpus_restructure.sql`: Enforces the 5-state mutually exclusive corpus (`corpus_status`: `draft`, `archive`, `active`, `conflict`, `excluded`), `content_hash`, 7-day exclusion purge fields, `meme_state_log`, `meme_purge_log`, `corpus_maintenance_runs`, and `curation_legacy_later_votes`.
+24. `030_notification_delivery_content_snapshots.sql`: Snapshots exact `selected_title` and `selected_body` onto `notification_delivery_runs`.
+25. `031_gdrive_autonomy_and_notifications.sql`, `032_drive_multi_folder_and_dedup.sql`, & `033_bot_schedules_and_rolling_batches.sql`: Autonomous Google Drive config/multi-folder ledger/admin notifications, `bot_schedules` leases/countdowns, rolling `1,000`-meme `ingestion_batches`, and D1 free-tier read-optimization indexes.
 
 ### C. Cloudflare R2 Media Storage
 - Bucket `memes` configured with public access enabled.
@@ -241,9 +260,9 @@ The single source of truth across all 3 codebases lives in `docs/MEME_CAPSULE_KN
 
 ## 4. Current Verification & Build Status
 
-- **Build Command**: `npm run build` (`tsc && vite build`).
-- **Build Output**: Passes with 0 errors (all 1634 modules bundled into `dist/`).
-- **Consensus Test Suite**: `node --test tests/curationConsensus.test.mjs` (9/9 tests pass).
+- **State-Writer Static Audit**: `npx tsx scripts/check-state-writers.ts` (0 unauthorized state writers).
+- **Automated Test Suite**: `npm test` — **15** Vitest test files (**108 tests**) + **9** Node consensus tests (`tests/curationConsensus.test.mjs`) = **117/117 passing**.
+- **Typecheck & Production Build**: `npm run build` (`tsc && tsc -p tsconfig.functions.json --noEmit && vite build`) — passes cleanly with 0 TypeScript or Vite bundling errors into `dist/`.
 - **Production Hosting**: Cloudflare Pages (`https://meme-capsule-eww.pages.dev`).
 
 ---

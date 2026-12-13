@@ -37,7 +37,7 @@ Meme Capsule operates across three decoupled codebases:
 - [`AGENT_RULES.md`](./AGENT_RULES.md) — Mandatory operating guidelines, protected areas, and testing protocols.
 - [`MEME_CAPSULE_KNOWLEDGE.md`](./MEME_CAPSULE_KNOWLEDGE.md) — Master product & technical specification, core product FAQs, and multi-codebase architecture.
 - [`PRIVACY_COOKIES_AND_DATA_FLOWS.md`](./PRIVACY_COOKIES_AND_DATA_FLOWS.md) — Exhaustive audit of website cookies, Formspree contact form, GA4 telemetry, AdMob integration, and Google Play Data Safety declarations.
-- [`DATABASE.md`](./DATABASE.md) — Cloudflare D1 SQLite database schemas, 14 migrations, and R2 media bucket architecture.
+- [`DATABASE.md`](./DATABASE.md) — Cloudflare D1 SQLite database schemas, additive migrations (`000` through `033`), 5-state corpus rules, and R2 media bucket architecture.
 - [`majority-consensus-curation-walkthrough.md`](./majority-consensus-curation-walkthrough.md) — detailed walkthrough of the three-judge consensus implementation, architecture diagrams, changed-file inventory, and acceptance evidence.
 - [`PROJECT_STRUCTURE.md`](./PROJECT_STRUCTURE.md) — Detailed directory mapping, route mappings, and component hierarchy.
 - [`README_ANALYTICS.md`](./README_ANALYTICS.md) — Analytics tracking SDK, ingestion API, and worker aggregation pipeline.
@@ -47,7 +47,7 @@ Meme Capsule operates across three decoupled codebases:
 - [`CHANGELOG.md`](./CHANGELOG.md) — Release history and migration milestones.
 - [`CLAUDE.md`](./CLAUDE.md) — Local development, Wrangler commands, and environment settings.
 - [`AGENTS.md`](./AGENTS.md) — AI agent workflow summary.
-- [`AI_AGENT_SINGLE_SOURCE_OF_TRUTH.md`](./AI_AGENT_SINGLE_SOURCE_OF_TRUTH.md) — Canonical master operating guide for all AI agents; this is the authoritative workflow and project truth document.
+- [`MEME_CAPSULE_KNOWLEDGE.md`](./MEME_CAPSULE_KNOWLEDGE.md) — Master product & technical specification, core product FAQs, and multi-codebase architecture.
 - [`GEMINI.md`](./GEMINI.md) — Project context for Gemini models.
 - [`planning/`](./planning/) — Architecture planning documents, roadmaps, and specifications.
 - [`scripts/`](./scripts/) — Setup and utility guide documentation.
@@ -130,8 +130,9 @@ Admin backend routes:
 - `POST /api/admin/ingestion/batches` - create or resume an idempotent bulk image batch
 - `GET /api/admin/ingestion/batches?id=...` - read durable batch, upload, and AI states
 - `POST /api/admin/ingestion/upload` - validate and upload one private intake image
-- `POST /api/admin/ingestion/process` - run bounded Judge 4/5 advisory processing for one item
+- `POST /api/admin/ingestion/process` - run bounded single active AI Judge (`judge4`) advisory processing for one item
 - `POST /api/admin/ingestion/retry` - reset selected failed intake jobs
+- `GET/POST /api/curate/failures` - inspect and retry failed AI Judge evaluations per queue or batch
 - `POST /api/admin/notifications/send` - dispatch an FCM notification to active devices, a topic, or a single token
 - `GET /api/admin/notifications/stats` - return registered-device totals and app/platform breakdowns
 - `GET /api/catalog` - return the active curated meme index for client-side shuffled deck delivery
@@ -139,7 +140,7 @@ Admin backend routes:
 - `GET/POST/PATCH /api/admin/notifications/schedules` - manage recurring schedules; GET also returns the latest 50 detailed delivery runs, including saved entry snapshots after Migration 030
 - `GET/POST/DELETE /api/admin/notifications/content-files` - list, permanently store, and delete validated JSON/CSV/TXT message libraries. JSON uploads may be a flat array of `{ "title": "...", "body": "..." }` entries, an `{ "entries": [...] }` wrapper, or the sectioned catalog shape with `sections[].entries[]`; UTF-8 BOMs are accepted. Deletes are blocked while a library is attached to any schedule.
 - `POST /api/admin/rebalance-random-keys` - authenticated redistribution of active meme random keys.
-- `GET/PUT/POST /api/admin/ingestion/drive-config`, `/api/admin/ingestion/drive-bridge`, `/api/admin/ingestion/bot-status`, `/api/admin/ingestion/drive-cron`, `/api/admin/ingestion/drive-dedup`, `/api/admin/ingestion/drive-notifications` - Google Apps Script Drive bridge (`scripts/apps-script/meme-capsule-drive-sync.gs`), GitHub Actions AI Curator (`.github/workflows/autonomous-curator.yml`), rolling 1,000-meme batch packer, non-overlapping bot locks & live `HH:MM:SS` countdowns, strict duplicate safety checker, and Admin alert inbox.
+- `GET/PUT/POST /api/admin/ingestion/drive-config`, `/api/admin/ingestion/drive-bridge`, `/api/admin/ingestion/bot-status`, `/api/admin/ingestion/drive-cron`, `/api/admin/ingestion/drive-dedup`, `/api/admin/ingestion/drive-notifications` - Google Apps Script Drive bridge (`scripts/apps-script/meme-capsule-drive-sync.gs`), GitHub Actions AI Curator (`.github/workflows/autonomous-curator.yml`), rolling 1,000-meme batch packer, non-overlapping bot locks & live `HH:MM:SS` countdowns, strict duplicate safety checker, and Admin alert inbox (**currently hard-paused by owner via `AUTOMATIONS_GLOBALLY_PAUSED = true`** to guarantee 0 D1 reads/writes until re-enabled).
 
 The admin token is not bundled into the frontend. Type it into the `/admin` backend panel when you want to manage R2/D1 content.
 
@@ -208,11 +209,15 @@ To test with D1 + R2 bindings locally:
 npx wrangler pages dev dist
 ```
 
-## Build
+## Build & Verify
 
 ```bash
+npx tsx scripts/check-state-writers.ts
+npm.cmd test
 npm.cmd run build
 ```
+
+*`npm run build` executes `tsc && tsc -p tsconfig.functions.json --noEmit && vite build` (output directory: `dist`).*
 
 ## Deploy To Cloudflare Pages
 

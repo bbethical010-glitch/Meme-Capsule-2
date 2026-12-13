@@ -2,7 +2,7 @@
 
 ## Current Storage
 
-The project uses Cloudflare R2 + D1 as its production edge database and storage layer. The repository includes additive migrations through `031`, including Android analytics, notifications, durable bulk-ingestion state, and autonomous Google Drive pipeline config/ledger/alerts (`031_gdrive_autonomy_and_notifications.sql`); apply each migration to every D1 environment before deploying code that uses its tables.
+The project uses Cloudflare R2 + D1 as its production edge database and storage layer. The repository includes additive migrations through `033` (`000_complete_setup.sql` through `033_bot_schedules_and_rolling_batches.sql`), covering the 5-state corpus restructure (`029`), single-AI-Judge transition (`027`), Android analytics (`015`–`021`), notification schedules/rotations (`021`–`024`, `026`, `030`), durable bulk-ingestion state (`025`, `028`), and autonomous Drive pipeline config/ledger/bot schedules (`031`–`033`); verify live schema (`PRAGMA table_info(<table>)`) or apply pending migrations before deploying code that reads new columns.
 
 Current storage layers:
 
@@ -65,7 +65,8 @@ Core fields:
 - `category`: loose grouping.
 - `tags`: JSON text array (SQLite stores as TEXT).
 - `rarity`: `Common`, `Rare`, or `Legendary`.
-- `status`: `draft`, `active`, or `archived`.
+- `status` & `corpus_status` (Migration `029`): legacy `status` (`draft`, `active`, `archived`) alongside authoritative 5-state `corpus_status` (`draft`, `archive`, `active`, `conflict`, `excluded`) enforced through `functions/_shared/corpus.ts::transitionMeme()`.
+- `content_hash`, `excluded_at`, `purge_at`, `exclusion_reason`: deduplication hash and 7-day exclusion expiry fields added in Migration `029`.
 - `media_type`: `image` or `video`.
 - `input_method`: `url`, `upload`, `google-drive`, or `seed`.
 - `is_active`: public eligibility switch (integer 0/1 in SQLite).
@@ -219,26 +220,15 @@ private `memes` row.
 
 #### `ingestion_ai_evaluations`
 
-Each job receives independent `judge4` and `judge5` rows. They persist provider
-model, validated decision/taxonomy, confidence, reasoning, bounded result JSON,
-lease/retry state, and errors. A job reaches `human_ready` only after both rows
-are `succeeded`. These rows are advisory only: they never become
-`meme_curation` ballots and never write `meme_curation_final`.
+Following Migration `027` (which retired `user-judge5`), each job receives one active advisory row for `judge4` (`ai-judge`). It persists provider model, validated decision/taxonomy, confidence, reasoning, bounded result JSON, lease/retry state, and errors. A job reaches `human_ready` (and promotes the meme from `draft` to `archive`) once `judge4` succeeds or an AI evaluation passes cleanly via `transitionMeme()`. These rows are advisory only: they never become human `meme_curation` ballots and never write `meme_curation_final`.
 
 #### Intake invariants
 
-- New intake metadata is inserted into `memes` as `status = 'archived'` and
-  `is_active = 0` only after the R2 object is stored.
-- The first release accepts PNG, JPEG, GIF, WebP, and AVIF images only. The
-  server enforces a 20 MiB per-file limit, 50 items per batch, and 200 MiB total
-  descriptor limit; video is rejected.
-- Duplicate batch/item requests reuse their idempotency records. R2-success/D1
-  failure remains retryable and does not publish the item.
-- Curation queue routes retain legacy behavior for rows without an ingestion
-  job, while new jobs remain hidden until `human_ready`.
-- AI completion cannot activate a meme or create a final keep. Existing public
-  delivery still requires the final human `keep` record and active/status
-  conditions.
+- New intake metadata is inserted via `functions/_shared/intake.ts::intakeMeme()` into `memes` as `corpus_status = 'draft'`, `status = 'draft'`, and `is_active = 0` only after the R2 object is stored (checked against `meme_purge_log` & `content_hash` duplicates first).
+- Admin drag/drop bulk intake accepts PNG, JPEG, GIF, WebP, and AVIF images (20 MiB per-file limit, standard batches up to 50 items / 200 MiB per browser batch, while rolling Google Drive batches (`rolling_drive`, Migration `033`) accumulate up to `1,000` memes across runs).
+- Duplicate batch/item requests reuse their idempotency records. R2-success/D1 failure remains retryable and does not publish the item.
+- Human curation queues serve `corpus_status = 'archive'` (`human_ready`), while unreviewed intake rows stay in `draft` until AI Judge completes.
+- AI completion moves items at most from `draft` to `archive`; AI never activates a meme (`active`) or writes `meme_curation_final`. Public delivery still requires human consensus (`keep`) and `corpus_status = 'active'` (`is_active = 1`).
 
 ## API Flow
 
@@ -305,7 +295,7 @@ Routes:
 - `POST /api/admin/ingestion/retry`: resets only selected failed items.
 - `GET / PUT / POST /api/admin/ingestion/drive-config`: stores Google Drive primary folder ID, optional extra subfolder IDs (`extra_folder_ids`), subfolder scan toggle (`scan_subfolders`), duplicate handling, cadence, optional encrypted service account, and tests folder write access across all configured source folders.
 - `POST /api/admin/ingestion/drive-bridge`: Apps Script ingestion bridge supporting targeted indexed `precheck`, binary `upload_one` (size/magic-byte/SHA-256/`meme_purge_log` check before R2 write & rolling 1,000-meme batch assignment), `confirm_relocated`, and `report_error`.
-- `GET / POST /api/admin/ingestion/bot-status`: returns live `bot_schedules` (`next_run_at`, `cadence_seconds`, `status`), `rolling_batch` slot usage (`X / 1000`), and `drafts_awaiting_ai`; handles non-overlapping `acquire_lease`, `heartbeat`, `configure`, `seal_batch`, and optional `dispatch_github`.
+- `GET / POST /api/admin/ingestion/bot-status`: returns live `bot_schedules` (`next_run_at`, `cadence_seconds`, `status`), `rolling_batch` slot usage (`X / 1000`), and `drafts_awaiting_ai`; handles non-overlapping `acquire_lease`, `heartbeat`, `configure`, `seal_batch`, and optional `dispatch_github`. Currently hard-paused (`paused: true`, `0` D1 reads/writes) while `AUTOMATIONS_GLOBALLY_PAUSED = true`.
 - `POST /api/admin/ingestion/drive-dedup`: read-safe duplicate verification and cleanup (`offline_reference_check`, `dry_run`, bounded `hash_check_uncertain`, and `move_confirmed` for strictly confirmed duplicates only).
 - `GET / POST /api/admin/ingestion/drive-cron`: executes one Free-Tier bounded multi-bot Google Drive → R2 → Draft → AI Judge → Archive pulse.
 - `GET / POST /api/admin/ingestion/drive-notifications`: lists and marks read persistent pipeline notifications stored in `admin_notifications`.

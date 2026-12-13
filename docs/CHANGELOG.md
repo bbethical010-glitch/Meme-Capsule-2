@@ -7,6 +7,25 @@
   - **Other dashboard tabs**: after one manual refresh, every 10 s auto-refresh sent `fresh=1` and bypassed the KV cache, re-running the all-time Android readers. Only a manual refresh bypasses the cache now, and `ANDROID_ANALYTICS_TTL` is 300 s instead of 60 s.
   - **Analytics aggregator cron (every 30 min)**: the Android daily summary filtered with `substr(COALESCE(...))` (full scan) and carried a stray `.bind()` with no placeholder; it now uses `received_at >= date('now', '-1 day')` on the index. The legacy `meme_events` pass (four full scans) is skipped when `MAX(id)` has not moved and the last full pass is under 6 h old; the manual trigger and an admin reset still force it.
 
+## 2026-12-10
+
+- **Global Automation Hard-Pause Lock**: Added `AUTOMATIONS_GLOBALLY_PAUSED = true` / `isAutomationsPaused(env)` in `functions/_shared/driveConfig.ts` checked before any D1 query in `bot-status.ts`, `drive-bridge.ts`, `drive-cron.ts`, `gdrivePipeline.ts`, and `workers/driveAutomationWorker.ts` (`HTTP 423`, 0 D1 row reads/writes), plus disabled `.github/workflows/autonomous-curator.yml` (`schedule` commented out + `if: false`), added `enabled = 1` enforcement to `tryAcquireBotLease()`, and added the paused status banner in `DriveAutomationPanel.tsx`.
+- **Apps Script Bridge, GitHub Actions Curator & Rolling 1,000-Meme Batches (Migration 033)**: Added `scripts/apps-script/meme-capsule-drive-sync.gs`, `.github/workflows/autonomous-curator.yml`, `functions/_shared/rollingBatch.ts`, `/api/admin/ingestion/drive-bridge`, `/api/admin/ingestion/bot-status`, `bot_schedules` leases & `1s` local countdown timers, 6 D1 read-optimization indexes, and `aiVisionEvaluator.ts` preset caching + batched writes.
+- **Multi-Folder Drive Control & Safe Duplicate Audit (Migration 032)**: Added `extra_folder_ids`, `scan_subfolders`, `parseMemeFilename()` carousel-safe parsing, `formatDriveApiError()` (`SERVICE_DISABLED` 403 link extraction), `POST /api/admin/ingestion/drive-dedup`, and simplified `DriveAutomationPanel.tsx`.
+- **Curation Counters, Failures Modal & Non-Repeat Queue Cursors**: Replaced historical AI `evaluated / total` counters with live queue-derived `AWAITING AI` + clickable `FAILURES` inspection/retry modal (`/api/curate/failures`), aligned Human Judge queue counts with live `archive`, added keyset cursoring `(uploaded_at, id)`, and removed the API key encryption password prompt while preserving existing encrypted presets (`dd5a611`).
+
+## 2026-12-03
+
+- **R2 Sync, Force Remove & Blocked Jobs Remediation**: Rebuilt `/api/admin/sync-r2` with full paginated cursoring and Phase 2 unhashed draft verification; fixed `ReferenceError` and D1/R2 cleanup in `/api/cat/force-remove`, `hard-delete.ts`, and `integrity.ts`; added `tsconfig.functions.json` check to `npm run build`; aligned `curate/next.ts` with verified `corpus_status = 'draft'` / `archive` queues; reconciled 252 stalled `archive` jobs via `/api/admin/corpus/migrate-legacy`.
+
+## 2026-11-21
+
+- **Corpus Restructure v2 (Migration 029)**: Enforced 5 mutually exclusive states (`draft`, `archive`, `active`, `conflict`, `excluded`) through single authoritative writer `functions/_shared/corpus.ts` and intake entrypoint `functions/_shared/intake.ts`, enforced by `scripts/check-state-writers.ts`; added Machine 7 ghost row purge (`/api/admin/corpus/reconcile-r2`) and hourly maintenance worker (`workers/curationMaintenance.ts`).
+
+## 2026-11-10
+
+- **Single AI Judge & Legacy Batch Partitioning (Migrations 027 & 028)**: Permanently retired Judge 5 across schema, APIs, and SuperAdmin dashboard, leaving `ai-judge` (`user-judge4`) as sole advisory AI evaluator; grouped legacy unbatched memes into `Legacy Batch 1`–`5` (`1,000` items max) with Human Judge batch queue parity.
+
 ## 2026-11-04
 
 - **Admin Console & Ingestion Pipeline Overhaul**:

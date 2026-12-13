@@ -1,11 +1,11 @@
-# MEME CAPSULE — MASTER KNOWLEDGE DOCUMENT & CANONICAL SYSTEM SPECIFICATION
+﻿# MEME CAPSULE — MASTER KNOWLEDGE DOCUMENT & CANONICAL SYSTEM SPECIFICATION
 ### The Definitive System Reference for Developers, AI Coding Agents, Curators, Product Teams & Marketers
 
 > **Document Type:** Canonical Master Architecture, Technical & Product Specification  
 > **Classification:** Living Project Context & Reusable AI Operating Reference Across All Codebases  
 > **App / System Name:** Meme Capsule  
 > **Android Package Identifier:** `com.meme.capsule`  
-> **Mobile App Version:** `v3.8` (`versionCode 29`) — Built APKs and AABs in `builds/` (`meme-capsule-v3.8.apk`, `meme-capsule-v3.8.aab`, `app-release.apk`) and `android/app/build/outputs/`  
+> **Mobile App Version:** `v3.9` (`versionCode 31`) — Built APKs and AABs in `builds/` (`meme-capsule-v3.9.apk`, `meme-capsule-v3.9.aab`, `app-release.apk`) and `android/app/build/outputs/`  
 > **Official Web Platform:** [https://memecapsule.wtf](https://memecapsule.wtf) (Vite / React Multi-Page Static Prerendered)  
 > **Serverless Edge Backend:** [https://meme-capsule-eww.pages.dev](https://meme-capsule-eww.pages.dev) (Cloudflare Pages, D1 SQLite, R2 CDN)  
 > **Project Team & Engineering Leadership:**  
@@ -15,7 +15,7 @@
 > **Official App Email (User Support & Marketing):** `support@memecapsule.wtf`  
 > **Official Social Media:**  
 > Instagram: https://www.instagram.com/capsule.meme/ | X: https://x.com/memecapsule_ | Threads: https://www.threads.com/@capsule.meme  
-> **Last Master Synchronization:** September 26, 2026   
+> **Last Master Synchronization:** December 13, 2026   
 
 ---
 
@@ -40,7 +40,20 @@
    - 3.13 [Phase 1 Android Analytics Instrumentation (Offline SQLite Queue, Consent & Diagnostics)](#313-phase-1-android-analytics-instrumentation-offline-sqlite-queue-consent--diagnostics)
    - 3.14 [First-Class Settings Tab Architecture & Redesign (v3.8)](#314-first-class-settings-tab-architecture--redesign-v38)
    - 3.15 [Firebase Cloud Messaging (FCM) Push Notifications Integration (`com.meme.capsule`)](#315-firebase-cloud-messaging-fcm-push-notifications-integration-commemecapsule)
-   - 3.16 [Card Stack Physics, Dynamic Aspect-Ratio Morphing & Brag Launch Media](#316-card-stack-physics-dynamic-aspect-ratio-morphing--brag-launch-media)
+   - 3.15.1 [Card Stack Physics, Dynamic Aspect-Ratio Morphing & Brag Launch Media](#3151-card-stack-physics-dynamic-aspect-ratio-morphing--brag-launch-media)
+   - 3.16 [Navigation Dock, CTA Icon Symmetry & Reaction Picker Repositioning (`src/App.tsx`)](#316-navigation-dock-cta-icon-symmetry--reaction-picker-repositioning-srcapptsx)
+   - 3.17 [Mobile Phone Gallery UI Transformation for Meme Vault (`src/App.tsx`)](#317-mobile-phone-gallery-ui-transformation-for-meme-vault-srcapptsx)
+   - 3.18 [Reaction Dock Animations, Custom Emoji Support & Pin Bottom Sheet (`src/App.tsx`, `src/index.css`)](#318-reaction-dock-animations-custom-emoji-support--pin-bottom-sheet-srcapptsx-srcindexcss)
+   - 3.19 [Vault Non-Blocking Toast, Lightbox Safe-Area & Swipe Navigation Overhaul (v3.9 / VersionCode 31)](#319-vault-non-blocking-toast-lightbox-safe-area--swipe-navigation-overhaul-v39--versioncode-31)
+   - 3.20 [On-Demand Mood Board Ad Reward Flow & Full-Page Settings Redesign (v3.9 / VersionCode 31)](#320-on-demand-mood-board-ad-reward-flow--full-page-settings-redesign-v39--versioncode-31)
+   - 3.21 [Gallery Lightbox Layout Optimization & Custom Reactions Redesign (v3.9 / VersionCode 31)](#321-gallery-lightbox-layout-optimization--custom-reactions-redesign-v39--versioncode-31)
+   - 3.22 [Meme Vault Gallery-Style Preview Bottom Sheet (`VaultPreviewSheet.tsx`)](#322-meme-vault-gallery-style-preview-bottom-sheet-vaultpreviewsheettsx)
+   - 3.23 [Reddit Vector Logo, Report Comment Reset, Global Anton Typography, Double-Tap Rewind Conflict Fix & Dynamic Tab Headers](#323-reddit-vector-logo-report-comment-reset-global-anton-typography-double-tap-rewind-conflict-fix--dynamic-tab-headers)
+   - 3.24 [Multi-Device Feed Randomization, Salted Seeding & Reddit Circuit Breaker (`src/App.tsx`)](#324-multi-device-feed-randomization-salted-seeding--reddit-circuit-breaker-srcapptsx)
+   - 3.25 [Tab Subheader & Meme Vault Chrome Cleanup (`src/App.tsx`)](#325-tab-subheader--meme-vault-chrome-cleanup-srcapptsx)
+   - 3.26 [Pin Auto-Assign, Top-Right Circular Reddit Badge, Element-by-Element Back Navigation & Hidden Pin Limit Countdown](#326-pin-auto-assign-top-right-circular-reddit-badge-element-by-element-back-navigation--hidden-pin-limit-countdown)
+   - 3.27 [v3.9 Narrated Launch Video (`/brag`, 2026-12-06)](#327-v39-narrated-launch-video-brag-2026-12-06)
+   - 3.28 [Negative-Space Rewind Fix, Subtle Top-Header Share Branding & Full-Screen Safe-Area Fix](#328-negative-space-rewind-fix-subtle-top-header-share-branding--full-screen-safe-area-fix)
 4. [PART B: PROMOTIONAL, PRESS & WEB PLATFORM (`memecapsule.wtf`)](#4-part-b-promotional-press--web-platform-memecapsulewtf)
    - 4.1 [Platform Architecture, Modernized Stack & Static HTML Prerendering](#41-platform-architecture-modernized-stack--static-html-prerendering)
    - 4.2 [Interactive Live Drop Preview Simulator, Upfront 10-Meme FIFO Buffer & Quota Lockout Bumper](#42-interactive-live-drop-preview-simulator-upfront-10-meme-fifo-buffer--quota-lockout-bumper)
@@ -85,7 +98,7 @@
 ### Q1: What is Meme Capsule?
 **Meme Capsule** is an anti-algorithm, single-action meme delivery platform engineered for immediate entertainment without feeds, doomscrolling, or social clutter.
 - **Public Mobile Product:** A native Android application (`com.meme.capsule`, current version `v3.7` / `versionCode 28`) available on Google Play. Built with React 19, Vite 6, Tailwind CSS v4, and Capacitor 8, it operates like a digital arcade vending machine: tapping the **`HIT ME`** button dispenses exactly one hand-screened, high-variance meme onto a 4-card 3D perspective spring stack.
-- **Public Web Platform:** A multi-page, statically prerendered web platform at [https://memecapsule.wtf](https://memecapsule.wtf) featuring a live interactive drop preview simulator (with an upfront 10-meme FIFO prefetch buffer and Google Play install bumper), 3D interactive phone mockups with authentic WebP screenshots, Section 04.5 "Under the Hood" technical transparency, an official `/about` Press Kit, and Google AdSense monetization (`meme1`).
+- **Public Web Platform:** A multi-page, statically prerendered web platform at [https://memecapsule.wtf](https://memecapsule.wtf) featuring a live interactive drop preview simulator (with an upfront 10-meme FIFO prefetch buffer and Google Play install bumper), 3D interactive phone mockups with authentic WebP screenshots, Section 04.5 "Under the Hood" technical transparency, a dedicated `/about` page (entity definition, quick facts, and official channels), and Google AdSense monetization (`meme1`).
 - **Developer / Serverless Edge Backend:** A serverless edge architecture on Cloudflare Pages (`https://meme-capsule-eww.pages.dev`), Cloudflare D1 (SQLite database), and Cloudflare R2 (media bucket), coupled with Neo-Brutalist internal tools for human multi-judge curation (`/curate`), admin database syncing (`/admin`), user safety moderation (`/reports`), and AI-assisted pre-evaluation (`/ai-judge`).
 
 ### Q2: Why does Meme Capsule exist?
@@ -112,11 +125,11 @@ Modern internet culture is trapped inside social media feeds (Instagram, TikTok,
    - Tapping **SHARE** opens the Neo-Brutalist Share Bottom Sheet with live thumbnail preview, an auto-attached promotional message with Google Play Store download link, and 6 animated social media SVG dispatch buttons (WhatsApp, Instagram, Facebook, X, Telegram, Discord).
 2. **Public Web Flow (`memecapsule.wtf`):**
    - Visitors explore an authentic live drop preview simulator powered by an upfront 10-meme FIFO prefetch buffer. After 10 drops, a conversion lockout bumper prompts Google Play app installation with UTM campaign tracking.
-   - Visitors can tilt 3D interactive phone mockups showcasing real WebP screenshots, open a full-resolution lightbox zoom modal, review technical breakdowns under Section 04.5 "Under the Hood", access the official Press Kit on `/about`, and consult an expanded 15-question FAQ.
+   - Visitors can tilt 3D interactive phone mockups showcasing real WebP screenshots, open a full-resolution lightbox zoom modal, review technical breakdowns under Section 04.5 "Under the Hood", explore the brand overview and official channels on `/about`, and consult the FAQ.
 3. **Internal Backend Flow:**
-   - Unreviewed memes ingested into Cloudflare D1 and R2 storage are assigned `status = 'archived'`, `is_active = 0`, and `curation_status = NULL` (Uncurated Backlog).
-   - Human curators review memes in `/curate` using Layer 0 keyboard shortcuts (`K` Keep, `E` Exclude, `D` Duplicate, `L` Review Later).
-   - Divergent judge votes surface in the SuperAdmin Command Center. ONLY memes authoritatively resolved as `keep` become `ACTIVE` (`status = 'active'`, `is_active = 1`, `curation_status = 'keep'`) and eligible for public capsule drops; rejected memes are strictly isolated under `curation_status = 'excluded'`.
+   - Newly ingested memes enter via `intakeMeme()` into Cloudflare R2 and D1 as `corpus_status = 'draft'` (`is_active = 0`).
+   - Verified `draft` memes are pre-evaluated by the sole active AI Judge (`ai-judge` / `user-judge4`; Judge 5 retired in Migration 027) and promoted via `transitionMeme()` into `corpus_status = 'archive'` (`human_ready`), awaiting human review.
+   - Human Judges (Judges 1–3) independently vote in `/curate`; `2:1`/`3:0` consensus or SuperAdmin arbitration settles memes into `active` (`is_active = 1`, eligible for public Capsule drops), `excluded` (7-day grace period before R2+D1 purge), or `conflict` (1:1:1 splits routed to SuperAdmin).
 
 ### Q6: What are all of its major features?
 - **Single-Tap Capsule Dispenser:** Discrete random meme delivery with zero feed or scroll.
@@ -135,12 +148,12 @@ Modern internet culture is trapped inside social media feeds (Instagram, TikTok,
 - **Cyberpunk Acid Glitch Mode:** High-saturation chromatic aberration theme toggle with CRT scanlines.
 - **Section 04.5 Under the Hood:** Technical transparency section detailing the 5,000+ meme library, Reddit feed safety mechanics, and zero-tracking privacy architecture.
 - **Expanded 15-Question FAQ:** Search-optimized accordion backed by `FAQPage` Schema.org JSON-LD markup.
-- **Dedicated About & Press Kit (`/about`):** Entity definition, quick facts grid, one-liner copy kit with copy-to-clipboard buttons, and downloadable brand assets.
+- **Dedicated About Page (`/about`):** Entity definition, quick facts grid, official verified social channels (`AboutOfficialChannels`), and download CTA (Press Kit copy/asset section removed for future redesign).
 - **Google AdMob & AdSense Monetization:** Mobile interstitial ads on natural screen transitions (shifting between Vault, Settings, Mood Boards, Home with 30s cooldown) + rewarded ads for bonus drops; web banner ad unit `meme1` (`slot 6291908699`, `ca-pub-2093403233028868`).
 - **Pro Tier In-App Purchase:** One-time upgrade (`remove_ads_forever` via `@capgo/native-purchases`) unlocking Zero Ads, Unlimited Vault, and permanent Triple Drop access.
-- **Multi-Judge Consensus & SuperAdmin Arbitration:** Human curation engine (`/curate`) with Layer 0 keyboard navigation and binding consensus arbitration.
-- **3-Tier D1 Status Partitioning (Migration 012):** Explicit separation of Active Capsule (111), Superadmin Excluded (53), and Uncurated Backlog (4,947) across database, APIs, and `/admin` UI.
-- **Admin Control Panel & SQL Runner (`/admin`):** Grouped Collection/Curation/Operations navigation, 5-metric top stats bar, dedicated `[EXCLUDED]` filter tab, R2 binary uploads, R2-to-D1 sync, SQL Playground, Push Notifications, responsive keyboard-accessible sidebar controls, and durable bulk image intake. The legacy Admin Analytics and Admin AI Categorisation views were retired in Phase 3; their retained backend contracts are separate from Android telemetry and notification workers.
+- **Multi-Judge Consensus & SuperAdmin Arbitration:** Three-human majority consensus (`Judges 1–3`) in `/curate` backed by sole advisory AI Judge (`ai-judge` / `user-judge4`), inspectable `/curate/failures` retry modal, and binding SuperAdmin arbitration on splits.
+- **5-State Corpus Restructure v2 (Migrations 029–033):** Strictly enforced mutually exclusive lifecycle (`draft`, `archive`, `active`, `conflict`, `excluded`) governed by `functions/_shared/corpus.ts::transitionMeme()` and `functions/_shared/intake.ts::intakeMeme()`, plus Machine 7 R2 ghost-row reconciliation.
+- **Admin Control Panel & SQL Runner (`/admin`):** Grouped Collection/Curation/Operations navigation, unified 5-state corpus breakdown cards (`CorpusCategoryCards`), dedicated `[EXCLUDED]` filter tab, R2-to-D1 pagination sync, SQL Playground, Push Notifications, rolling 1,000-meme batch Google Drive intake & AI Curator controls (**currently globally hard-paused via `AUTOMATIONS_GLOBALLY_PAUSED = true`**), and Live Notifications & Automation Logs.
 - **Token-Gated Safety Moderation (`/reports`):** Ingestion of user-flagged content (`POST /api/report`) with one-click soft-archival and `content_blacklist` enforcement.
 - **Multimodal AI Pre-Curator Loop (`/ai-judge`):** Gemini Vision and Python NVIDIA NIM Llama 3.2 11B Vision pipeline categorizing humor mechanisms, topics, and safety.
 
@@ -243,7 +256,7 @@ The Meme Capsule engineering ecosystem is organized into **three distinct, decou
 │  Tech: Capacitor 8, React 19, │ │ Tech: React 18, Vite 5,       │ │         pages.dev             │
 │        Tailwind CSS v4, Java  │ │        Tailwind v3, SSR-Prerender│ Tech: Cloudflare Pages, D1 SQL,│
 │  Target: Android Google Play  │ │ Target: Desktop/Mobile Web    │ │        R2 CDN, React 19 Tools │
-│  Version: v2.7 (code 18)      │ │ Focus: Conversion & Press Kit │ │ Target: Curators, Admins, API │
+│  Version: v2.7 (code 18)      │ │ Focus: Conversion & Brand     │ │ Target: Curators, Admins, API │
 └───────────────────────────────┘ └───────────────────────────────┘ └───────────────────────────────┘
 ```
 
@@ -254,7 +267,7 @@ The Meme Capsule engineering ecosystem is organized into **three distinct, decou
 2. **Promotional, Press & Web Platform (`memecapsule.wtf`):**
    - Multi-page web repository deployed on GitHub Pages with custom domain DNS routing.
    - Built with React 18, Vite 5, Tailwind CSS v3, and static HTML prerendering via `vite-plugin-prerender`.
-   - Focus: Live interactive drop preview simulator (upfront 10-meme FIFO prefetch buffer + lockout bumper), 3D phone mockups with authentic WebP screenshots and lightbox zoom, Kage-inspired atmospheric UI, Section 04.5 Under the Hood, `/about` Press Kit, 15-question accordion FAQ, Formspree contact form, and Google AdSense monetization (`meme1`).
+   - Focus: Live interactive drop preview simulator (upfront 10-meme FIFO prefetch buffer + lockout bumper), 3D phone mockups with authentic WebP screenshots and lightbox zoom, Kage-inspired atmospheric UI, Section 04.5 Under the Hood, `/about` brand overview & official channels, accordion FAQ, Resend edge contact form, and Google AdSense monetization (`meme1`).
 3. **Serverless Edge Backend, Database & Internal Workbenches (This Repository):**
    - Deployed on Cloudflare Pages (`https://meme-capsule-eww.pages.dev`).
    - Built with Cloudflare Pages Functions, Cloudflare D1 (SQLite), Cloudflare R2 (media bucket), and internal React 19 Neo-Brutalist workbenches.
@@ -310,6 +323,45 @@ The card deck is orchestrated by `MemeStack.tsx` using `@react-spring/web` and `
   - Because `MemeStack` attaches gesture handlers to the card with `touch-action: none`, standard click events can be swallowed during drag initiation.
   - The top-right `38px × 38px` Download & Share buttons and the bottom-right `34px × 34px` Report button execute on `onPointerDown` / `onTouchStart` with a `useRef` timestamp guard (250ms debounce) and `pointer-events-none` on inner SVG icons so touches register on the very first contact.
 
+### 3.4.1 Zero-Repetition Feed & Persistent Cross-Session Deduplication Engine (`src/App.tsx`)
+To permanently eliminate meme repetition across the ~700–800 active curated catalog without degrading swipe responsiveness:
+1. **Dual Persistent Cross-Session Seen Registries (`SEEN_MEMES_STORAGE_KEY` & `SEEN_MEME_IDS_STORAGE_KEY`):**
+   - Tracks seen meme image URLs in `localStorage` under `meme_capsule_seen_urls_v2` (with automatic backward compatibility migration from legacy `v1`).
+   - Tracks seen database UUIDs in `localStorage` under `meme_capsule_seen_ids_v2`.
+   - **Zero Premature Eviction**: No arbitrary size capping or halfway eviction (previous 650 cap removed). All viewed memes are retained across cold restarts, app updates, and background kills to mathematically guarantee 0% repetition until the user consumes 100% of the active catalog.
+   - Fully purged only when users deliberately trigger "Clear Past Viewing History & Stats" or "Delete All App History & Data" from the Settings tab.
+2. **Dynamic Server Exclusion Window (`getExcludeIdsForServer`):**
+   - Passes the last 50 seen database UUIDs (`?exclude=...`) to Cloudflare Pages `/api/random-meme`, allowing SQL-level exclusion (`m.id NOT IN (...)`) on the edge server.
+   - Dynamically appends any duplicate candidate IDs rejected during the active retry cycle so subsequent retries steer the database away from already-seen records.
+3. **Dual In-Flight Concurrency Locks (`inFlightUrlsRef` & `inFlightIdsRef`):**
+   - Pre-allocates in-flight lock sets for both URLs and UUIDs during the parallel 3-stream prefetch waves so concurrent background workers never fetch or preload duplicate cards.
+4. **Adaptive Retry Loop (`maxRetries = 35`) with Cycle Reset**:
+   - `fetchValidMeme()` validates each candidate against: (a) blocked/reported list, (b) active card, (c) live FIFO queue, (d) in-flight parallel fetches, and (e) persistent seen history by both image URL and unique database `id`.
+   - Expanded retry budget (up to 35 attempts) guarantees fresh memes even when >80% of the active catalog has been consumed.
+   - **Continuous Swiping & Catalog Exhaustion Fallback**: If a user consumes 100% of all active memes in the D1 database, the engine resets the seen history for Cycle 2, ensuring swiping is never blocked and the capsule is never depleted.
+5. **Hybrid Reddit Auxiliary Stream Integration (`pref_reddit_stream` enabled by default):**
+   - Enabled by default (`pref_reddit_stream !== 'false'`), interleaving fresh SFW Reddit drops every 3rd card alongside the curated D1 vault while allowing users to toggle to curated-only mode anytime in Settings.
+6. **Edge Cache-Busting Nonces (`fetchBackendMemePayload`):**
+   - Appends timestamps (`_ts`) and cryptographic random nonces (`_nonce`) to bypass Android OkHttp and Cloudflare edge caches.
+
+### 3.4.2 Reddit Attribution & On-Demand Info Pop-up Modal (`src/RedditInfoModal.tsx`, `MemeCard.tsx`)
+To keep meme artwork completely clean and unobstructed while preserving full attribution and community context:
+1. **Uncluttered Meme Card Surface:** Removed burned-in bottom text overlay (`title`, `author`, `subreddit`) from the active card deck.
+2. **Interactive Reddit Tag Badge (`MemeCard.tsx`):**
+   - When viewing Reddit stream drops, a cyber-yellow neo-brutalist badge (`[ REDDIT ℹ ]`) is rendered in the bottom right corner.
+   - Equipped with instant single-tap gesture recognition (`createTapProps`) and debounced touch handler, with drag-cancellation guard in `MemeStack` so tapping never triggers accidental card swiping.
+3. **Neo-Brutalist Reddit Info Pop-up (`RedditInfoModal.tsx`):**
+   - Tapping the Reddit tag launches an accessible modal displaying:
+     - Framed thumbnail preview of the drop.
+     - Unabridged original post title with dynamic line wrapping.
+     - Origin community subreddit (`r/{subreddit}`).
+     - Author attribution (`u/{author}`).
+     - Upvote counter / community reception (`▲ {likes}`).
+     - Source tag (`REDDIT AUXILIARY RELAY`).
+     - "OPEN ON REDDIT" direct external link and prominent "CLOSE" CTA.
+   - Also integrated directly into the Favorites list so users can inspect Reddit drop intel from their saved vault.
+4. **Streamlined Vault Save Feedback:** Removed the numeric storage count (`(X/100)`) from the toast notification when saving memes to the vault, cleanly presenting `SECURED IN VAULT!`.
+
 ### 3.5 Neo-Brutalist Viral Share Bottom Sheet & Social Dispatch System
 When the user taps Share (from the card overlay, bottom CTA bar, Meme Vault, or Mood Boards), the app opens `ShareModal.tsx`:
 1. **Payload & Promotional Message Preview:**
@@ -348,6 +400,15 @@ Registered on the Android WebView as `window.MemeCapsuleAndroid`:
 - **Meme Vault:** Persistent offline favorites list stored in `localStorage('meme_favorites')` with instant client-side search. Free tier users can save up to 20 memes (`FREE_VAULT_LIMIT = 20`); Pro users have unlimited storage.
 - **Mood Boards ("Pinned Energy"):** Color-coded thematic binders (`primary`, `secondary`, `tertiary`) created via `CreateBoardModal.tsx`.
 - **Pinboard Synchronization:** When a meme is pinned to a board, the system synchronizes both `meme_pinboard` and `meme_favorites` records to guarantee that pinned meme thumbnails always render reliably even if the meme was not previously saved to the main vault.
+
+- **Gallery-Style Preview Bottom Sheet (`VaultPreviewSheet.tsx`):**
+  - **Docking Physics & Peeking Scrim:** Anchored flush at bottom (`bottom: 0`, `paddingBottom: max(env(safe-area-inset-bottom, 0px), 12px)`) with an explicit top anchor (`top: max(calc(env(safe-area-inset-top, 0px) + 90px), 104px)`) and inner sheet `height: 100%`, completely eliminating stage collapse and guaranteeing a huge ~485px uncollapsible stage for Section B while leaving the top ~12% (~104px) of the Meme Vault screen visible behind a dimmed/blurred scrim (`bg-black/70 backdrop-blur-[4px]`).
+  - **Header Row (Section A):** Neo-Brutalist counter box `[active / total]`, Reddit info CTA (orange) or Curated report CTA (red), and pink close button `×`.
+  - **Main Meme Preview Stage (Section B):** Zero-text stage where the meme is the hero (no title, author, or subreddit clutter). The purple border frame (`border-[3px] border-[#9b30ff] shadow-[4px_4px_0px_#f4c300]`) tightly hugs the meme's natural aspect ratio, completely eliminating pillarboxes and letterboxes.
+  - **3-Slot Virtualized Sliding Carousel:** Native smartphone gallery horizontal swiping (`[prev, current, next]`) with 1:1 finger tracking, 0.28x boundary rubber-banding, velocity commit (`|vx| > 0.4px/ms`), and strict gesture axis-locking between horizontal swipe and vertical sheet dismissal.
+  - **4-Button Neo-Brutalist CTA Row (Section C):** 100% Home Feed parity featuring `LIKE` (#FF2A85), `REMOVE` (#A855F7), `PIN` (#FACC15), and `MORE` (#00E5FF) with upward popover (`SHARE`, `DOWNLOAD`, `REPORT`), tactile press physics, and the full 3-layer ink-burst (`.ink-ripple`, 6-tick radial SVG burst, and icon bounce).
+  - **Horizontal Thumbnail Filmstrip (Section D):** Auto-centering horizontal thumbnail tray with active 54px yellow-bordered thumbnail and indicator bar, inactive 48px thumbnails, and bottom gesture bar.
+  - **Sub-Modal Stacking:** Root modals (`BoardPicker`, `RedditInfoModal`, `ReportModal`) elevated to `z-[1070]` so they seamlessly display on top of the preview sheet without collisions.
 
 ### 3.8 Mobile Monetization (AdMob + Google Play In-App Purchases & Neo-Brutalist Store)
 - **Google AdMob:**
@@ -551,20 +612,242 @@ Settings was refactored from an ephemeral popup modal into an authentic first-cl
 - **Plugin & Native Bridge:**
   - Integrated `@capacitor/push-notifications` (v8.1.3) with Capacitor 8 container.
   - Added Android 13+ runtime permission: `<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />` in `android/app/src/main/AndroidManifest.xml`.
+  - Created Android high-importance notification channel `meme_capsule_drops` (importance 4, sound, badge, vibration).
   - Configured `google-services.json` in `android/app/google-services.json` and root, activating the Google Services Gradle plugin (`com.google.gms.google-services:4.4.4`).
-- **Push Notification Service (`src/services/pushNotifications.ts`):**
+- **Push Notification Service & Deep-Link Payload Engine (`src/services/pushNotifications.ts` & `src/App.tsx`):**
   - Manages permission requests, token acquisition, and error handling with native platform detection guard (`Capacitor.isNativePlatform()`).
-  - Automatically syncs newly registered FCM tokens to the Cloudflare Pages backend endpoint (`POST /api/notifications/register`).
-  - Implements notification reception and action listeners (`pushNotificationActionPerformed`), dispatching custom window events (`meme_capsule_push_action`) and supporting deep-link navigation into `'home'`, `'favorites'`, `'boards'`, or `'settings'`.
-- **Build Artifacts:** Debug APK (`meme-capsule-debug.apk`, 14MB), Release APK (`app-release.apk` / `meme-capsule-latest.apk`, 5.8MB), and Release AAB (`app-release.aab`, 7.7MB) generated and committed to `builds/`.
+  - Utilizes `CapacitorHttp` native networking to register tokens directly with `POST /api/notifications/register`, avoiding WebView CORS preflight issues.
+  - Proactively resyncs cached tokens from `localStorage` on application startup.
+  - Comprehensive action listener (`pushNotificationActionPerformed`) routing:
+    - `screen: 'favorites'` -> `setActiveTab('favorites')`
+    - `screen: 'boards'` -> `setActiveTab('boards')`
+    - `screen: 'settings'` -> `setActiveTab('settings')`
+    - `screen: 'store' | 'pro' | 'premium'` -> `openStore()`
+    - `screen: 'drop' | action: 'drop'` -> switches to `'home'` tab and immediately triggers `fetchMeme()` to dispense a fresh drop.
+    - `screen: 'home'` -> `setActiveTab('home')`
+  - In-app foreground reception (`pushNotificationReceived`): displays non-intrusive arcade toast alert (`showToast`) and emits window event `meme_capsule_push_received`.
+- **Production Build Artifacts (v3.8 / versionCode 30):** Production Release AAB (`builds/app-release.aab` / `builds/meme-capsule-v3.8.aab`, 7.7MB, v2 signed), Release APK (`builds/app-release.apk` / `builds/meme-capsule-latest.apk` / `builds/meme-capsule-v3.8.apk`, 5.8MB), and Debug APK (`builds/meme-capsule-debug.apk`, 12MB) compiled and verified with Phone Gallery UI for Vault.
 
-### 3.16 Card Stack Physics, Dynamic Aspect-Ratio Morphing & Brag Launch Media
+### 3.15.1 Card Stack Physics, Dynamic Aspect-Ratio Morphing & Brag Launch Media
 - **Frontend Swiping & Morphing Architecture (`stack_card_machenism.md`):**
   - Documented complete mathematical physics of the 4-card 3D perspective spring stack (`@use-gesture/react` + `@react-spring/web`).
   - Outlined zero-jank image dimension pre-sniffing (`sniffImageDimensions`) with memory LRU cache and 220ms cubic-bezier dynamic canvas morphing without clipping or letterbox distortion.
   - Added mobile resilience patterns including background resume hydration via `visibilitychange` and 2.5s decryption shimmer watchdogs.
 - **Product Launch Assets & Brag Workflow (`brag/`, `screenshots/`, `brag-final.mp4`):**
   - Produced 30s 1080x1920 launch showcase video (`brag-final.mp4`) with synced cyberpunk music and 9-page visual asset documentation.
+
+### 3.16 Navigation Dock, CTA Icon Symmetry & Reaction Picker Repositioning (`src/App.tsx`)
+- **Vault Symbol Harmonization:** The bottom navigation dock's Vault button symbol was updated from `<Flame size={22} strokeWidth={2.5} />` to `<Bookmark size={22} strokeWidth={2.5} />`, creating 100% visual symmetry with the canvas `SAVED` CTA button bookmark icon while preserving the neo-brutalist outline aesthetic across all 4 dock buttons (`Home`, `Vault / Favorites`, `Moodboards`, `Settings`).
+- **Reaction Picker Positioning:** Repositioned the reaction picker popup from the top of the canvas (`top-4`) down to just above the 4 CTA buttons (`bottom-4`), featuring a dismiss backdrop and native pointer/long-press detection on the LIKE button without accidental Like state toggling.
+- **Long-Press Reaction Picker Glitch & Oscillation Fix:**
+  - Resolved race condition and double-toggle oscillation where long-pressing the LIKE button caused the reaction picker to rapidly glitch, opening and immediately closing:
+    1. Replaced boolean toggle `setShowReactionPicker((prev) => !prev)` in long-press timer (450ms) and `onContextMenu` with explicit idempotent activation `setShowReactionPicker(true)`. Previously, Android's native long-press threshold (~500ms) fired a `contextmenu` event 50ms after the 450ms timer opened the picker, inverting `prev` and immediately slamming the reaction picker shut.
+    2. Added distance drag threshold check (`dist > 10px`) in `onPointerMove` and `onPointerLeave` cancellation so finger movement or drag gestures cancel the pending long-press timer.
+    3. Filtered `onPointerDown` to primary pointer/button only (`e.button === 0`).
+    4. Guarded synthetic click after long-press release via `isLikeLongPressRef` with a 250ms cooldown window to prevent accidental Like state toggling.
+    5. Supported tap-to-dismiss on the LIKE button when the reaction picker is already active.
+    6. Added `onPointerDown` event containment on the dismiss backdrop (`e.stopPropagation()`).
+    7. Ensured tapping VAULT dismisses any active reaction or board pickers.
+  - **Build Artifacts Recompiled:** Release APK (`builds/app-release.apk` / `builds/meme-capsule-latest.apk` / `builds/meme-capsule-v3.8.apk`, 6.1MB), Debug APK (`builds/meme-capsule-debug.apk`, 12.5MB), and Release AAB (`builds/app-release.aab` / `builds/meme-capsule-v3.8.aab`, 8.0MB) recompiled and synced.
+
+### 3.17 Mobile Phone Gallery UI Transformation for Meme Vault (`src/App.tsx`)
+- **Native Phone Album / Gallery Architecture:**
+  - Redesigned the Vault tab from a rigid vertical card list into an authentic mobile photo gallery layout modeled after iOS Photos and Android Google Photos.
+  - **Dynamic Multi-Column Grid:** Square photo tiles (`aspect-square`) with edge-to-edge mobile presentation, customizable column switcher (`[2 | 3 | 4]` columns), and subtle status indicators (liked heart, Reddit tag).
+  - **Fullscreen Media Viewer (Lightbox):** Tapping any photo tile immediately launches an immersive full-screen viewer with next/previous image navigation, image counter (`{index} / {total}`), and a 5-action mobile gallery toolbar (Like toggle, Native Share, MediaStore Gallery Download, Mood Board Pinning, and Vault Deletion with auto-advance).
+  - **Multi-Selection & Batch Actions:** "SELECT" mode allows tapping photo tiles with interactive circular checkboxes, accompanied by a sticky batch action bar for bulk Camera Roll saving, bulk Pinning, and bulk Deletion.
+  - **Album Filter Pills & Live Search:** Instant client-side search with clear action and quick category filter tabs (`ALL`, `❤️ LIKED`, `REDDIT`, `CURATED`).
+
+### 3.18 Reaction Dock Animations, Custom Emoji Support & Pin Bottom Sheet (`src/App.tsx`, `src/index.css`)
+- **Smooth Popover & Dock Animations:**
+  - Added spring slide-in and scale entrance animations for the reaction dock (`.animate-reaction-dock` with `@keyframes reaction-dock-in`, `0.26s cubic-bezier(0.16, 1, 0.3, 1)`), `#moreMenu` popover (`.animate-more-menu` with `@keyframes more-menu-slide-in`, `0.24s cubic-bezier(0.16, 1, 0.3, 1)`), and bottom sheets (`.animate-pin-sheet`).
+  - Added smooth fade-in transitions (`.animate-fadeIn`) to dimmed overlay backdrops.
+- **WhatsApp-Style Horizontal Reaction Scroll & Custom Emoji Additions:**
+  - Expanded reaction picker into a horizontally scrollable bar (`overflow-x-auto`, `scrollbar-none`, `touch-pan-x`) supporting default meme reactions (`💀`, `🔥`, `😂`, `🗿`, `❤️`, `👑`, `😭`, `🤡`, `🤯`, `💩`, `💯`, `🫡`) and user custom additions.
+  - Integrated a dedicated `+` button at the right end of the reaction bar opening an "ADD CUSTOM REACTION" bottom sheet with text input for native mobile emoji keyboard input plus a 32-sticker quick-pick preset grid.
+  - Custom emojis persist in `localStorage` under `meme_capsule_user_custom_reactions` and auto-apply reactions to the active meme.
+- **Clean-Slate Mood Boards Initialization (0 Default Boards):**
+  - Added clean-slate initialization check (`meme_capsule_boards_clean_slate_v39`) ensuring fresh installs and updates start with strictly 0 mood boards, letting users build and name their own custom boards from scratch.
+  - Purged legacy pre-populated/test boards while maintaining custom user boards.
+- **Mood Boards Pin Bottom Sheet & Scroll Optimization:**
+  - Converted the Pin to Mood Board picker from a static, cramped top overlay into a native Neo-Brutalist bottom sheet drawer (matching the Share Sheet) positioned at `bottom-0`.
+  - Added smooth vertical scrolling (`max-h-[48vh]`, `overflow-y-auto`, `overscroll-contain`, `WebkitOverflowScrolling: touch`) with touch isolation so scrolling boards never triggers card swiping or page dragging.
+  - Included a compact thumbnail preview row, "+ NEW BOARD" header shortcut, and an engaging empty state ("NO MOOD BOARDS YET") with "+ CREATE FIRST BOARD" action button.
+- **Production Build Artifacts:**
+  - Release APK (`builds/app-release.apk`, `builds/meme-capsule-latest.apk`, `builds/meme-capsule-v3.8.apk`, 5.8MB) and Release AAB (`builds/app-release.aab`, `builds/meme-capsule-v3.8.aab`, 7.7MB) recompiled and verified.
+
+### 3.19 Vault Non-Blocking Toast, Lightbox Safe-Area & Swipe Navigation Overhaul (v3.9 / VersionCode 31)
+- **Non-Blocking Vault Toast & Zero Swipe Delay (`src/App.tsx`):**
+  - Added `pointer-events-none select-none` to the `toastText` container in `src/App.tsx`, preventing toast alerts from intercepting drag/swipe touch gestures or blocking CTA button taps.
+  - Shortened notification toast auto-dismiss duration from 2500ms to 1500ms and added `toastTimeoutRef` cancellation so consecutive saves clear instantly without touch lockout or swipe delays.
+- **Android Status Bar & Notification Tray Safe-Area Optimization:**
+  - Resolved status bar clipping on mobile devices by adding `paddingTop: calc(env(safe-area-inset-top, 0px) + 12px)` and solid high-contrast styling (`bg-[#0d0c14]/95`, `border-b-[2px] border-white/20`) to the Vault Lightbox header.
+  - Replaced cramped close controls with a high-contrast Neo-Brutalist `BACK` button, centered photo index badge, and a dedicated high-visibility close (`✕`) button (`bg-[#FF2A85] text-white border-[2px] border-black shadow-[2px_2px_0px_#000]`), completely eliminating interference from Android notification icons and status bar elements.
+- **Touch & Pointer Swipe Navigation for Vault Gallery:**
+  - Removed chevron arrow buttons (`<ChevronLeft>` / `<ChevronRight>`) on photo sides.
+  - Implemented responsive horizontal touch & pointer swipe listeners (`onTouchStart`, `onTouchMove`, `onTouchEnd`, `onPointer*`) with real-time translation tracking, boundary resistance damping, and snap-to-advance logic (`dx > 36px` to navigate previous, `dx < -36px` to navigate next).
+- **Dedicated Gallery CTA Toolbar (SAVE, SHARE, REMOVE):**
+  - Added a prominent 3-column Neo-Brutalist primary action bar directly below the meme canvas and metadata:
+    - `SAVE`: Downloads meme directly to native Android MediaStore / device gallery.
+    - `SHARE`: Triggers native Android share sheet with viral share message.
+    - `REMOVE`: Removes the meme from the Vault with immediate visual feedback.
+  - Positioned secondary actions (`LIKE` toggle, swipe instruction hint, and `PIN TO BOARD`) beneath the primary CTAs with safe bottom insets (`calc(env(safe-area-inset-bottom, 0px) + 16px)`).
+- **Meme Canvas Border in Lightbox Gallery:**
+  - Added a signature Neo-Brutalist border (`border-[3px] border-secondary-container shadow-[6px_6px_0px_#000000] bg-black`) around the active meme canvas in the vault lightbox.
+- **Top Branded Header for Gallery Section:**
+  - Extended the signature Neo-Brutalist top header (`MEME CAPSULE` title with Settings shortcut and Store button) to display on the Gallery section (`activeTab === 'favorites'`), creating unified visual branding across both the landing page and photo gallery.
+  - Implemented mobile safe-area insets (`paddingTop: calc(env(safe-area-inset-top, 0px) + 8px)`) and adaptive content top spacing (`pt-2`) to avoid notch collision and prevent double-padding.
+- **Hidden Rewind Easter Egg Mechanism:**
+  - Added an invisible double-click and double-tap hit area in the negative space directly above the meme canvas (`src/App.tsx`).
+  - Double-clicking/double-tapping reverts to the previous meme from `memeHistory`, while preserving the active meme at the head of `memeQueue` so users can swipe forward again.
+  - Features an animated reel slide-down entrance (`from: { y: -220, scale: 0.92, opacity: 0.4 }, to: { y: 0, scale: 1.0, opacity: 1.0 }`) via `MemeStackRef.triggerRevert` and subtle haptic feedback. Completely hidden and unmentioned across all user-facing UI.
+- **Production Binaries:**
+  - Bumped version to `v3.9` (`versionCode 31`).
+  - Generated and verified `builds/app-release.apk`, `builds/meme-capsule-latest.apk`, `builds/meme-capsule-v3.9.apk` (5.8MB), `builds/meme-capsule-debug.apk` (12MB), and `builds/app-release.aab`, `builds/meme-capsule-v3.9.aab` (7.7MB).
+
+### 3.20 On-Demand Mood Board Ad Reward Flow & Full-Page Settings Redesign (v3.9 / VersionCode 31)
+- **On-Demand Mood Board Ad Flow (`src/App.tsx`):**
+  - Completely removed the static inline "WATCH AD FOR +1 BOARD" banner block from the Mood Boards tab.
+  - Implemented on-demand board limit interception (`isBoardLimitModalOpen`): when a free-tier user reaches their mood board limit and taps `+ NEW BOARD`, a dedicated modal is presented rather than cluttering the tab UI.
+  - Watching a rewarded video ad grants `+1` bonus board slot (`grantBonusBoard`), increments the user's quota, and automatically opens the board creation composer.
+  - Integrated direct CTA to unlock unlimited boards via the Neo-Brutalist Store.
+- **Full-Page Settings Architecture (`src/App.tsx`):**
+  - Transformed Settings from an enclosed modal card with heavy drop-shadows into a first-class, full-width page layout matching Mood Boards and Vault Gallery (`max-w-[840px] px-1 sm:px-2 pb-16`).
+  - Maintained sticky top header (`MEME CAPSULE` with toggle back to Home) and smooth segmented category navigation (`EXPERIENCE`, `MEMBERSHIP`, `PRIVACY`).
+  - Updated the Settings footer metadata label to `MEME CAPSULE v3.9 (BUILD 31)`.
+- **Production Binaries:**
+  - Generated and verified `builds/app-release.apk`, `builds/meme-capsule-latest.apk`, `builds/meme-capsule-v3.9.apk` (5.8MB), `builds/meme-capsule-debug.apk` (12MB), and `builds/app-release.aab`, `builds/meme-capsule-v3.9.aab` (7.7MB).
+
+### 3.21 Gallery Lightbox Layout Optimization & Custom Reactions Redesign (v3.9 / VersionCode 31)
+- **Vault Lightbox CTA Placement & Revert Button Styling (`src/App.tsx`):**
+  - Relocated the primary CTAs (`SAVE`, `SHARE`, `REMOVE`) and secondary controls (`LIKE`, `SWIPE TO BROWSE`, `PIN TO BOARD`) directly into the center content stack, placing them **just below the meme canvas and metadata**.
+  - Completely removed the separated bottom toolbar, eliminating the awkward vertical gap on tall phone screens.
+  - Upgraded the `< ALBUM` back button with signature Neo-Brutalist styling (`bg-[#f4c300] text-black border-[2px] border-black shadow-[3px_3px_0px_#000] font-label-xl font-black text-[12px] uppercase tracking-wider`).
+  - Redesigned the photo index badge with high-contrast arcade styling (`font-mono text-[12px] bg-[#1c1c1e] text-white border-[2px] border-black px-3 py-1 shadow-[2.5px_2.5px_0px_#000]`) and the close button (`bg-[#FF2A85] text-white border-[2px] border-black shadow-[3px_3px_0px_#000]`).
+  - Elevated Lightbox z-index to `z-[1050]` for an unobstructed full-screen viewing experience over the navigation dock.
+- **Reaction Picker Dock & Custom Reactions Tab Redesign (`src/App.tsx`):**
+  - Anchored the floating Reaction Picker Dock directly above `ctaRow` (`bottom-full mb-3 left-1/2 -translate-x-1/2 w-full max-w-[356px]`), positioning it exactly above the 4 primary CTA buttons on the home feed.
+  - Standardized all reaction buttons as uniform Neo-Brutalist tactile tiles (`w-[46px] h-[52px]` with `border-[2px] border-black shadow-[2px_2px_0px_#000]`, yellow labels, and hot-pink active states) alongside an identically dimensioned `(+) ADD` button.
+  - Redesigned the Custom Reactions modal as a high-fidelity Neo-Brutalist bottom sheet (`isAddEmojiModalOpen`):
+    - Branded yellow header banner with `Smile` icon and bold `CUSTOM REACTIONS` title.
+    - Custom emoji input field with `+ ADD` submit action.
+    - Interactive "YOUR CUSTOM EMOJIS" chip row with individual delete (`✕`) controls and `CLEAR ALL` option.
+    - Responsive 8-column grid of 32 popular meme presets (`PRESET_EMOJIS_GRID`).
+- **Production Binaries:**
+  - Recompiled and verified `builds/app-release.apk`, `builds/meme-capsule-latest.apk`, `builds/meme-capsule-v3.9.apk` (5.8MB), `builds/meme-capsule-debug.apk` (12MB), and `builds/app-release.aab`, `builds/meme-capsule-v3.9.aab` (7.7MB).
+
+### 3.22 Meme Vault Gallery-Style Preview Bottom Sheet (`VaultPreviewSheet.tsx`)
+- **Native Photo-Gallery Architecture (`src/components/VaultPreviewSheet.tsx`):**
+  - Replaced the legacy inline modal lightbox in `activeTab === 'favorites'` with a dedicated, gesture-driven photo gallery bottom sheet (`z-[1050]`).
+  - **3-Slot Virtualized Pager (`[prev, current, next]`):** High-performance horizontal swiping with finger-tracking lerp, velocity flicking, and dampening overscroll resistance at boundaries (`0.3x`). Smooth 0.22s spring transitions between memes, updating counter badge and active index seamlessly.
+  - **Gesture Isolation:** Strict gesture segmentation via `touch-action: pan-y` on viewport and `touch-action: pan-x` on filmstrip preventing conflicting parent scroll handlers.
+  - **Dynamic Aspect Ratio Framing:** Pre-computes and caches natural image dimensions (`sniffImageDimensions` / `memeDimensionCache`), applying tight aspect-ratio neon purple/yellow border cards (`computeCanvasDimensions`) without layout jump or black sidebars.
+- **Ink-Burst Micro-Interactions (`src/components/CtaInkBurst.tsx`):**
+  - Shared `useCtaInkBurst` hook and `<CtaInkBurstOverlay />` providing 450ms particle bursts on button presses.
+- **Identical 4-Button Home-Screen CTA Toolbar:**
+  - Standardized `.mc-cta-btn` buttons (`SAVE`, `SHARE`, `REMOVE`, `MORE`) with exact fonts, SVG stroke widths, and active press states matching the Home Feed.
+  - `#moreMenu` popover providing access to `LIKE / UNLIKE`, `PIN TO BOARD`, `REDDIT INFO`, and `REPORT MEME`.
+- **Interactive Bottom Filmstrip:**
+  - High-contrast Neo-Brutalist thumbnail strip (`w-14 h-14` tiles) with active indicator, smooth horizontal scroll, and auto-scroll centering on active meme.
+- **Modal Stack Elevation & Report Sync:**
+  - Lifted `BoardPicker` bottom sheet to root level with `z-[1065]`.
+  - Elevated `RedditInfoModal` and `ReportModal` to `z-[1070]`.
+  - Elevated `CreateBoardModal` to `z-[1075]`.
+  - Elevated `ShareModal` backdrop (`z-[1060]`), sheet (`z-[1065]`), and toast (`z-[1090]`).
+  - Fixed `handleSubmitReport` to support `reportTargetMeme || meme` and automatically remove reported memes from favorites.
+  - Hides `ShareModal` ribbon during gallery preview (`showRibbon={activeTab !== 'settings' && vaultLightboxIndex === null}`).
+- **Production Binaries:**
+  - Recompiled and verified `builds/app-release.apk`, `builds/meme-capsule-latest.apk`, `builds/meme-capsule-v3.9.apk` (5.8MB), `builds/meme-capsule-debug.apk` (12MB), and `builds/app-release.aab`, `builds/meme-capsule-v3.9.aab` (7.7MB).
+
+### 3.23 Reddit Vector Logo, Report Comment Reset, Global Anton Typography, Double-Tap Rewind Conflict Fix & Dynamic Tab Headers
+- **Reddit Vector Logo Replacement (`RedditIcon.tsx`, `MemeCard.tsx`, `VaultPreviewSheet.tsx`, `RedditInfoModal.tsx`, `App.tsx`):**
+  - Replaced raw "REDDIT" text strings across the interface with an official vector Snoo `RedditIcon` (`#FF4500`).
+  - Styled with signature `#FF4500` accents on MemeCard auxiliary badges, Vault photo gallery grid tiles, VaultPreviewSheet source buttons, and RedditInfoModal headers.
+- **Report Modal Comment Reset Fix (`ReportModal.tsx`):**
+  - Added an active `useEffect` listener on `[isOpen, meme?.url, meme?.id]` that resets `details`, `selectedReason`, and `errorMsg` to clean empty state whenever the modal is launched.
+  - Added reset handlers on modal submit and cancel/close, preventing old report comments from leaking into subsequent meme reports.
+- **Global Anton Typography Standardization (`index.html`, `src/index.css`, `ShareModal.tsx`, `main.tsx`):**
+  - Unified font hierarchy across the entire application by enforcing **Anton** (the font from the primary header) everywhere.
+  - Updated Tailwind `@theme` font tokens (`--font-headline-lg`, `--font-label-md`, `--font-label-xl`, `--font-body-md`, `--font-sans`, etc.) to `Anton, sans-serif`.
+  - Replaced hardcoded Oswald/monospace declarations with Anton and applied `* { font-family: 'Anton', sans-serif !important; }` in `index.html`.
+- **Double-Tap Rewind Conflict Elimination (`App.tsx`):**
+  - Removed conflicting `onDoubleClick` handler from the outer viewing `<section>` that was capturing double-taps on the meme card and accidentally rewinding to the previous meme instead of triggering the like reaction.
+  - Isolated the rewind trigger exclusively to the invisible top negative-space element above the meme canvas (`handleTopNegativeSpaceTap` / `handleTopNegativeSpaceTouch`) with `e.stopPropagation()`. Double-tapping the meme card now exclusively triggers the card shake, heart reaction, and neon feedback.
+- **Dynamic Persistent Top Header per Tab (`App.tsx`):**
+  - Replaced the hardcoded static `MEME CAPSULE` title on persistent top headers with dynamic tab context:
+    - **Meme Vault Tab (`activeTab === 'favorites'`):** Header displays `MEME VAULT`.
+    - **Mood Boards Tab (`activeTab === 'boards'`):** Header displays `MOOD BOARDS`.
+    - **Settings Tab (`activeTab === 'settings'`):** Header displays `APP SETTINGS`.
+    - **Home Tab (`activeTab === 'home'`):** Header displays `MEME CAPSULE`.
+- **Updated Binaries:**
+  - Rebuilt debug APK: `builds/meme-capsule-debug.apk` (12.3MB).
+
+### 3.24 Multi-Device Feed Randomization, Salted Seeding & Reddit Circuit Breaker (`src/App.tsx`)
+- **Per-Device Cryptographic Salt (`meme_capsule_device_salt`):**
+  - Added `getCryptoRandomInt()` and `getOrCreateDeviceFeedSalt()` (persisted in `localStorage`) to generate unique per-device entropy (`1000..999999`) instead of initializing `fetchSeedCursorRef` at `0` on fresh installs.
+  - Updated initial card fetch (`fetchMeme`) and inline advance (`advanceInlineWithoutLoadingScreen`) to consume salted seeds (`nextViewed + fetchSeedCursorRef.current + randomJitter`) and pass `salt` + crypto `_nonce` on `/api/random-meme` requests.
+- **Non-Deterministic Fallback Shuffle:**
+  - Replaced deterministic `seed % 4` fallback indexing with a Fisher-Yates crypto-shuffled `SHUFFLED_FALLBACK_MEMES` pool and random unseen selection in `getCuratedFallbackMeme()`, eliminating identical 4-meme sequences across devices.
+- **Exclusion Window (`MAX_SERVER_EXCLUDE_IDS = 50` + In-Flight Deduplication):**
+  - Uses a 50-ID server exclusion window (matching proven D1 query size while staying safely below Cloudflare D1's 100-bind-parameter limit alongside `OFFSET ?` and NSFW query bindings) and includes active card ID, queued FIFO IDs, and `inFlightIdsRef` IDs so parallel wave requests do not collide on identical memes.
+- **Emergency Fallback Protection (`isEmergencyFallbackMeme` in `src/App.tsx`):**
+  - Added `isEmergencyFallbackMeme()` so backend starter-pack SVGs (`original-starter-pack`, `meme-001`..`meme-009`, `vault-drop-*`, `data:image/svg+xml`) are never recorded in `seenMemeUrlsRef` / `seenMemeIdsRef`, are scrubbed on session/history hydration, never consume `exclude` slots, break retry loops after 3 hits instead of 35, and never wipe real user seen-history.
+- **Chromium Primary API Transport & R2 Image Preload Rescue (`src/App.tsx`, `src/utils/nativeImage.ts`, `MemeCard.tsx`, `VaultPreviewSheet.tsx`, `MainActivity.java`):**
+  - Updated `fetchJson()` via `fetchWithTimeout()` so Android WebView tries Chromium `fetch(..., { cache: 'no-store' })` (`12000ms` timeout, HTTP/3 Happy Eyeballs + Chrome UA) as the primary transport for `/api/random-meme`, falling back to `CapacitorHttp.get` (`12000ms` connect/read timeout) on network/WebView failures while failing fast on HTTP `429` (never issuing a duplicate D1 request).
+  - Extracted shared native HTTP binary image rescue into `src/utils/nativeImage.ts` (`fetchNativeImageDataUrl`, `fetchNativeImageBlob`, `verifyDataUrlLoads`), stripping `Base64.DEFAULT` whitespace/newlines and inferring MIME type for `application/octet-stream` / `binary/octet-stream` R2 blobs. Wired into `preloadImageWithFallback()` in `src/App.tsx`, render-time `<img onError>` recovery in `src/components/MemeCard.tsx`, and native-platform `downloadMeme()` fallback to bypass `pub-*.r2.dev` CORS restrictions when `window.MemeCapsuleAndroid` is unavailable.
+  - Added `referrerPolicy="no-referrer"` across `src/components/MemeCard.tsx` and `src/components/VaultPreviewSheet.tsx`, raised shimmer safety timeout to `5000ms`, wrapped `preloadImageWithFallback()` in `try/finally` for guaranteed `inFlight` release, and added `preferBackendFirst` (`fetchValidMeme(baseSeed, 35, true)`) so Card 1 on `HIT ME` queries the curated D1/R2 backend first.
+  - Added `openImageSource` + `decodeBase64DataUri` in `MainActivity.java` so Gallery download (`downloadImage`) and native sharing (`shareImageToApp`) seamlessly handle both `https://` URLs and `data:` URIs.
+- **Startup Concurrency & D1 Quota Protection (`src/App.tsx`):**
+  - Removed redundant 3-worker `Promise.all` burst in `fetchMeme()` that previously raced concurrently with the `screen === 'viewing'` auto-fill `useEffect`, coordinating initial refill through a single `fillPipeline()` runner (`batchConcurrency = 3`) to avoid duplicate D1 reads on launch.
+  - Added a `BACKEND_QUOTA_COOLDOWN_MS = 60s` circuit breaker on HTTP `429` inside `fetchMixedMeme()` plus a `consecutiveNetworkFailures >= 3` early-exit guard in `fetchValidMeme()` so quota exhaustion or offline states cannot trigger 35-attempt retry storms.
+- **Reddit Relay Circuit Breaker (`REDDIT_COOLDOWN_MS = 5m`):**
+  - Added `SESSION_REDDIT_PHASE_OFFSET` (`0..2`) to randomize Reddit slot cadence across devices and a 5-minute session cooldown (`redditRelayCooldownUntil`) when `meme-api.com/gimme` fails (e.g., Cloudflare Error 1033), avoiding repeated retry stalls and premature fallback loops.
+- **Updated Binaries:**
+  - Rebuilt debug and release APKs (`./gradlew assembleDebug assembleRelease`): `builds/meme-capsule-debug.apk` (12,538,363 bytes), `builds/app-release.apk` (6,076,025 bytes), and `builds/meme-capsule-latest.apk` (6,076,025 bytes).
+
+### 3.25 Tab Subheader & Meme Vault Chrome Cleanup (`src/App.tsx`)
+- **Meme Vault Header Simplification (`activeTab === 'favorites'`):**
+  - Hid the top-left Settings gear shortcut button and top-right `STORE` button exclusively on the Meme Vault tab (`activeTab !== 'favorites'`) while preserving centered `MEME VAULT` header sizing (`min-h-[38px]`) and keeping both buttons visible on Home, Mood Boards, and App Settings.
+  - Removed the redundant Vault card title (`📁 MEME VAULT`), `X/100` limit badge, and `PHOTO GALLERY • X MEMES SAVED` subtitle inside the Vault card, keeping the `[2 | 3 | 4]` column density switcher and `[SELECT]` batch-mode button in a clean top controls row.
+- **Mood Boards Header Cleanup (`activeTab === 'boards'`):**
+  - Removed the redundant `YOUR PERSONAL ARCHIVE` / `MOOD BOARDS` subheading and inline `+ ADD` chip, combining the horizontally scrollable board selector tabs with the `+ NEW BOARD` action button on a single row.
+- **App Settings Header Cleanup (`activeTab === 'settings'`):**
+  - Removed the redundant `SYSTEM CONTROL & PRIVACY` / `APP SETTINGS` / `CONFIG` subheader block so the settings page opens directly into the `EXPERIENCE | MEMBERSHIP | PRIVACY` segmented control.
+
+### 3.26 Pin Auto-Assign, Top-Right Circular Reddit Badge, Element-by-Element Back Navigation & Hidden Pin Limit Countdown
+- **Auto-Pin on New Board Creation from PIN CTA (`src/App.tsx`):**
+  - Added `pendingBoardPinMeme` state captured whenever `+ NEW BOARD` or `+ CREATE FIRST BOARD` is triggered from the Pin-to-Mood-Board picker sheet (including across the ad-reward board-slot modal flow). Submitting `CreateBoardModal` automatically pins the target meme into the newly created board and synchronizes `meme_mood_boards` + `meme_pinboard`.
+- **Top-Right Circular Reddit Badge (`src/components/MemeCard.tsx`, `src/App.tsx`):**
+  - Moved the Reddit indicator on Home feed cards (`MemeCard.tsx`) from the bottom strip to `top-[10px] right-[10px]` inside a circular `rounded-full` button (`w-7 h-7 bg-white border-[2px] border-black`) and offset `reactionEmoji` (`right-[48px]`) to avoid collisions.
+  - Updated Vault gallery thumbnails (`src/App.tsx`) from bottom-right square badges to `top-1 right-1` circular Reddit badges (`w-5 h-5 rounded-full bg-white border border-black`).
+- **Element-by-Element Android Back Navigation (`MainActivity.java`, `src/App.tsx`, `src/components/VaultPreviewSheet.tsx`, `src/components/store/StoreScreen.tsx`):**
+  - Registered an `OnBackPressedCallback` on `getOnBackPressedDispatcher()` in `MainActivity.java` calling `window.__memeCapsuleHandleBack()`.
+  - Implemented deterministic step-by-step back traversal closing topmost popups/alerts, modals (`PrivacyPolicy`, `DebugInspector`, `AddEmoji`, `Report`, `RedditInfo`, `Unpin`, `CreateBoard` returning to `BoardPicker`, `BoardLimit`, `BoardPicker`, `Rating`, `Onboarding`, `ShareModal`, `StoreScreen` celebration/store), `VaultPreviewSheet` (`showMoreMenu` -> sheet close), Home menus (`showMoreMenu` -> `showReactionPicker` -> `viewing` back to `waiting`), Vault `SELECT`/search -> `tabHistoryRef` stack -> Home `waiting` before allowing root app exit.
+- **Hidden Pin/Vault `/100` Limit & 90+ Countdown Warning (`src/App.tsx`, `src/components/store/StoreScreen.tsx`):**
+  - Removed `/${FREE_VAULT_LIMIT}` (`/100`) from Settings -> Privacy `Saved` counter, replaced `FREE CAP (3)` with `STANDARD` in Settings -> Membership, and removed explicit `3-board limit` copy from `StoreScreen.tsx`.
+  - Enforced `FREE_PINNED_LIMIT = 100` on mood board pinning (`toggleMemeOnBoard`, `createMoodBoard` auto-pin, `handleBatchPin`) and `FREE_VAULT_LIMIT = 100` on Vault saves (`toggleFavorite`) with a small Neo-Brutalist countdown warning popup (`pinLimitWarning`) appearing once the user reaches `PIN_WARNING_THRESHOLD = 90` (`10 LEFT` down to `1 LEFT`, and `LIMIT HIT` at `100`).
+
+### 3.27 v3.9 Narrated Launch Video (`/brag`, 2026-12-06)
+- **Output:** `brag-output-2026-12-06-141311/` — `brag.mp4` (1920x1080, 60s, 30fps), `brag.jpg` poster (baked as frame 0), `share-copy.txt`, `brag-plan.md`, `composition-brief.md`, Hyperframes project in `composition/`.
+- **Source UI:** Fresh Playwright captures of the current React build (`capture-product.mjs`, system Chrome, frozen `/api/random-meme` responses, external writes intercepted): Home/HIT ME, drop + CTA row (LIKE/SAVED/PIN/MORE), reactions dock, share sheet, Vault 3-column grid, `VaultPreviewSheet` (1/3 counter + filmstrip), Pin-to-Mood-Board sheet, "3 AM THOUGHTS" board, Capsule Store.
+- **Capture gotchas:** the DOB gate needs `meme_capsule_user_dob` + `meme_capsule_dob_confirmed_at` in `localStorage`; the Vault tab only renders the gallery when navigated to from the waiting screen (before any HIT ME) in headless runs.
+- **Narration:** 10 Kokoro `af_heart` lines (`generate-voice.sh`). Claims deliberately avoid library-size numbers (active corpus is small) and "no ads" (AdMob is live); uses "screened by humans / zero algorithms / zero accounts".
+
+### 3.28 Negative-Space Rewind Fix, Subtle Top-Header Share Branding & Full-Screen Safe-Area Fix
+- **Full Upper Negative-Space Rewind & Queue/Spring Sync Fix (`src/App.tsx`, `src/components/MemeStack.tsx`):**
+  - Replaced the narrow `h-8 sm:h-12` hit bar and conflicting `onClick`/`onDoubleClick`/`onTouchEnd` listeners with a full-width `<button type="button" data-testid="top-negative-space-rewind">` spanning the entire flex negative space strictly above the meme canvas (`flex-1 min-h-[48px]`, balanced by a `pointer-events-none flex-1` bottom spacer so card + CTA alignment stays vertically centered).
+  - Introduced synchronous `memeRef`, `memeHistoryRef`, `historyIndexRef`, and `advanceHistoryWithMeme()` alongside synchronous `memeQueueRef.current` updates inside `triggerRevertPreviousMeme()` so clicking the top negative space steps cleanly back across previously viewed memes without stale closures, queue desync on forward swipe, or duplicate history entries.
+  - Updated `MemeStack.tsx` to use a `pendingRevertRef` + `useLayoutEffect([activeMeme?.url])` + `dismissTimerRef` cancellation so the top card's downward reel rewind spring runs cleanly after React commits `prevMeme` without colliding with `POS_CONFIG` resets or single-frame flashes.
+- **Subtle Top-Only Branded Header on Shared Meme Images (`src/utils/shareBrandedImage.ts`, `src/App.tsx`, `MainActivity.java`):**
+  - Updated `src/utils/shareBrandedImage.ts` (`composeBrandedMemeDataUrl`, `paintBrandedMemeOnCanvas`, `computeBrandedFrameLayout`, `dataUrlToShareFile`) so every shared meme renders a slim, subtle matte dark `#131313` top header (`0.08 * width`) containing the rounded app logo (`/assets/meme_capsule_app_icon_design.png`), clean `MEME CAPSULE` lettering (`#e5e2e1` in `Anton`), and a `2px` muted purple hairline divider (`rgba(155, 48, 255, 0.55)`) — removing the footer, website badge, and loud neon borders entirely.
+  - Wired into `dispatchAndroidShare` / `executeNativeShare` / `executeAppShare` (`src/App.tsx`) using `fetchNativeImageDataUrl` on Capacitor for CORS-free composition and `navigator.share({ files })` on Web.
+  - Updated `MainActivity.java` (`shareBrandedImageToApp` + `applyBrandFrameToBytes`) to load `public/assets/meme_capsule_app_icon_design.png` from Android assets and apply the matching subtle top-only Brand Kit header as native fallback.
+- **Edge-to-Edge Full-Screen Coverage & Double Top Inset Fix (`src/index.css`, `src/App.tsx`, `styles.xml`, `MainActivity.java`):**
+  - Removed duplicate `padding-top: var(--safe-top)` and `padding-bottom: var(--safe-bottom)` from `.app-container` (`src/index.css`), switched root heights from `min-h-screen` to `min-h-[100dvh]`, and tightened `<header>` safe-area top padding (`calc(env(safe-area-inset-top, 0px) + 4px)`) so Android 15/16 edge-to-edge no longer renders a blank black gap below the status bar.
+  - Expanded Meme Vault (`activeTab === 'favorites'`) and Mood Boards (`activeTab === 'boards'`) sections/cards (`flex-grow flex flex-col`) so the panels fill available viewport height down to the Share ribbon and navigation dock cleanly.
+  - Updated `styles.xml` (`AppTheme.NoActionBar` / `AppTheme.NoActionBarLaunch` with `android:fitsSystemWindows="false"` and `windowDrawsSystemBarBackgrounds="true"`) and `MainActivity.java` (`layoutInDisplayCutoutMode` `ALWAYS` / `SHORT_EDGES` on API 28+) for full-display cutout coverage.
+- **Updated Binaries (`builds/`):**
+  - Rebuilt debug APK, release APK, and release AAB (`meme-capsule-debug.apk`, `app-release.apk`, `meme-capsule-latest.apk`, `meme-capsule-v3.9.apk`, `app-release.aab`, `meme-capsule-v3.9.aab`).
 
 ---
 
@@ -580,20 +863,29 @@ Settings was refactored from an ephemeral popup modal into an authentic first-cl
   - Tailwind CSS v3.4 (`^3.4.19`) with PostCSS & Autoprefixer
   - TypeScript 6 (`~6.0.2`) with strict type checking
 - **Deterministic Static Prerendering (`ReactSSRRenderer`):** 
-  Uses `vite-plugin-prerender` with an in-process headless `ReactSSRRenderer` (leveraging `react-dom/server` and `react-router-dom/server`'s `StaticRouter`) to produce fully-baked, SEO-ready static HTML files for all 8 active public routes (`/`, `/about`, `/team`, `/faq`, `/how-it-works`, `/privacy`, `/terms`, `/guidelines`). (Note: `/editorial` is preserved in draft status and excluded from active prerender routes).
+  Uses `vite-plugin-prerender` with an in-process headless `ReactSSRRenderer` (leveraging `react-dom/server` and `react-router-dom/server`'s `StaticRouter`) to produce fully-baked, SEO-ready static HTML files for all 9 active public routes (`/`, `/live-drop`, `/about`, `/team`, `/faq`, `/how-it-works`, `/privacy`, `/terms`, `/guidelines`). (Note: `/editorial` is preserved in draft status and excluded from active prerender routes).
 - **Dynamic Route-Specific SEO Metadata Injection:** 
   During build-time prerendering, `ReactSSRRenderer` reads route configurations (`ROUTE_SEO`) and surgically injects route-specific `<title>`, `<meta name="description">`, `<link rel="canonical">`, Open Graph tags (`og:title`, `og:description`, `og:url`), and Twitter card metadata directly into each route's generated `index.html`. This ensures 100% crawl fidelity without relying on JavaScript hydration or client-side redirects (`404.html`).
 
-### 4.2 Interactive Live Drop Preview Simulator, 4-Card 3D Spring Stack & 10-Meme Session Quota
-Located in `src/components/MemePreview.tsx`, `src/components/MemeStack.tsx`, `src/components/MemeCard.tsx`, and `src/components/GestureTeachingHand.tsx`:
-- **10-Meme Preview Stack Quota (`MAX_SESSION_MEMES = 10`):**
-  - Expanded web preview session limit to a full 10 memes (`MAX_SESSION_MEMES = 10`).
-  - Users can experience all 10 unhinged drops sequentially through gesture swiping (Right to Keep, Left to Skip, Up to Vault) or arrow keys.
-  - Upon completing all 10 swipes, the deck transitions cleanly into an authentic Neo-Brutalist "All 10 Memes Dropped" completion state with direct Google Play install CTA.
-- **Eager Prefetch & Progressive Pipeline:**
-  - Eagerly fetches the first 2 candidate memes concurrently on "OPEN CAPSULE" click for instantaneous mounting.
-  - Sequentially streams memes #3 through #10 via background progressive prefetch loop (`startProgressivePrefetch`) without blocking main thread animations.
-  - Backfilled with 10 verified 200 OK Cloudflare R2 fallback objects (including `Db5adb1w0rf.webp`, `C7VeMb0tjUg.jpg`, `DbXOjEERFrR.jpg`) to guarantee a non-breaking offline fallback experience.
+### 4.2 Dedicated `/live-drop` Interactive App Demo, 4-Card 3D Spring Stack & Sandbox Quotas
+Located in `src/pages/LiveDropPage.tsx`, `src/components/demo/DemoAppShell.tsx`, `src/components/demo/DemoModals.tsx`, `src/constants/demoConfig.ts`, `src/components/MemeStack.tsx`, `src/components/MemeCard.tsx`, and `src/components/GestureTeachingHand.tsx` (`src/components/MemePreview.tsx` remains preserved in codebase; decoupled from `Home.tsx`):
+- **Dedicated Route & Homepage Entry:**
+  - Removed `<MemePreview />` (`#see-it-in-action`) from `Home.tsx`, `ScrollRail.tsx`, and `useNavbarScroll.ts`.
+  - Updated Hero `SEE IT IN ACTION` CTA (`src/components/Hero.tsx`) to `<Link to="/live-drop">`, sending visitors directly to the dedicated demo experience.
+- **Full 4-Tab Interactive App Sandbox (`DemoAppShell.tsx`) & Enforced Limits (`DEMO_LIMITS`):**
+  - Replicates the core Android app (`com.meme.capsule`) inside a Neo-Brutalist web frame: `Home` (`HIT ME` capsule waiting screen, 4-card swipe deck with `SKIP` / `VAULT & NEXT` / `NEXT DROP` + 4-column `LIKE` [double-tap stamp + 12-reaction dock] / `VAULT` / `PIN` / `MORE` [`SHARE`, `DOWNLOAD`, `REPORT`] bar), `Vault` (search, `All`/`Liked` filters, `2x`/`3x` grid toggle, full lightbox, item actions), `Mood Boards` (`Main Vault` + custom board creation and meme pinning), and `Settings` (`Experience` FX/toggle preferences, `Membership` store pack previews, `Privacy` data reset). Bonus Drop and Triple Drop buttons are omitted from the web demo to keep the experience focused.
+  - Enforces web demo quotas in memory: **10** drops (`maxDrops`), **5** Vault saves (`maxVaultSaves`), **2** Mood Boards (`maxMoodBoards`), and **2** downloads (`maxDownloads`) with `DemoLimitModal` prompting Google Play install upon reaching any cap.
+  - Presents a stripped-down, clutter-free stage (`LiveDropPage.tsx`) centering `<DemoAppShell />` above the fold without extra external telemetry HUDs, guide blocks, or comparison walls, followed directly by a Google Play install CTA and Back to Home link.
+- **Streamlined App Highlights & Primary CTA:**
+  - Inscribed primary CTA button with "HIT ME" replacing "OPEN CAPSULE" for direct arcade-action consistency with the mobile application.
+  - Streamlined App Highlights in footer to four focused truths: Android Only, Free to use, No Sign up required, and Occasional Ads.
+- **Copy Refresh & Sectional Microcopy Alignment:**
+  - Hero Subtitle: "Experience the internet the way it was supposed to be: Chaotic, Fun & random. No AI. No algorithm. Just pure memes and the people who actually get them."
+  - Preview Sealed Capsule Copy (`MemePreview.tsx`): "Unhinged memes primed in memory. Tap below to dispense your first drop." (omits numeric batch count).
+  - Feature Cards: ONE BUTTON ("Just one button. One tap. Teleports you into internet chaos."), CURATED CHAOS ("Handpicked memes served with pinch of randomness."), MEME VAULT with Lucide `Bookmark` icon matching the Android app ("Save memes into Vault: Your personal offline Kuber ka Khazana."), and ZERO SIGN-UP REQUIRED ("No sign-up required to start. Open the app and dive straight into the drops.").
+  - Section 03 Screenshots Subtext: Updated to "Peek-a-boo!".
+- **Rolling Updates Timeline (`src/constants/changelog.ts`):**
+  - Updated with official v3.8 (Build 30) milestones: "PHONE GALLERY & DOCKED REACTIONS" (Vault photo gallery overhaul, docked reaction picker above action bar, Reddit community attribution) and "ZERO-REPEAT ENGINE & PUSH DROPS" (dual-registry deduplication engine, FCM push notification deep-linking, resilient sharing lifecycle retention), alongside v3.6 – v3.7 ratings and prior releases.
 - **4-Card 3D Perspective Spring Stack (`@react-spring/web` & `@use-gesture/react`):**
   - Maintains a 4-card physical stack with realistic depth perspective (z-distance, y-offset, scale scaling, and shadow layering).
   - Dedicated spring physics per card with zero drag recoil or side-page pulling during swipe flings.
@@ -634,16 +926,17 @@ Located in `src/components/MemePreview.tsx`, `src/components/MemeStack.tsx`, `sr
 - **Dedicated Deep-Dive (`src/pages/HowItWorksPage.tsx` & `src/components/HowItWorksDetail.tsx`):** Detailed breakdown covering the curated catalog, edge delivery, Reddit auxiliary feed SFW filtering, and the zero-account, in-app privacy erasure architecture.
 
 ### 4.7 Multi-Page Web Routing & Dedicated Pages
-The platform implements full client-side routing and static build prerendering across 9 distinct pages:
-- **Home (`/`):** Full interactive landing experience featuring hero, live drop simulator, 3D screenshots, features grid, How It Works summary, and download CTAs.
+The platform implements full client-side routing and static build prerendering across 9 distinct pages, organized across `Navbar.tsx` (desktop dropdowns `lg:flex` & mobile/tablet accordions `lg:hidden`) and `Footer.tsx`: top-level **1. Home** (`/` in `Navbar.tsx` and brand title in `Footer.tsx`), top-level **2. Live Drop** (`/live-drop` in `Navbar.tsx` desktop/drawer and under `For Nerds` in `Footer.tsx`), **3. For Nerds** (`Features` `/#features`, `How It Works` `/how-it-works`, plus `Live Drop` in `Footer.tsx`), **4. About** (`About Us` `/about`, `Team` `/team`), **5. Support** (`FAQ` `/faq`, `Contact` `/#contact`), and **6. Policies** (`Terms of Service` `/terms`, `Privacy Policy` `/privacy`, `Content Guidelines` `/guidelines`):
+- **Home (`/`):** Streamlined landing experience featuring hero (with Hero CTA `SEE IT IN ACTION` linking to `/live-drop`), 3D screenshots, features grid, How It Works summary, changelog, FAQ preview, contact form, and download CTAs.
+- **Live Meme Drop (`/live-drop`):** Dedicated streamlined interactive demo (`LiveDropPage.tsx` + `DemoAppShell.tsx`) centering the 4-tab mobile app sandbox (`Home`, `Vault`, `Mood Boards`, `Settings` with in-app limits of `10 drops`, `5 Vault saves`, `2 Mood Boards`, `2 downloads`) without extra first-time information overload or Bonus/Triple controls, paired with a clean Google Play CTA.
 - **Meme Culture & Editorial Hub (`/editorial` — DRAFT STATUS):** 
   > **STATUS: DRAFT / INACTIVE (Preserved in Codebase, Decoupled from Live Site)**  
   > *Context & Decision:* Implemented in commit `e1293fe` to satisfy AdSense publisher depth standards with 4 long-form cultural essays. However, because core team consensus was not established prior to live deployment, the feature has been placed into **Draft Status**. The source component (`src/pages/Editorial.tsx`), essays, and styling are 100% preserved in the codebase, but the public route, navigation tabs (Desktop & Mobile Navbar, Footer), sitemap entry, and prerendering are deactivated.  
   > *Reactivation Checklist:* To restore this page to the public site, follow the 6-step checklist in `AGENT_RULES.md`: (1) uncomment route in `src/App.tsx`, (2) uncomment links in `Navbar.tsx` desktop and mobile, (3) uncomment link in `Footer.tsx`, (4) add `'/editorial'` to `routes` in `vite.config.ts`, (5) uncomment in `public/sitemap.xml`, and (6) restore CTA target in `src/pages/ContentGuidelines.tsx`.
 - **Content Guidelines (`/guidelines`):** Transparent editorial guidelines defining core principles, zero-tolerance prohibitions (hate speech, harassment, doxxing, non-consensual imagery), comedic taxonomy, and expedited DMCA takedown procedures.
 - **How It Works (`/how-it-works`):** Standalone route featuring detailed system architecture and anti-algorithm delivery philosophy.
-- **FAQ (`/faq`):** Standalone route housing an exhaustive 15-question accordion grid (`src/constants/faq.ts`) with quick back-navigation and direct app download banners.
-- **About & Press Kit (`/about`):** Dedicated route featuring official Entity Definition, Quick Facts Grid, One-Liner Copy Kit with instant clipboard copy, and downloadable brand assets (logos, OG banners).
+- **FAQ (`/faq`):** Standalone route housing an accordion grid (`src/constants/faq.ts`) with quick back-navigation and direct app download banners. Streamlined to remove the internal algorithm philosophy and rolling FIFO prefetch engine items.
+- **About (`/about`):** Dedicated route titled *"About Us — The Chaos. The App. The Tale."*, structured into responsive Neo-Brutalist hierarchy blocks (`01` two-column desktop / stacked mobile Origin Story & Core Loop cards with the `"Pratham, Faraz & Anmol"` founders credit linked to `/team`, `02` *"THERE'S MORE TO THIS THAN MEMES."* pink manifesto card, `03` *"THAT'S ABOUT IT. FOR NOW."* banner + *"Information for NERDS:"* 6-card spec grid, `04` `AboutOfficialChannels`, framed Google Play CTA, and bottom nav). Global `:root` color tokens in `src/index.css` drive `.channel-card` and footer `.chaos-btn` accents consistently across all routes. The Press Kit section remains completely removed for future redesign.
 - **Meet the Team (`/team`):** Dedicated team page attributing core engineering leadership:
   - **Pratham Pandey:** Lead Frontend Developer & Original Ideator
   - **Anmol Verma:** Lead Backend Developer
@@ -681,6 +974,12 @@ Located in `functions/api/contact.ts` and `src/components/ContactForm.tsx`:
    - `public/sitemap.xml`: Cleaned of fragment URLs (e.g. `/#features`), listing exclusively 200 OK standalone prerendered URLs (`/`, `/how-it-works`, `/faq`, `/about`, `/team`, `/privacy`) with accurate `<lastmod>` timestamps.
    - Elimination of SPA 404 redirect dependency through comprehensive static prerender files for all routes.
 
+### 4.11 v3.9 Vertical Reels Promo ("One meme's day", 2026-12-12)
+- **Output:** `reel-v39-2026-12-12/`: `reel.mp4` (1080x1920, 19.4s, 30fps, -13.6 LUFS, cover baked as frame 0), `cover.jpg`, `share-copy.txt` (Reels caption listing the v3.9 features), editable film `film/index.html` (motionmaxxing runtime), `film/NOTE.md` (gates + sources), `film/build-audio.sh`.
+- **Concept:** a fast-scrolling feed jams on the HIT ME slab; the press turns the slab into the meme card; one real meme then shows the v3.9 features: the reaction dock (💀), the Vault phone gallery + swipe preview/filmstrip, MORE → SHARE → WhatsApp, and the new slim branded share header (3.28), which grows into the end lockup ("FREE ON GOOGLE PLAY").
+- **Sources:** real memes from `/api/random-meme` (2 crude ones excluded); UI rebuilt in HTML from the APK's `App.tsx`, `ShareModal.tsx` (icons/colours), `VaultPreviewSheet.tsx` and `shareBrandedImage.ts` tokens, cross-checked against the 2026-12-06 captures; Anton throughout. Music: bundled ende.app "Business Moves vol. 9". One Kokoro `af_heart` VO line on the hook: "Your feed never ends. This one does." ("does" lands on the HIT ME press).
+- **Claims:** no library-size numbers, no "no ads", no version text on screen; "what's new" lives in the caption.
+
 ---
 
 ## 5. PART C: DEVELOPER / INTERNAL BACKEND & EDGE INFRASTRUCTURE
@@ -696,103 +995,74 @@ The backend is completely serverless, deployed on Cloudflare Pages (`https://mem
 - **`/api/cat/*` & `/api/curate/*`**: Authenticated endpoints serving the multi-judge curation system.
 - **`/api/admin/*`**: Token-protected administrative endpoints for storage syncing, SQL execution, retained analytics management, and durable bulk intake (`/api/admin/ingestion/*`).
 
-### 5.2 Cloudflare D1 Database Schemas & 3-Tier Partitioning Architecture (Migration 012)
-Meme Capsule uses Cloudflare D1 (serverless SQLite). The repository schema has evolved through additive migrations to `025` (`d1/migrations/`). Migration `025_durable_meme_ingestion.sql` adds durable batch, item, and independent Judge 4/5 advisory-evaluation state without changing the publication gate.
+### 5.2 Cloudflare D1 Database Schemas & 5-State Mutually Exclusive Corpus (Migrations 000–033)
+Meme Capsule uses Cloudflare D1 (serverless SQLite). The repository schema has evolved through additive migrations up to `033` (`000_complete_setup.sql` through `033_bot_schedules_and_rolling_batches.sql`), establishing a strictly mutually exclusive **5-State Corpus Architecture** (`Migration 029`), Single-AI-Judge transition (`Migration 027`), durable rolling batch ingestion (`Migrations 025, 028, 031–033`), Android analytics (`Migrations 015–021`), and notification rotation snapshots (`Migrations 021–024, 026, 030`).
 
-#### The 3-Tier Partitioning Architecture (`curation_status`):
-To prevent mixing rejected memes with uncurated backlog items, Migration 012 introduced the `curation_status` column on the `memes` table:
+#### The 5-State Mutually Exclusive Corpus (`corpus_status`):
+All transitions must execute through the single authoritative state writer (`functions/_shared/corpus.ts::transitionMeme`) and intake entrypoint (`functions/_shared/intake.ts::intakeMeme`), statically verified by `scripts/check-state-writers.ts` (`TOTAL = draft + archive + active + conflict + excluded`):
 
-```text
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                            TOTAL CORPUS (5,111)                             │
-├─────────────────────────┬─────────────────────────┬─────────────────────────┤
-│    ACTIVE (KEEP)        │      EXCLUDED           │     ARCHIVED (BACKLOG)  │
-│       111 Memes         │       53 Memes          │       4,947 Memes       │
-├─────────────────────────┼─────────────────────────┼─────────────────────────┤
-│ • status: 'active'      │ • status: 'archived'    │ • status: 'archived'    │
-│ • is_active: 1          │ • is_active: 0          │ • is_active: 0          │
-│ • curation_status: keep │ • curation_status: excl │ • curation_status: NULL │
-│ • Eligible for Public   │ • Ineligible for Public │ • Ineligible for Public │
-│   Capsule drops         │ • Admin-visible (Red)   │ • Awaiting curator rev. │
-└─────────────────────────┴─────────────────────────┴─────────────────────────┘
-```
+- **`draft`**: Newly uploaded/synced memes awaiting verified hashing and `ai-judge` pre-evaluation (`is_active = 0`).
+- **`archive`**: Verified memes that completed AI evaluation (`human_ready`), awaiting Human Judges 1–3 (`is_active = 0`).
+- **`active`**: Memes approved by human majority (`2:1` / `3:0` Keep) or SuperAdmin resolution (`is_active = 1`, eligible for public Capsule drops).
+- **`conflict`**: True `1:1:1` human splits or diverging duplicate targets routed exclusively to SuperAdmin arbitration (`is_active = 0`).
+- **`excluded`**: Rejected or majority-excluded memes held for a 7-day grace period (`purge_at`) before R2+D1 purge (`is_active = 0`).
 
 #### Core Database Tables:
 1. **`memes` (Core Media Catalog):**
-   - `id` (TEXT PRIMARY KEY): Unique identifier.
-   - `url` (TEXT): Public URL in Cloudflare R2.
-   - `storage_path` (TEXT NOT NULL UNIQUE): R2 storage key.
-   - `category` (TEXT): Primary humor category.
-   - `tags` (TEXT): JSON array of string tags.
-   - `rarity` (TEXT): Drop rarity (`Common`, `Rare`, `Epic`, `Legendary`).
-   - `status` (TEXT): Lifecycle state (`active`, `archived`, `draft`).
-   - `is_active` (INTEGER): Public delivery flag (1 = active, 0 = inactive).
-   - `curation_status` (TEXT DEFAULT NULL): Explicit editorial status (`keep`, `excluded`, `duplicate`, `review_later`, or `NULL` for uncurated backlog). Added in Migration 012.
-   - `random_key` (REAL): Indexed random selection helper (`abs(random()) / 9223372036854775807.0`).
-   - `likes_count`, `shown_count`, `share_count` (INTEGER).
+   - `id` (TEXT PRIMARY KEY), `image_url`, `storage_path`, `source_link`, `category`, `tags`, `rarity` (`Common`, `Rare`, `Legendary`), `status`, `corpus_status` (`draft`, `archive`, `active`, `conflict`, `excluded`), `content_hash`, `excluded_at`, `purge_at`, `exclusion_reason`, `is_nsfw`, `nsfw_flagged_by`, `is_active`, `random_key`.
 2. **`meme_curation` (Judge Consensus Votes):**
-   - `id` (INTEGER PRIMARY KEY AUTOINCREMENT), `meme_id` (TEXT), `curator_id` (TEXT), `corpus_status` (TEXT: `keep`, `excluded`, `duplicate`, `review_later`), `topics` (TEXT JSON), `tone` (TEXT), `humour_mechanisms` (TEXT JSON), `curator_note` (TEXT), `created_at` (DATETIME).
-3. **`meme_curation_final` (SuperAdmin Authoritative Resolutions):**
-   - `meme_id` (TEXT PRIMARY KEY), `corpus_status` (TEXT: `keep` or `excluded`), `resolved_by` (TEXT), `resolved_at` (DATETIME). Currently holds **111 keep** and **53 excluded** decisions (164 total).
-4. **`cat_users` (Curator Accounts):**
-   - `username` (TEXT PRIMARY KEY), `password_hash` (SHA-256), `role` (`judge` or `superadmin`), `is_active` (INTEGER).
-5. **`meme_reports` (Content Moderation Queue):**
-   - `id` (INTEGER PRIMARY KEY AUTOINCREMENT), `meme_id` (TEXT), `reason` (TEXT), `details` (TEXT), `status` (`pending`, `resolved`, `dismissed`), `created_at` (DATETIME).
-6. **`content_blacklist` (Global Ban Registry):**
-   - `meme_id` (TEXT PRIMARY KEY), `reason` (TEXT), `created_at` (DATETIME).
-7. **`meme_events` & `meme_analytics` (Telemetry & Rankings):**
-   - Event queue and aggregated engagement/virality metrics.
+   - `id`, `meme_id`, `user_id`, `corpus_status` (`keep`, `excluded`, `duplicate`), `duplicate_of`, `topics` (JSON), `tone`, `humour_mechanisms` (JSON), `curator_note`, `reviewed_at`.
+3. **`meme_curation_final` (SuperAdmin / Majority Authoritative Resolutions):**
+   - `meme_id` (TEXT PRIMARY KEY), `corpus_status` (`keep` or `excluded`), `resolved_by`, `resolved_at`. Public delivery endpoints require `corpus_status = 'active'`, `is_active = 1`, and `f.corpus_status = 'keep'`.
+4. **`cat_users` & `cat_sessions` (Curator Accounts & 8h Sessions):**
+   - Stores Human Judges (`user-judge1`, `user-judge2`, `user-judge3`), sole active AI Judge (`user-judge4` / username `ai-judge`; `user-judge5` retired in Migration 027), and `superadmin`.
+5. **`ingestion_batches`, `ingestion_jobs`, `ingestion_ai_evaluations` (Durable Rolling Batches & AI Queue):**
+   - Tracks idempotent uploads, rolling `1,000`-meme Drive batches (`batch_kind = 'rolling_drive'`, `max_items = 1000`, `batch_sealed`), single-AI `judge4` evaluation results/errors, and `human_ready` promotion.
+6. **`drive_ingestion_config`, `drive_file_ledger`, `bot_schedules`, `admin_notifications`, `system_event_logs` (Migrations 026, 031–033):**
+   - Stores Drive source folder config, shortcode/SHA-256 ledger (`_Uploaded_Memes` / `_Duplicates_Skipped`), non-overlapping bot lease locks & countdowns, and structured admin alerts. (**Note:** Automated intake, Drive bridge, and AI Curator triggers are currently globally hard-paused via `AUTOMATIONS_GLOBALLY_PAUSED = true` so pollers consume `0` D1 reads/writes until re-enabled by the owner.)
+7. **`meme_force_removals`, `meme_purge_log`, `meme_state_log`, `corpus_maintenance_runs` (Immutable Audit & Purge Logs):**
+   - Records every state transition, irreversible Force Remove / Machine 7 R2 ghost purge, and scheduled maintenance run.
+8. **`meme_reports` & `content_blacklist` (Safety Moderation):**
+   - User-reported memes (`pending`, `resolved`, `dismissed`) and banned content registry.
+9. **`android_analytics_events`, `android_analytics_daily_summary`, `android_live_minute`, `android_live_hourly`, `android_live_presence`, `notification_tokens`, `notification_schedules`, `notification_content_files`, `notification_delivery_runs`:**
+   - Isolated consented Android telemetry, index-optimized rollups (PR #24 / `a72d600`), deletion audits, and timezone-aware FCM push scheduling with non-repeating R2 content rotation.
 
 ### 5.3 Object Storage & Media Delivery (Cloudflare R2 Bucket `memes`)
 - Media assets (WebP, JPEG, PNG, GIF, MP4) reside in Cloudflare R2 bucket `memes`.
 - Serves content publicly with **zero egress bandwidth charges**, edge caching, and high availability.
 
-### 5.4 Multi-Judge Consensus, AI-Judgement Review & Layer 0 Keyboard Curation (`/curate`, `/categorise`)
-Designed for rapid, high-volume evaluation. Curators (Judges 1, 2, 3) review memes pre-evaluated by offline AI models (AI Judges 4 & 5):
+### 5.4 Multi-Judge Consensus, Single-AI Advisory Review & Layer 0 Keyboard Curation (`/curate`, `/categorise`)
+Designed for rapid, high-volume evaluation. Human curators (Judges 1, 2, 3) review `archive` memes pre-evaluated by the sole active AI Judge (`ai-judge` / `user-judge4`; Judge 5 permanently retired in Migration 027):
 
-**AI-Judgement Review Workflow for Human Judges (Judges 1, 2, 3):**
-- **State A (AI Consensus):** When AI Judge 4 and AI Judge 5 agree (both Keep or both Exclude), the human judge can press `Space` or `Enter` to fast-approve the consensus in a single stroke. If taxonomy details differ, pressing `4` adopts Judge 4, pressing `5` adopts Judge 5, or `Space/Enter` adopts Judge 4 by default.
-- **State B (AI Disagreement):** When AI Judge 4 and AI Judge 5 reach conflicting conclusions, both decisions are displayed side-by-side with hotkeys: `4` (Adopt Judge 4), `5` (Adopt Judge 5), or `O` (Manual Override).
-- **Single AI Ready:** When only one AI has completed evaluation, human judges can press `Space` or `Enter` to instantly adopt the available evaluation without roadblock.
-- **Authoritative Single-Judge Finality (`POST /api/curate/approve`):** Any single human judge adoption or manual approval is authoritative and immediately final: it writes to `meme_curation`, writes to `meme_curation_final`, and synchronizes `memes` (`is_active`, `status`, `curation_status`, `tags`, `category`) in an atomic transaction. Memes do not require SuperAdmin arbitration.
-- **Force Remove (`Shift+Delete` / `POST /api/curate/force-remove`):** For non-meme / invalid media in the corpus, pressing `Shift+Delete` or clicking `FORCE REMOVE` permanently vanishes the file from R2 media storage and purges all records across D1 tables (`memes`, `meme_curation`, `meme_curation_final`, `ai_curation_predictions`, etc.). This destructive action is non-undoable.
+**AI-Judgement Advisory Workflow for Human Judges (Judges 1, 2, 3):**
+- **Unified AI Advisory Adoption:** When `judge4` (`ai-judge`) has pre-evaluated an `archive` meme, human judges press `Space` / `Enter` on desktop (or swipe left/right on mobile) to adopt the recommendation, or press `O` / `[OVERRIDE]` to enter manual Layer 0 classification.
+- **Strict Role Division:** `ai-judge` provides advisory pre-evaluations on `draft` queues only (`Draft Queue` & `Batches Queue`) and promotes passing memes cleanly into `archive`. It **never** pushes conflicts or blockers onto the SuperAdmin dashboard. Failed AI evaluations are captured in `ingestion_ai_evaluations` and inspected/retried via `GET/POST /api/curate/failures`.
+- **Three-Human Majority Consensus (`POST /api/curate/approve`):** Human Judges 1–3 cast blind independent ballots; `2:1` / `3:0` consensus finalizes into `meme_curation_final` and transitions `memes.corpus_status` to `active` or `excluded` via `transitionMeme()`. True `1:1:1` splits transition to `conflict` for SuperAdmin resolution.
+- **Force Remove (`Shift+Delete` / `Shift+X` / `POST /api/curate/force-remove`):** Permanently purges the R2 object, cascades deletions across dependent D1 child tables via `purgeMeme()`, and logs an immutable audit row in `meme_force_removals` and `meme_purge_log`.
 - **Layer 0 Keyboard Curation (Override Mode `[O]`):**
-  - `K`: **Keep** (Approved for public delivery).
-  - `X`: **Exclude** (Archived; hidden from public drops).
+  - `K`: **Keep** (Approve for consensus).
+  - `X` / `E`: **Exclude** (Reject for consensus).
   - `D`: **Duplicate** (Flag as duplicate with target ID).
-  - `R`: **Review Later** (Deferred to secondary review queue).
   - `1-9, 0, -, =`: Toggle topic taxonomy (Max 3).
   - `Q, W, E, A, S, F`: Select humor tone (1 dominant).
   - `Z, C, V, B, N, M, J, P, O`: Select humor mechanisms (Max 2).
-  - `Space / Enter`: Save & Advance.
+  - `Space / Enter`: Adopt / Save & Advance (guarded by keyset cursoring & `pendingApprovalIdsRef` non-repeat protection).
   - `Esc`: Return from manual override to AI review view.
   - `Cmd/Ctrl + Z` or `U`: Instant undo last curation decision.
 
-
 ### 5.5 SuperAdmin Arbitration & Authoritative Active Synchronization
-When judges diverge in their votes, the meme surfaces in the **SuperAdmin Command Center**:
-- **Authoritative Keep (`corpus_status = 'keep'`)**: Automatically activates the meme in `memes` (`status = 'active'`, `is_active = 1`, `curation_status = 'keep'`), registering it in the live public spawn pool (111 memes).
-- **Authoritative Excluded (`corpus_status = 'excluded'`)**: Sets the meme to `status = 'archived'`, `is_active = 0`, and `curation_status = 'excluded'`, permanently isolating it from public drops while preserving it for audit (53 memes).
-- **SuperAdmin KPI Metrics**: The Superadmin dashboard displays `111 ACTIVE / 5111 (164 RESOLVED)` with a dedicated badge for `53 EXCL`.
-- **Public Spawn Gating**: The public delivery APIs (`/api/random-meme`, `/api/daily-meme`) strictly require an inner join on `meme_curation_final` with `corpus_status = 'keep'`, ensuring unfinalized or excluded memes can never enter user capsule drops.
+When Judges 1–3 reach a `1:1:1` split or diverging duplicate targets, the meme surfaces in the **SuperAdmin Command Center** (`corpus_status = 'conflict'`):
+- **Shared Canonical Counters (`CorpusCategoryCards` / `useCorpusSummary`):** Displays identical live 5-state counts (`DRAFT`, `ARCHIVE`, `ACTIVE`, `CONFLICT`, `EXCLUDED`) across both Admin Console and SuperAdmin Dashboard, tracking all 4 configured judges (`Judges 1–3` + `ai-judge`), Exclude votes, and Force Removals.
+- **Public Spawn Gating:** Public delivery APIs (`/api/random-meme`, `/api/memes/random`, `/api/daily-meme`, `/api/catalog`) strictly enforce `corpus_status = 'active'`, `is_active = 1`, and `INNER JOIN meme_curation_final f ON m.id = f.meme_id WHERE f.corpus_status = 'keep'`.
 
-### 5.6 Admin Console, 5-Metric Status Bar & SQL Runner (`/admin`)
+### 5.6 Admin Console, Unified Corpus Summary & Drive Control (`/admin`)
 Token-protected control center (`ADMIN_API_TOKEN`):
-- **Grouped Navigation:** Collection (`Meme Vault`, `Add Memes`), Curation links (`Human Curation`, `AI Judge Workflow`, `Reports / Moderation`), and Operations (`Push Notifications`, `SQL Playground`, local drafts, and R2 sync).
-- **Responsive Sidebar:** Desktop collapse to an icon rail with hover/focus expansion, accessible labels/tooltips and pin/toggle control; mobile drawer with an accessible overlay. The legacy Admin Analytics and Admin AI Categorisation React views remain removed while their backend contracts are preserved.
-- **Phase 4 Bulk Intake:** Add Memes accepts up to 50 images by multi-select or drag/drop, previews and validates them, generates stable SHA-256 intake IDs, warns about duplicate content, and uploads with bounded concurrency. Durable batch/job/evaluation state survives refreshes; failed items can be retried without publishing content.
-- **Private Intake Gate:** Migration `025` stores archived/inactive intake metadata, upload recovery state, independent Judge 4/5 advisory evaluations, leases, and retries. New intake items become visible to human curators only at `human_ready` after both advisory evaluations succeed. AI never writes human ballots or final keeps.
-- **Top Stats Bar:** Displays 5 distinct metrics:
-  - `TOTAL`: **5111**
-  - `ACTIVE`: **111**
-  - `EXCLUDED`: **53** (High-contrast red card `#FF3B30`)
-  - `ARCHIVED`: **4947** (Uncurated backlog)
-  - `DRAFTS`: **0**
-- **Filter Tabs:** Includes `EXCLUDED (53)` filter tab alongside `ALL (5111)`, `ACTIVE (111)`, `ARCHIVED (4947)`, and `DRAFT (0)`.
-- **Row Presentation:** Excluded memes display a high-visibility red `EXCLUDED` badge and strikethrough title.
-- **R2 Storage Sync:** Scans R2 bucket, identifies unindexed media files, and inserts them into D1 as new meme candidates.
-- **SQL Runner:** Allows administrators to execute raw SQLite queries directly against D1 with safety guards.
-- **Retained Backend Analytics:** Legacy Admin analytics recalculation and query endpoints remain available for compatibility, but the former Admin Analytics React view is no longer mounted. Android telemetry, privacy/deletion APIs, live readers, notification delivery, and scheduled workers remain active.
+- **Grouped Navigation:** Collection (`Meme Vault`, `Add Memes`), Curation links (`Human Curation`, `AI Judge Workflow`, `Reports / Moderation`), and Operations (`Push Notifications`, `Scheduled Drops`, `Notifications & Logs`, `SQL Playground`, local drafts, and R2 sync).
+- **Add Memes — Drive Automation Control & Manual Bulk Intake (`DriveAutomationPanel.tsx`, `BulkIngestionWorkspace.tsx`):**
+  - Supports automated Google Drive collection via Google Apps Script Bridge (`drive-bridge.ts`) packing validated new memes into rolling `1,000`-meme batches (`rollingBatch.ts`) and GitHub Actions AI Judge runner (`autonomous-curator.yml`), plus manual drag/drop bulk upload (up to 50 files per browser batch, IndexedDB blob recovery).
+  - **Currently Hard-Paused:** Scheduled cron, Apps Script bridge uploads, and automatic AI Curator triggers are globally hard-paused (`AUTOMATIONS_GLOBALLY_PAUSED = true`, returning `paused: true` / `HTTP 423` before touching D1) until explicitly re-enabled by the owner.
+- **Machine 7 Ghost Row Purge & Paginated R2 Sync:** Full R2 cursor pagination (`/api/admin/sync-r2`) with unhashed draft verification and `[🔥 PURGE GHOST ROWS]` (`/api/admin/corpus/reconcile-r2`) to cascade-clean missing-media rows cleanly.
+- **SQL Runner & Live Telemetry Logs:** Token-protected raw SQLite execution (`POST /api/admin/sql`) plus centralized `system_event_logs` and `admin_notifications` tabs.
 
 ### 5.7 Token-Gated Safety Moderation & Blacklisting (`/reports`)
 Standalone, token-protected dashboard rendering directly from `functions/reports.ts`:
@@ -871,22 +1141,22 @@ All three codebases share a unified **Neo-Brutalist Cyber-Arcade** design langua
 | **Promo Web (`.wtf`)** | 3D Interactive Phone Mockups (WebP) | `[IMPLEMENTED]` | `Screenshots.tsx` (5 authentic WebP captures + lightbox) |
 | **Promo Web (`.wtf`)** | Kage Atmospheric UI (Preloader, Cursor) | `[IMPLEMENTED]` | `Preloader.tsx`, `CustomCursor.tsx`, `ScrollRail.tsx` |
 | **Promo Web (`.wtf`)** | How It Works & Transparency (`/how-it-works`)| `[IMPLEMENTED]` | `HowItWorksPage.tsx` & `HowItWorksDetail.tsx` |
-| **Promo Web (`.wtf`)** | Dedicated About, Press Kit & Team Pages | `[IMPLEMENTED]` | `/about`, `/team` (Leadership & downloadable assets) |
+| **Promo Web (`.wtf`)** | Dedicated About & Team Pages | `[IMPLEMENTED]` | `/about` (entity overview, quick facts, official channels; Press Kit removed for future redesign), `/team` |
 | **Promo Web (`.wtf`)** | Standalone 15-Question FAQ Route (`/faq`) | `[IMPLEMENTED]` | `FAQPage.tsx`, `faq.ts` (Rich snippet accordions) |
 | **Promo Web (`.wtf`)** | Resend Edge API Contact Function | `[IMPLEMENTED]` | `functions/api/contact.ts` + `ContactForm.tsx` |
 | **Promo Web (`.wtf`)** | Google AdSense Unit `meme1` | `[IMPLEMENTED]` | `AdBanner.tsx` (`slot 6291908699`, deferred load) |
 | **Promo Web (`.wtf`)** | Deterministic Static Prerender (6 Routes) | `[IMPLEMENTED]` | `vite-plugin-prerender` + per-route SEO injection |
 | **Edge Backend** | Serverless Edge API on Cloudflare Pages | `[IMPLEMENTED]` | `functions/api/random-meme.ts`, `daily-meme.ts`, etc. |
-| **Edge Backend** | Cloudflare D1 SQLite Database (additive migrations through 025)| `[IMPLEMENTED LOCALLY]` | `d1/migrations/` (025 adds durable bulk intake; production rollout pending) |
-| **Edge Backend** | 3-Tier Status Partitioning (Migration 012) | `[IMPLEMENTED]` | `curation_status`: 111 Keep, 53 Excluded, 4,947 Backlog |
-| **Edge Backend** | Cloudflare R2 Media Bucket (`env.BUCKET`) | `[IMPLEMENTED]` | `wrangler.toml`, zero egress public CDN |
-| **Edge Backend** | Multi-Judge Consensus Portal (`/curate`) | `[IMPLEMENTED]` | `src/curate/CurateApp.tsx` (Layer 0 keyboard shortcuts) |
+| **Edge Backend** | Cloudflare D1 SQLite Database (`000`–`033` migrations) | `[IMPLEMENTED]` | `d1/migrations/` (5-state corpus, single AI judge, rolling batches, Drive ledger, analytics) |
+| **Edge Backend** | 5-State Mutually Exclusive Corpus & Single Writer | `[IMPLEMENTED]` | `functions/_shared/corpus.ts`, `intake.ts`, `scripts/check-state-writers.ts` |
+| **Edge Backend** | Cloudflare R2 Media Bucket (`env.MEMES_BUCKET`) | `[IMPLEMENTED]` | `wrangler.toml`, zero egress public CDN |
+| **Edge Backend** | Multi-Judge Consensus Portal (`/curate`) | `[IMPLEMENTED]` | `src/curate/CurateApp.tsx` (3 Human Judges + 1 AI Judge `ai-judge`) |
 | **Edge Backend** | SuperAdmin Arbitration Dashboard | `[IMPLEMENTED]` | `src/curate/super/CurateSuperDashboard.tsx` |
-| **Edge Backend** | Admin Console with 5 Stats Cards (`/admin`)| `[IMPLEMENTED]` | `src/admin/AdminApp.tsx` (Total, Active, Excl, Arch, Draft)|
-| **Edge Backend** | Admin Phase 3 navigation and retired legacy views | `[IMPLEMENTED]` | `src/admin/AdminApp.tsx`, `src/admin/admin.css`; legacy Admin Analytics/AI UI removed while backend contracts remain |
-| **Edge Backend** | Durable Bulk Image Intake (`/admin`)| `[IMPLEMENTED LOCALLY]` | `src/admin/BulkIngestionWorkspace.tsx`, `functions/api/admin/ingestion/*`, migration 025 |
+| **Edge Backend** | Admin Console, Shared 5-State Cards & Notifications (`/admin`)| `[IMPLEMENTED]` | `src/admin/AdminApp.tsx`, `CorpusCategoryCards.tsx`, `AutomationLogsTab.tsx` |
+| **Edge Backend** | Durable Rolling 1k Batches, Drive Bridge & AI Bot | `[PAUSED BY OWNER]` | `drive-bridge.ts`, `bot-status.ts`, `autonomous-curator.yml` (`AUTOMATIONS_GLOBALLY_PAUSED = true`) |
+| **Edge Backend** | Analytics D1 Read Budget Optimization (PR #24) | `[IMPLEMENTED]` | Direct `received_at` indexes, rollup today totals, 300s `ANALYTICS_KV` TTL |
 | **Edge Backend** | Token-Gated Moderation Dashboard (`/reports`)| `[IMPLEMENTED]` | `functions/reports.ts` (Archive & Blacklist actions) |
-| **Edge Backend** | Multimodal AI Pre-Curator Loop (`/ai-judge`)| `[IMPLEMENTED]` | Gemini Vision API & NVIDIA NIM Llama 3.2 Vision runner |
+| **Edge Backend** | Multimodal AI Pre-Curator Loop (`/ai-judge` & `/curate`)| `[IMPLEMENTED]` | Gemini / NVIDIA NIM Vision via `judge4` + `/api/curate/failures` retry modal |
 | **Edge Backend** | Telemetry Recalculation Engine | `[IMPLEMENTED]` | `functions/api/admin/analytics/recalculate.ts` |
 | **Discontinued UI** | Legacy Pastel Landing UI (`App.tsx`) | `[REMOVED]` | Removed from backend repo; default route `/` is `/curate` |
 | **Discontinued Web** | Giscus / Formspree Contact Dependencies | `[REMOVED]` | Migrated to Cloudflare Pages Functions + Resend API |
@@ -1000,18 +1270,21 @@ ECOSYSTEM STRUCTURE:
 
 2. PUBLIC WEB PLATFORM (memecapsule.wtf):
    - Tech: React 18, Vite 5, Tailwind CSS v3, React Router DOM v6, static HTML prerendering (vite-plugin-prerender with ReactSSRRenderer) on GitHub Pages.
-   - Core Features: Live Drop Simulator (upfront 10-meme FIFO prefetch buffer + lockout bumper with Play Store UTM tracking), 3D interactive phone mockups (5 authentic WebP captures + lightbox zoom), Kage atmospheric UI (Preloader, CustomCursor, GrainOverlay, Vignette, ScrollRail), Section 04.5 Under the Hood, /about Press Kit (copy kit & brand downloads), /privacy policy, Formspree contact form (xwlenwzr with privacy consent), Google AdSense unit meme1 (slot 6291908699, ca-pub-2093403233028868), and SEO/GEO (llms.txt, Schema.org).
+   - Core Features: Live Drop Simulator (upfront 10-meme FIFO prefetch buffer + lockout bumper with Play Store UTM tracking), 3D interactive phone mockups (5 authentic WebP captures + lightbox zoom), Kage atmospheric UI (Preloader, CustomCursor, GrainOverlay, Vignette, ScrollRail), Section 04.5 Under the Hood, /about (entity overview, quick facts & official channels; Press Kit removed), /privacy policy, Resend edge contact form, Google AdSense unit meme1 (slot 6291908699, ca-pub-2093403233028868), and SEO/GEO (llms.txt, Schema.org).
 
 3. SERVERLESS EDGE BACKEND & INTERNAL WORKBENCHES (meme-capsule-eww.pages.dev - This Repo):
-   - Tech: Cloudflare Pages Functions + Standalone Cron Workers (`workers/`) + Google Apps Script Bridge + GitHub Actions Curator, Cloudflare D1 (SQLite with additive migrations through 033), Cloudflare R2 (bucket memes, $0.00 egress).
+   - Tech: Cloudflare Pages Functions + Standalone Cron Workers (`workers/`) + Google Apps Script Bridge + GitHub Actions Curator, Cloudflare D1 (SQLite with additive migrations through 033), Cloudflare R2 (bucket memes bound as `MEMES_BUCKET`, $0.00 egress).
    - 5-State Mutually Exclusive Corpus (`draft`, `archive`, `active`, `conflict`, `excluded`):
-     * Strictly managed through single authoritative state writer (`functions/_shared/corpus.ts::transitionMeme`) and single intake entry (`functions/_shared/intake.ts::intakeMeme`).
-   - Autonomous Apps Script + GitHub Actions Pipeline (`functions/_shared/rollingBatch.ts`, `functions/_shared/driveDedup.ts`, `functions/_shared/aiVisionEvaluator.ts`, `drive-bridge.ts`, `bot-status.ts`):
-     * Google Apps Script scans Drive folders directly under owner permissions (every 15m, zero GCP console/403), runs targeted indexed duplicate prechecks, packs validated new images cleanly into rolling `1,000`-meme batches (`rolling_drive` via atomic SQL slot claim), writes R2 + `draft` via `intakeMeme()`, and moves Drive files post-confirmation. GitHub Actions (every 30m catch-up or immediate `workflow_dispatch` at >=100 Drafts, guarded by `concurrency` + D1 leases) drives `judge4` Vision evaluation into `archive` for Human Judges 1–3, while Admin Console displays zero-poll `1s` local bot countdowns synced to `server_now_utc`. Deferred improvements tracked separately in `docs/FUTURE_ENHANCEMENTS_AND_SCALING_BACKLOG.md`.
+     * Strictly managed through single authoritative state writer (`functions/_shared/corpus.ts::transitionMeme`) and single intake entry (`functions/_shared/intake.ts::intakeMeme`). Judge 5 permanently retired in Migration 027; 3 Human Judges + 1 active AI Judge (`ai-judge` / `user-judge4`).
+   - Autonomous Apps Script + GitHub Actions Pipeline (CURRENTLY HARD-PAUSED BY OWNER):
+     * `functions/_shared/rollingBatch.ts`, `driveDedup.ts`, `aiVisionEvaluator.ts`, `drive-bridge.ts`, `bot-status.ts`, `scripts/apps-script/meme-capsule-drive-sync.gs`, `.github/workflows/autonomous-curator.yml`.
+     * HARD PAUSE ACTIVE (`AUTOMATIONS_GLOBALLY_PAUSED = true`): Scheduled cron (`autonomous-curator.yml` `if: false`), Apps Script bridge (`423`), and auto AI loops short-circuit BEFORE any D1 query (0 D1 reads/writes) until explicitly re-enabled by the owner.
+   - Analytics D1 Read Budget Optimization (PR #24):
+     * Live analytics endpoints filter directly on indexed `received_at` and read today's totals from `android_live_minute` / `android_live_presence`; `ANDROID_ANALYTICS_TTL` raised to `300s` and `workers/analyticsAggregator.ts` skips unchanged legacy `meme_events` full scans (max 6h staleness).
    - Internal Tools (Neo-Brutalist dark theme #121212, Anton/Oswald fonts):
-     * /curate & /categorise: Multi-judge consensus curation (3 Human Judges govern consensus; sole active AI Judge `judge4` runs pre-evaluations and Inspectable Failures Modal), Layer 0 keyboard shortcuts, and SuperAdmin conflict arbitration.
-     * /admin: Grouped Collection/Curation/Operations navigation, 5-metric corpus breakdown cards, Add Memes (Google Drive Auto-Ingestion Control Panel + Manual Bulk Upload), R2 sync, SQL runner, Push Notifications, and Live Notifications & Automation Logs.
-     * /reports: Token-gated moderation dashboard for user-flagged memes (archive / blacklist).
+     * /curate & /categorise: Multi-judge consensus curation (3 Human Judges govern consensus; sole active AI Judge `judge4` runs advisory pre-evaluations and Inspectable Failures Modal `/api/curate/failures`), keyset cursors, Layer 0 keyboard shortcuts, and SuperAdmin conflict arbitration.
+     * /admin: Grouped Collection/Curation/Operations navigation, 5-state `CorpusCategoryCards`, Add Memes (Drive Automation Control Panel + Manual Bulk Upload), paginated R2 sync + Machine 7 ghost purge (`reconcile-r2`), SQL runner, Push Notifications, and Live Notifications & Automation Logs. Legacy Admin Analytics UI remains retired while Android analytics backend/cron remain active.
+     * /reports: Token-gated moderation dashboard for user-flagged memes (archive / blacklist / mark NSFW).
      * /ai-judge: Multimodal vision loop for pre-curation recommendations.
    - Note: Old pastel root landing UI (App.tsx, styles.css) has been REMOVED. Default route / serves <CurateApp />.
 

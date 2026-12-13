@@ -12,9 +12,9 @@ The public end-user mobile experience (Android APK `com.meme.capsule` and promot
 **Tech Stack:**
 - **Frontend / Internal Workbenches:** React 19, TypeScript, Vite (`/curate`, `/admin`, `/reports`, `/ai-judge`, `/categorise`)
 - **Styling:** Neo-Brutalist CSS (`curate.css`, `admin.css`, `cat.css`, `aiJudge.css`) with bold typography (`Anton`, `Oswald`, `Chivo`)
-- **Backend/API:** Cloudflare Pages Functions (`functions/api/`, `functions/reports.ts`)
-- **Database:** Cloudflare D1 (SQLite) with additive migrations through `025`
-- **Storage:** Cloudflare R2 for media assets
+- **Backend/API:** Cloudflare Pages Functions (`functions/api/`, `functions/reports.ts`) + Standalone Cron Workers (`workers/`)
+- **Database:** Cloudflare D1 (SQLite) with additive migrations through `033` (`033_bot_schedules_and_rolling_batches.sql`)
+- **Storage:** Cloudflare R2 (`MEMES_BUCKET`) for media assets
 - **Hosting:** Cloudflare Pages
 
 **Architecture Highlights:**
@@ -24,7 +24,7 @@ The public end-user mobile experience (Android APK `com.meme.capsule` and promot
   3. **Developer / Internal Backend (This Repo)**: Multi-judge consensus curation (`/curate`), D1/R2 administrative management (`/admin`), token-gated user safety moderation (`/reports`), and AI-assisted pre-curation loop (`/ai-judge`).
 - **Data Fallbacks:** Dual-source meme delivery (Cloudflare D1 repository + Reddit gateway), with static offline fallbacks (`src/data/fallbackMemes.ts`).
 - **Admin Console Phase 3:** `/admin` now uses grouped Collection, Curation, and Operations navigation with accessible collapsible desktop and mobile drawer behavior. The retired Admin Analytics and legacy Admin AI Categorisation React views are removed; retained backend contracts and Android/notification systems remain independent.
-- **Durable bulk intake:** Migration `025` and `/api/admin/ingestion/*` store idempotent image batches, R2 upload recovery, independent Judge 4/5 advisory evaluations, leases, retries, and a `human_ready` gate. `/admin` exposes the review/upload workspace without publishing or creating human votes.
+- **5-State Corpus & Durable Intake:** Migration `029` enforces 5 mutually exclusive states (`draft`, `archive`, `active`, `conflict`, `excluded`) via the single authoritative writer (`functions/_shared/corpus.ts::transitionMeme`) and unified intake (`functions/_shared/intake.ts::intakeMeme`). Migration `025` + `027` + `031`–`033` track durable batches (rolling up to `1,000` memes), single-AI-Judge (`user-judge4` / `ai-judge`; Judge 5 retired) advisory evaluations, Google Apps Script Drive Bridge, and GitHub Actions AI Curator (`autonomous-curator.yml`). **Note:** Automated intake, bridge, and AI Curator triggers are currently globally hard-paused (`AUTOMATIONS_GLOBALLY_PAUSED = true` in `functions/_shared/driveConfig.ts`, `0` D1 reads/writes) until explicitly re-enabled by the owner.
 
 ## Building and Running
 
@@ -48,11 +48,13 @@ The public end-user mobile experience (Android APK `com.meme.capsule` and promot
   npx wrangler pages dev dist
   ```
 
-- **Build for Production:**
+- **Build & Verify for Production:**
   ```bash
+  npx tsx scripts/check-state-writers.ts
+  npm test
   npm run build
   ```
-  *The build output directory is `dist`.*
+  *`npm run build` runs `tsc && tsc -p tsconfig.functions.json --noEmit && vite build` (output directory: `dist`).*
 
 ## Development Conventions
 

@@ -12,8 +12,9 @@ This file provides guidance to Claude Code when working with code in this reposi
 2. **Start Development Server**:
    `npm run dev` - Launches the Vite development server on `127.0.0.1:5173`. Serves the internal tool suites (`/curate`, `/admin`, `/reports`, `/ai-judge`, `/categorise`).
 
-3. **Build Production Bundle**:
-   `npm run build` - Executes `tsc && vite build` to compile TypeScript and generate production assets in `dist/`.
+3. **Build & Verify Production Bundle**:
+   `npm run build` - Executes `tsc && tsc -p tsconfig.functions.json --noEmit && vite build` to compile TypeScript (frontend + Cloudflare Functions) and generate production assets in `dist/`.
+   Also run `npm test` (Vitest suites + consensus test runner) and `npx tsx scripts/check-state-writers.ts` before committing.
 
 4. **Preview Production Build**:
    `npm run preview` - Previews the production build locally via Vite preview server.
@@ -32,9 +33,9 @@ This file provides guidance to Claude Code when working with code in this reposi
 
 ### Tech Stack
 - **Frontend / Internal Workbenches**: React 19, TypeScript, Vite 6
-- **Serverless API**: Cloudflare Pages Functions (`functions/api/`, `functions/reports.ts`)
-- **Database**: Cloudflare D1 (SQLite) with additive migrations through `018`, including the isolated Android analytics event table and deletion audit
-- **Object Storage**: Cloudflare R2 bucket (`memes`)
+- **Serverless API**: Cloudflare Pages Functions (`functions/api/`, `functions/reports.ts`) + Standalone Cron Workers (`workers/`)
+- **Database**: Cloudflare D1 (SQLite) with additive migrations through `033` (`000_complete_setup.sql` through `033_bot_schedules_and_rolling_batches.sql`), covering 5-state corpus exclusivity (`corpus.ts`), single-AI-Judge curation (`ai-judge`), Android analytics, notification schedules/rotations, and Drive/bot schedules
+- **Object Storage**: Cloudflare R2 bucket (`memes`, bound as `MEMES_BUCKET`)
 - **Styling**: Neo-Brutalist Vanilla CSS (`curate.css`, `admin.css`, `cat.css`, `aiJudge.css`)
 
 ### Key Directories
@@ -42,12 +43,13 @@ This file provides guidance to Claude Code when working with code in this reposi
 - `functions/`: Cloudflare Pages Functions API endpoints
   - `functions/api/`: Public delivery (`random-meme.ts`, `daily-meme.ts`, `like.ts`, `contact.ts`) and Admin APIs
   - `functions/_shared/`: Native D1/R2 database helpers (`d1r2.ts`), auth (`auth.ts`, `catAuth.ts`), and types
-- `d1/`: D1 schema definitions and migrations (`000` through `018`)
+- `d1/`: D1 schema definitions and migrations (`000` through `033`)
 - `docs/`: Comprehensive project documentation
 - `public/`: Static web assets and manifest
 
 ## Development Rules
 - Follow all permanent instructions in [`AGENT_RULES.md`](./AGENT_RULES.md).
-- Do not modify past database migrations (`000_complete_setup.sql` through `012_add_curation_status_to_memes.sql`).
+- Do not modify past database migrations (`000_complete_setup.sql` through `033_bot_schedules_and_rolling_batches.sql`).
+- Respect `AUTOMATIONS_GLOBALLY_PAUSED = true` in `functions/_shared/driveConfig.ts` and `.github/workflows/autonomous-curator.yml`; never re-enable automations without explicit owner authorization.
 - Configure the server-side `ANALYTICS_APP_TOKEN` before enabling Android analytics ingestion.
-- Always verify changes with `npm run build` before considering any task complete.
+- Always verify changes with `npm run build` and `npm test` before considering any task complete.

@@ -5,7 +5,7 @@
 > The authoritative canonical operating guide is maintained at:  
 > 👉 [**docs/AGENT_RULES.md**](./docs/AGENT_RULES.md)
 >
-> **Master AI-agent authority:** The single-source operating manual for this repository is [`docs/AI_AGENT_SINGLE_SOURCE_OF_TRUTH.md`](./docs/AI_AGENT_SINGLE_SOURCE_OF_TRUTH.md). If a rule conflicts with a supporting doc, this master guide and the repo operating rules take precedence.
+> **Authoritative Operating Guides:** This file and [`docs/AGENT_RULES.md`](./docs/AGENT_RULES.md) define the mandatory workspace operating rules, while [`docs/MEME_CAPSULE_KNOWLEDGE.md`](./docs/MEME_CAPSULE_KNOWLEDGE.md) serves as the master architectural specification. If a rule conflicts with a secondary document, these rules and the live codebase take precedence.
 
 ---
 
