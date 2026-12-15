@@ -15,7 +15,7 @@
 > **Official App Email (User Support & Marketing):** `support@memecapsule.wtf`  
 > **Official Social Media:**  
 > Instagram: https://www.instagram.com/capsule.meme/ | X: https://x.com/memecapsule_ | Threads: https://www.threads.com/@capsule.meme  
-> **Last Master Synchronization:** December 13, 2026   
+> **Last Master Synchronization:** December 15, 2026   
 
 ---
 
@@ -995,8 +995,8 @@ The backend is completely serverless, deployed on Cloudflare Pages (`https://mem
 - **`/api/cat/*` & `/api/curate/*`**: Authenticated endpoints serving the multi-judge curation system.
 - **`/api/admin/*`**: Token-protected administrative endpoints for storage syncing, SQL execution, retained analytics management, and durable bulk intake (`/api/admin/ingestion/*`).
 
-### 5.2 Cloudflare D1 Database Schemas & 5-State Mutually Exclusive Corpus (Migrations 000–033)
-Meme Capsule uses Cloudflare D1 (serverless SQLite). The repository schema has evolved through additive migrations up to `033` (`000_complete_setup.sql` through `033_bot_schedules_and_rolling_batches.sql`), establishing a strictly mutually exclusive **5-State Corpus Architecture** (`Migration 029`), Single-AI-Judge transition (`Migration 027`), durable rolling batch ingestion (`Migrations 025, 028, 031–033`), Android analytics (`Migrations 015–021`), and notification rotation snapshots (`Migrations 021–024, 026, 030`).
+### 5.2 Cloudflare D1 Database Schemas & 5-State Mutually Exclusive Corpus (Migrations 000–034)
+Meme Capsule uses Cloudflare D1 (serverless SQLite). The repository schema has evolved through additive migrations up to `034` (`000_complete_setup.sql` through `034_optimization_indexes.sql`), establishing a strictly mutually exclusive **5-State Corpus Architecture** (`Migration 029`), Single-AI-Judge transition (`Migration 027`), durable rolling batch ingestion (`Migrations 025, 028, 031–033`), Android analytics (`Migrations 015–021`), notification rotation snapshots (`Migrations 021–024, 026, 030`), and covering/partial query optimization indexes (`Migration 034`).
 
 #### The 5-State Mutually Exclusive Corpus (`corpus_status`):
 All transitions must execute through the single authoritative state writer (`functions/_shared/corpus.ts::transitionMeme`) and intake entrypoint (`functions/_shared/intake.ts::intakeMeme`), statically verified by `scripts/check-state-writers.ts` (`TOTAL = draft + archive + active + conflict + excluded`):
@@ -1274,12 +1274,15 @@ ECOSYSTEM STRUCTURE:
    - Core Features: Live Drop Simulator (upfront 10-meme FIFO prefetch buffer + lockout bumper with Play Store UTM tracking), 3D interactive phone mockups (5 authentic WebP captures + lightbox zoom), Kage atmospheric UI (Preloader, CustomCursor, GrainOverlay, Vignette, ScrollRail), Section 04.5 Under the Hood, /about (entity overview, quick facts & official channels; Press Kit removed), /privacy policy, Resend edge contact form, Google AdSense unit meme1 (slot 6291908699, ca-pub-2093403233028868), and SEO/GEO (llms.txt, Schema.org).
 
 3. SERVERLESS EDGE BACKEND & INTERNAL WORKBENCHES (meme-capsule-eww.pages.dev - This Repo):
-   - Tech: Cloudflare Pages Functions + Standalone Cron Workers (`workers/`) + Google Apps Script Bridge + GitHub Actions Curator, Cloudflare D1 (SQLite with additive migrations through 033), Cloudflare R2 (bucket memes bound as `MEMES_BUCKET`, $0.00 egress).
+   - Tech: Cloudflare Pages Functions + Standalone Cron Workers (`workers/`) + Google Apps Script Bridge + GitHub Actions Curator, Cloudflare D1 (SQLite with additive migrations through 034), Cloudflare R2 (bucket memes bound as `MEMES_BUCKET`, $0.00 egress).
    - 5-State Mutually Exclusive Corpus (`draft`, `archive`, `active`, `conflict`, `excluded`):
      * Strictly managed through single authoritative state writer (`functions/_shared/corpus.ts::transitionMeme`) and single intake entry (`functions/_shared/intake.ts::intakeMeme`). Judge 5 permanently retired in Migration 027; 3 Human Judges + 1 active AI Judge (`ai-judge` / `user-judge4`).
    - Autonomous Apps Script + GitHub Actions Pipeline (Persisted KV+D1 Pause/Resume, paused by default at rest):
      * `functions/_shared/rollingBatch.ts`, `driveDedup.ts`, `aiVisionEvaluator.ts`, `drive-bridge.ts`, `bot-status.ts`, `scripts/apps-script/meme-capsule-drive-sync.gs`, `.github/workflows/autonomous-curator.yml`.
      * PERSISTED PAUSE FAST-PATH (`ANALYTICS_KV` key `automation:pause_state_v1` + D1 `bot_schedules`): Paused scheduled/script checks exit cleanly with 0 D1 reads/writes while `/admin` Resume/Pause controls work without code edits (`AUTOMATIONS_PAUSED="true"` optional emergency env kill-switch).
+   - Free-Tier Resource Optimizations (v1.2.0, 2026-12-15, OPT-01..09):
+     * Migration 034 partial/covering indexes eliminate full-table scans on sync-r2, Admin NSFW counts, consolidated judge tallies, and random delivery TEMP B-TREE sorts (`idx_memes_delivery_random`).
+     * O(1) `corpus:epoch:v1` + `analytics:epoch` KV read-through caching (`corpusCache.ts`, `analyticsCache.ts`), isolate-memory rate limits (`rateLimitMemory.ts`), zero-R2-GET server intake (`verifyMediaBytes`), `/api/catalog` `ETag` `304`, `/api/daily-meme` KV cache, and `notificationScheduler` `*/5` + KV schedule cache.
    - Analytics D1 Read Budget Optimization (PR #24):
      * Live analytics endpoints filter directly on indexed `received_at` and read today's totals from `android_live_minute` / `android_live_presence`; `ANDROID_ANALYTICS_TTL` raised to `300s` and `workers/analyticsAggregator.ts` skips unchanged legacy `meme_events` full scans (max 6h staleness).
    - Internal Tools (Neo-Brutalist dark theme #121212, Anton/Oswald fonts):

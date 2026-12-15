@@ -35,11 +35,11 @@ Meme Capsule operates across three decoupled codebases:
 
 - [`STATE.md`](./STATE.md) — Current implementation snapshot, active production status, and live endpoints.
 - [`AGENT_RULES.md`](./AGENT_RULES.md) — Mandatory operating guidelines, protected areas, and testing protocols.
-- [`CLOUDFLARE_RESOURCE_AUDIT.md`](./CLOUDFLARE_RESOURCE_AUDIT.md) — Authoritative Cloudflare Free-Tier baseline & measured per-workflow resource audit (`v1.1.0`).
-- [`OPTIMIZATION_PROPOSALS.md`](./OPTIMIZATION_PROPOSALS.md) — Separate explicit-approval optimization registry (`OPT-01`..`OPT-09`, awaiting owner review).
+- [`CLOUDFLARE_RESOURCE_AUDIT.md`](./CLOUDFLARE_RESOURCE_AUDIT.md) — Authoritative Cloudflare Free-Tier baseline & measured per-workflow resource audit (`v1.2.0`).
+- [`OPTIMIZATION_PROPOSALS.md`](./OPTIMIZATION_PROPOSALS.md) — Implementation status & preservation record for `OPT-01`..`OPT-09` (`v1.1.0`).
 - [`MEME_CAPSULE_KNOWLEDGE.md`](./MEME_CAPSULE_KNOWLEDGE.md) — Master product & technical specification, core product FAQs, and multi-codebase architecture.
 - [`PRIVACY_COOKIES_AND_DATA_FLOWS.md`](./PRIVACY_COOKIES_AND_DATA_FLOWS.md) — Exhaustive audit of website cookies, Formspree contact form, GA4 telemetry, AdMob integration, and Google Play Data Safety declarations.
-- [`DATABASE.md`](./DATABASE.md) — Cloudflare D1 SQLite database schemas, additive migrations (`000` through `033`), 5-state corpus rules, and R2 media bucket architecture.
+- [`DATABASE.md`](./DATABASE.md) — Cloudflare D1 SQLite database schemas, additive migrations (`000` through `034`), 5-state corpus rules, and R2 media bucket architecture.
 - [`majority-consensus-curation-walkthrough.md`](./majority-consensus-curation-walkthrough.md) — detailed walkthrough of the three-judge consensus implementation, architecture diagrams, changed-file inventory, and acceptance evidence.
 - [`PROJECT_STRUCTURE.md`](./PROJECT_STRUCTURE.md) — Detailed directory mapping, route mappings, and component hierarchy.
 - [`README_ANALYTICS.md`](./README_ANALYTICS.md) — Analytics tracking SDK, ingestion API, and worker aggregation pipeline.

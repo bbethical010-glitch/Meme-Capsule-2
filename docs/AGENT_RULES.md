@@ -24,7 +24,7 @@ The following core architectural assets and components are protected. AI agents 
 
 ### A. Established Architecture & Infrastructure
 - **Cloudflare Pages Functions (`functions/api/`)**: The serverless API architecture using Cloudflare bindings (`env.DB` for D1 and `env.MEMES_BUCKET` for R2). Do not replace this with Express, Next.js, or external servers.
-- **Cloudflare D1 Database (`d1/migrations/`)**: Existing migration files (`000_complete_setup.sql` through `033_bot_schedules_and_rolling_batches.sql`) are historical production database artifacts. Never modify or delete past migration files. Add new migration files incrementally.
+- **Cloudflare D1 Database (`d1/migrations/`)**: Existing migration files (`000_complete_setup.sql` through `034_optimization_indexes.sql`) are historical production database artifacts. Never modify or delete past migration files. Add new migration files incrementally.
 - **R2 Storage Integration**: The media bucket binding (`env.MEMES_BUCKET`) and public asset URL resolution (`env.R2_PUBLIC_URL`).
 - **Cloudflare Configuration**: `wrangler.toml`, `.dev.vars`, and environment bindings.
 

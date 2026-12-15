@@ -1,12 +1,12 @@
 ---
 project: Meme Capsule — Serverless Edge Backend & Curation Engine
 status: production
-current_phase: Corpus Restructure v2 (5-State Exclusivity), Resource Audit & Persisted Multi-Bot Pause/Resume Control
-architecture: Cloudflare Pages + Functions + D1 (SQLite) + R2 Media CDN
+current_phase: Corpus Restructure v2, Autonomous Multi-Bot Controls & Free-Tier Resource Optimization (v1.2.0 / Migration 034)
+architecture: Cloudflare Pages + Functions + D1 (SQLite) + R2 Media CDN + Workers KV
 deployed_url: https://meme-capsule-eww.pages.dev
 mobile_companion_app: com.meme.capsule (v3.8 / versionCode 29; v3.7 / versionCode 28 on Google Play)
 web_companion_platform: https://memecapsule.wtf
-updated: 2026-12-13
+updated: 2026-12-15
 ---
 
 # Project State: Meme Capsule (Serverless Edge Backend & Curation Engine)
@@ -15,7 +15,15 @@ updated: 2026-12-13
 
 This repository serves as the **Serverless Edge Backend, Multi-Judge Curation Engine, Moderation Hub, and Administration Portal** for the Meme Capsule ecosystem. It is deployed on Cloudflare Pages at `https://meme-capsule-eww.pages.dev`.
 
-### Latest Synchronization & Collaborator Updates (`2026-12-11` — PR #24 / #65 D1 Read Budget Optimization):
+### Latest Implementation (`2026-12-15` — Migration `034` & Cloudflare Free-Tier Optimization Rollout `OPT-01..OPT-09`):
+- **Migration `034_optimization_indexes.sql` & Zero-Data-Loss Rollout (`docs/CLOUDFLARE_RESOURCE_AUDIT.md` v1.2.0)**:
+  - Applied 5 additive covering/partial indexes live via `/api/admin/sql` (`idx_memes_storage_path`, `idx_memes_is_nsfw`, `idx_memes_delivery_random`, `idx_curation_user_status_meme`, `idx_curation_meme_user_status`), maintaining 100% live data parity (`3,201` memes: `780` active, `1,495` archive, `926` draft; all judge votes, `573` historical `judge5` rows, and `22` `meme_force_removals` rows intact; `drive_collector` & `ai_curator` paused at rest).
+  - **Analytics KV & Polling (`OPT-01`, `OPT-05`)**: Added isolate-memory rate limiting (`functions/_shared/rateLimitMemory.ts`), replaced per-request `ANALYTICS_KV` writes/lists/deletes with O(1) `analytics:epoch` versioning, raised live KV TTL (`3s -> 15s`), derived live health counts from D1 `android_live_minute`, skipped idle aggregator busts, and slowed passive `AnalyticsPreviewPage` polling (`10s ?fresh=1` -> `30s` cached).
+  - **Corpus Cache, Consolidated Queries & Admin Vault (`OPT-02`, `OPT-03`)**: Added O(1) `corpus:epoch:v1` read-through KV caching (`functions/_shared/corpusCache.ts`) on `getCorpusSummary()`, `/api/admin/corpus/summary`, `/api/curate/super/summary`, `/api/curate/stats`, and `/api/curate/batches` (invalidated atomically on every vote/intake/purge/sync); consolidated `getCorpusSummary()` (`52ms` warm KV vs `1,547ms` cold); switched `AdminApp.tsx` passive pagination to `?stats=0`.
+  - **Incremental `sync-r2` & Zero-Redundant-GET Intake (`OPT-06`, `OPT-07`)**: Replaced non-dry-run `sync-r2.ts` full-table path loads with indexed `WHERE storage_path IN (...)` lookups (`2` rows read for missing keys); extracted `verifyMediaBytes()` in `functions/_shared/intake.ts` (`preverifiedBytes` internal fast-path eliminating R2 `GET` after R2 `PUT` in `drive-bridge.ts` & `gdrivePipeline.ts`); upgraded `scripts/apps-script/meme-capsule-drive-sync.gs` to Drive REST v3 (`md5Checksum`) with `DriveApp` fallback.
+  - **Public Delivery & Notification Cron Optimization (`OPT-04`, `OPT-08`, `OPT-09`)**: Eliminated `TEMP B-TREE` sort in `getRandomMeme()` using `m.is_nsfw = 0` (`idx_memes_delivery_random`: `2` rows, `0.80ms`), added KV cache + weak-safe `ETag`/`304` on `/api/catalog` (`62ms`), KV-cached `getDailyMeme()` (`82ms` warm), staged `notificationScheduler.ts` on `*/5 * * * *` with `-4..0` catch-up window + KV `notif:schedules:v1` cache, and commented out redundant `wrangler.drive.toml` cron.
+
+### Earlier Synchronization & Collaborator Updates (`2026-12-11` — PR #24 / #65 D1 Read Budget Optimization):
 - **Analytics D1 Read Reduction (`a72d600`, `functions/api/analytics/live/*`, `AnalyticsPreviewPage.tsx`, `workers/analyticsAggregator.ts`)**:
   - Updated live analytics readers (`/api/analytics/live/health`, `/insights`, `/rebuild`, `/summary`) to query `received_at` directly on `idx_android_events_received_at` instead of non-indexable `COALESCE(received_at, timestamp_utc)` scans, and routed `/api/analytics/live/summary` today totals through `android_live_minute` / `android_live_presence` rollups.
   - Raised `ANALYTICS_KV` TTL for Android summary readers (`ANDROID_ANALYTICS_TTL`) from `60s` to `300s` (`functions/_shared/analyticsCache.ts`) and ensured `AnalyticsPreviewPage` auto-refresh respects KV cache (bypassing cache only on explicit manual refresh).
@@ -170,7 +178,7 @@ The legacy prototype landing UI (`src/App.tsx`, `src/styles.css`) has been perma
   - `/api/ai-judge/classify`, `/api/ai-judge/run/start`, `/api/ai-judge/run/stop`, `/api/ai-judge/run/progress`: Autonomous multimodal evaluation loop.
 
 ### B. Cloudflare D1 Database & Migrations (`d1/migrations/`)
-The database `meme-capsule-db` (SQLite at the edge) operates under additive migrations through `033` (`d1/migrations/000_complete_setup.sql` through `033_bot_schedules_and_rolling_batches.sql`):
+The database `meme-capsule-db` (SQLite at the edge) operates under additive migrations through `034` (`d1/migrations/000_complete_setup.sql` through `034_optimization_indexes.sql`):
 1. `000_complete_setup.sql`: Core schema initialization.
 2. `002_analytics.sql`: Event tracking, interactions, and ranking tables.
 3. `003_categorisation.sql`: Multi-judge accounts and editorial taxonomy.
@@ -196,6 +204,7 @@ The database `meme-capsule-db` (SQLite at the edge) operates under additive migr
 23. `029_corpus_restructure.sql`: Enforces the 5-state mutually exclusive corpus (`corpus_status`: `draft`, `archive`, `active`, `conflict`, `excluded`), `content_hash`, 7-day exclusion purge fields, `meme_state_log`, `meme_purge_log`, `corpus_maintenance_runs`, and `curation_legacy_later_votes`.
 24. `030_notification_delivery_content_snapshots.sql`: Snapshots exact `selected_title` and `selected_body` onto `notification_delivery_runs`.
 25. `031_gdrive_autonomy_and_notifications.sql`, `032_drive_multi_folder_and_dedup.sql`, & `033_bot_schedules_and_rolling_batches.sql`: Autonomous Google Drive config/multi-folder ledger/admin notifications, `bot_schedules` leases/countdowns, rolling `1,000`-meme `ingestion_batches`, and D1 free-tier read-optimization indexes.
+26. `034_optimization_indexes.sql`: Additive partial and covering indexes (`idx_memes_storage_path`, `idx_memes_is_nsfw`, `idx_memes_delivery_random`, `idx_curation_user_status_meme`, `idx_curation_meme_user_status`) eliminating full-table scans on `sync-r2`, Admin NSFW counts, consolidated judge tallies, and `TEMP B-TREE` sorts on `/api/random-meme`.
 
 ### C. Cloudflare R2 Media Storage
 - Bucket `memes` configured with public access enabled.

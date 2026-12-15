@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-15
+
+- **Cloudflare Free-Tier Optimization Rollout (`OPT-01..OPT-09`, Migration `034_optimization_indexes.sql`, Audit `v1.2.0`)**:
+  - **Migration `034`**: Added 5 additive partial/covering indexes live (`idx_memes_storage_path`, `idx_memes_is_nsfw`, `idx_memes_delivery_random`, `idx_curation_user_status_meme`, `idx_curation_meme_user_status`) with **100% live data preservation parity** (`3,201` memes, all judge curation histories, `573` historical `judge5` rows, and `22` `meme_force_removals` retained).
+  - **Analytics KV & Polling (`OPT-01`, `OPT-05`)**: Replaced per-request KV writes with isolate-memory token buckets (`functions/_shared/rateLimitMemory.ts`), derived `/api/analytics/live/health` counts from D1 `android_live_minute`, switched cache busting to O(1) `analytics:epoch`, skipped idle `analyticsAggregator` busts, raised live KV TTL (`3s -> 15s`), and updated `AnalyticsPreviewPage.tsx` to `30s` cached polling.
+  - **Corpus & Curation Caching (`OPT-02`, `OPT-03`)**: Consolidated `getCorpusSummary()`, added O(1) `corpus:epoch:v1` read-through KV caching (`functions/_shared/corpusCache.ts`) across Admin/SuperAdmin summaries, `/api/curate/stats`, and `/api/curate/batches` (invalidated atomically on every vote/intake/purge/sync; verified `52ms` warm vs `1,547ms` cold), fixed `/api/admin/memes` `?stats=0`, and skipped summary recounts during passive Admin Vault paging.
+  - **Incremental `sync-r2` & Zero-R2-GET Drive Intake (`OPT-06`, `OPT-07`)**: Replaced non-dry-run `sync-r2.ts` full-table path scans with chunked indexed `IN (...)` lookups (`2` rows read for empty slices); extracted `verifyMediaBytes()` (`preverifiedBytes` internal fast-path eliminating R2 `GET` after R2 `PUT` in `drive-bridge.ts` & `gdrivePipeline.ts`); upgraded `scripts/apps-script/meme-capsule-drive-sync.gs` with Drive REST v3 `md5Checksum` + >512KiB `SHA-256` prechecks and `DriveApp` fallback.
+  - **Public Delivery & Worker Cron Efficiency (`OPT-04`, `OPT-08`, `OPT-09`)**: Eliminated `TEMP B-TREE` sort on `getRandomMeme()` via `m.is_nsfw = 0` (`2` rows read, `0.80ms`); added KV cache + edge `W/`-compatible `ETag`/`304` on `/api/catalog` (`62ms`) + KV cache on `getDailyMeme()` (`82ms` warm); staged `notificationScheduler.ts` on `*/5 * * * *` with `-4..0` catch-up window + KV `notif:schedules:v1` cache (`wrangler.notifications.toml`) and retired redundant `wrangler.drive.toml` cron trigger.
+
 ## 2026-12-13
 
 - **Cloudflare Free-Tier Audit & Explicit-Approval Optimization Registry**: Added [`docs/CLOUDFLARE_RESOURCE_AUDIT.md`](./CLOUDFLARE_RESOURCE_AUDIT.md) (`v1.1.0`) measuring live D1 row reads/writes and worker/KV hotspots, and [`docs/OPTIMIZATION_PROPOSALS.md`](./OPTIMIZATION_PROPOSALS.md) (`v1.0.0`, `OPT-01`..`OPT-09` awaiting owner review/approval), plus added permanent resource-efficiency and audit rules to `AGENT_RULES.md` and `docs/AGENT_RULES.md`.

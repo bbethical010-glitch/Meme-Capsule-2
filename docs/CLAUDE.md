@@ -34,7 +34,7 @@ This file provides guidance to Claude Code when working with code in this reposi
 ### Tech Stack
 - **Frontend / Internal Workbenches**: React 19, TypeScript, Vite 6
 - **Serverless API**: Cloudflare Pages Functions (`functions/api/`, `functions/reports.ts`) + Standalone Cron Workers (`workers/`)
-- **Database**: Cloudflare D1 (SQLite) with additive migrations through `033` (`000_complete_setup.sql` through `033_bot_schedules_and_rolling_batches.sql`), covering 5-state corpus exclusivity (`corpus.ts`), single-AI-Judge curation (`ai-judge`), Android analytics, notification schedules/rotations, and Drive/bot schedules
+- **Database**: Cloudflare D1 (SQLite) with additive migrations through `034` (`000_complete_setup.sql` through `034_optimization_indexes.sql`), covering 5-state corpus exclusivity (`corpus.ts`), single-AI-Judge curation (`ai-judge`), Android analytics, notification schedules/rotations, Drive/bot schedules, and `v1.2.0` free-tier covering/partial query indexes
 - **Object Storage**: Cloudflare R2 bucket (`memes`, bound as `MEMES_BUCKET`)
 - **Styling**: Neo-Brutalist Vanilla CSS (`curate.css`, `admin.css`, `cat.css`, `aiJudge.css`)
 
@@ -43,13 +43,13 @@ This file provides guidance to Claude Code when working with code in this reposi
 - `functions/`: Cloudflare Pages Functions API endpoints
   - `functions/api/`: Public delivery (`random-meme.ts`, `daily-meme.ts`, `like.ts`, `contact.ts`) and Admin APIs
   - `functions/_shared/`: Native D1/R2 database helpers (`d1r2.ts`), auth (`auth.ts`, `catAuth.ts`), and types
-- `d1/`: D1 schema definitions and migrations (`000` through `033`)
+- `d1/`: D1 schema definitions and migrations (`000` through `034`)
 - `docs/`: Comprehensive project documentation
 - `public/`: Static web assets and manifest
 
 ## Development Rules
 - Follow all permanent instructions in [`AGENT_RULES.md`](./AGENT_RULES.md).
-- Do not modify past database migrations (`000_complete_setup.sql` through `033_bot_schedules_and_rolling_batches.sql`).
+- Do not modify past database migrations (`000_complete_setup.sql` through `034_optimization_indexes.sql`).
 - Multi-bot automation state (`drive_collector` / `ai_curator`) is persisted in D1 `bot_schedules` + `ANALYTICS_KV` (`automation:pause_state_v1`) and toggled via Admin Console; keep bots paused in live D1 by default unless testing/resumed, and use `AUTOMATIONS_PAUSED = "true"` only as an optional emergency env kill-switch.
 - Configure the server-side `ANALYTICS_APP_TOKEN` before enabling Android analytics ingestion.
 - Always verify changes with `npm run build` and `npm test` before considering any task complete.

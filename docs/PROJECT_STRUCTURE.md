@@ -1585,7 +1585,8 @@ meme application/
 │   │   ├── 030_notification_delivery_content_snapshots.sql
 │   │   ├── 031_gdrive_autonomy_and_notifications.sql
 │   │   ├── 032_drive_multi_folder_and_dedup.sql
-│   │   └── 033_bot_schedules_and_rolling_batches.sql
+│   │   ├── 033_bot_schedules_and_rolling_batches.sql
+│   │   └── 034_optimization_indexes.sql
 │   ├── schema.sql                                    # SQLite schema for meme metadata
 │   └── seed.sql
 ├── docs                                              # Dedicated project documentation folder
@@ -1637,6 +1638,7 @@ meme application/
 │   │   ├── catAuth.ts
 │   │   ├── catConsensus.ts
 │   │   ├── corpus.ts
+│   │   ├── corpusCache.ts
 │   │   ├── crypto.ts
 │   │   ├── curateDb.ts
 │   │   ├── curationConsensus.ts
@@ -1653,6 +1655,7 @@ meme application/
 │   │   ├── intake.ts
 │   │   ├── liveAnalytics.ts
 │   │   ├── pages.ts                                  # Cloudflare Pages type definitions
+│   │   ├── rateLimitMemory.ts
 │   │   └── rollingBatch.ts
 │   ├── api                                           # API route handlers
 │   │   ├── admin                                     # Admin dashboard

@@ -1,9 +1,9 @@
 # Cloudflare Free-Tier & Pipeline Optimization Proposals
 
-> **Version:** `1.0.0`  
-> **Prepared:** `2026-12-13` (UTC)  
-> **Status:** **`PROPOSED — AWAITING OWNER REVIEW & APPROVAL`**  
-> **Scope Rule:** **NONE** of the behavioral changes, caching trade-offs, external-service refactors, or column/table removals below have been applied yet. Confirmed bug fixes (pause/resume controls, rolling batch status accuracy, schedule isolation, `.webp`-in-`.jpg` normalization) are handled separately so existing features stay 100% intact.
+> **Version:** `1.1.0`  
+> **Prepared / Updated:** `2026-12-15` (UTC)  
+> **Status:** **`IMPLEMENTED ON PAGES & D1 (v1.2.0) — STANDALONE WORKERS & APPS SCRIPT READY FOR DEPLOY`**  
+> **Scope Rule:** All approved optimizations (`OPT-01`..`OPT-08`, plus `OPT-09` cron retirement) have been implemented with **100% zero-data-loss parity** verified against the pre-optimization live D1 snapshot (`3,201` memes, all judge curation histories, `573` historical `judge5` rows, and `22` `meme_force_removals` rows preserved intact). See [`CLOUDFLARE_RESOURCE_AUDIT.md`](./CLOUDFLARE_RESOURCE_AUDIT.md) Section 9 for measured post-deploy numbers.
 
 ---
 
@@ -161,5 +161,10 @@
 
 ---
 
-## Next Step
-Please review **OPT-01 through OPT-09** above and reply with which items (e.g., *"Approve OPT-01..OPT-07 and judge5/22-ghost cleanup in OPT-09, hold OPT-08"*) you approve for implementation. No listed optimization or cleanup will be applied until you confirm.
+## Next Step (Implementation Status as of `2026-12-15`)
+- **Implemented & Verified Live on Pages + D1 (`v1.2.0`):** Migration [`034_optimization_indexes.sql`](../d1/migrations/034_optimization_indexes.sql), `OPT-01`, `OPT-02`, `OPT-03`, `OPT-05`, `OPT-06` (`preverifiedBytes`), `OPT-07`, and `OPT-08` (backend delivery index + `ETag` `304` + daily cache).
+- **Staged in Repo for Manual Deploy (`OPT-04`, `OPT-06` Apps Script, `OPT-09` Worker Cron):**
+  - Deploy `workers/notificationScheduler.ts` (`workers/wrangler.notifications.toml` with `ANALYTICS_KV` + `*/5 * * * *`) and `workers/analyticsAggregator.ts`.
+  - Remove/disable cron trigger on `meme-capsule-drive-automation` (`workers/wrangler.drive.toml`).
+  - Paste updated [`scripts/apps-script/meme-capsule-drive-sync.gs`](../scripts/apps-script/meme-capsule-drive-sync.gs) in `script.google.com`.
+- **Preservation Decisions (`OPT-09`):** Historical `judge5` (`573` rows) and `meme_force_removals` (`22` rows) were intentionally **retained** per owner data-preservation instructions.
