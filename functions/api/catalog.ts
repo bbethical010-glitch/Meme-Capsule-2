@@ -4,6 +4,7 @@
  */
 import type { PagesFunction } from "../_shared/pages";
 import { json, type Env, handleD1Error } from "../_shared/d1r2";
+import { readThroughCorpusCache } from "../_shared/corpusCache";
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -38,30 +39,67 @@ export const onRequestOptions: PagesFunction<Env> = async () => {
   });
 };
 
-export const onRequestGet: PagesFunction<Env> = async ({ env }) => {
+async function computeCatalogEtag(memes: Array<{ id: string; uploaded_at: string | null }>): Promise<string> {
+  const fingerprint = memes.map((m) => `${m.id}:${m.uploaded_at || ""}`).join("|");
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(fingerprint));
+  const hex = Array.from(new Uint8Array(digest))
+    .slice(0, 8)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return `"cat-${memes.length}-${hex}"`;
+}
+
+export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   try {
-    const result = await env.DB.prepare(`
-      SELECT
-        m.id,
-        m.image_url,
-        m.storage_path,
-        m.title,
-        m.category,
-        m.rarity,
-        m.uploaded_at
-      FROM memes m
-      INNER JOIN meme_curation_final f ON m.id = f.meme_id
-      WHERE m.corpus_status = 'active'
-        AND f.corpus_status = 'keep'
-      ORDER BY m.uploaded_at DESC
-    `).all<CatalogRow>();
+    const url = new URL(request.url);
+    const fresh = url.searchParams.get("fresh") === "1" || url.searchParams.get("fresh") === "true";
 
-    const memes = (result.results || []).map((row) => ({
-      ...row,
-      image_url: row.image_url || (row.storage_path ? publicUrl(env, row.storage_path) : null),
-    }));
+    const cached = await readThroughCorpusCache(env, "public:catalog:v1", 300, fresh, async () => {
+      const result = await env.DB.prepare(`
+        SELECT
+          m.id,
+          m.image_url,
+          m.storage_path,
+          m.title,
+          m.category,
+          m.rarity,
+          m.uploaded_at
+        FROM memes m
+        INNER JOIN meme_curation_final f ON m.id = f.meme_id
+        WHERE m.corpus_status = 'active'
+          AND f.corpus_status = 'keep'
+        ORDER BY m.uploaded_at DESC
+      `).all<CatalogRow>();
 
-    return json({ memes, total: memes.length }, { headers: CACHE_HEADERS });
+      const memes = (result.results || []).map((row) => ({
+        ...row,
+        image_url: row.image_url || (row.storage_path ? publicUrl(env, row.storage_path) : null),
+      }));
+      const etag = await computeCatalogEtag(memes);
+      return { memes, total: memes.length, etag };
+    });
+
+    const ifNoneMatch = request.headers.get("If-None-Match");
+    if (
+      ifNoneMatch &&
+      ifNoneMatch
+        .split(",")
+        .map((tag) => tag.trim().replace(/^W\//i, ""))
+        .includes(cached.etag)
+    ) {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ...CACHE_HEADERS,
+          ETag: cached.etag,
+        },
+      });
+    }
+
+    return json(
+      { memes: cached.memes, total: cached.total },
+      { headers: { ...CACHE_HEADERS, ETag: cached.etag } }
+    );
   } catch (error) {
     return handleD1Error(error, "Failed to load meme catalog");
   }

@@ -6,7 +6,7 @@ export function useCorpusSummary(authToken?: string) {
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchSummary = useCallback(async () => {
+  const fetchSummary = useCallback(async (fresh = false) => {
     try {
       setLoading(true);
       setError(null);
@@ -23,7 +23,8 @@ export function useCorpusSummary(authToken?: string) {
         headers["X-Admin-Token"] = cleanToken;
       }
 
-      const res = await fetch("/api/admin/corpus/summary", {
+      const endpoint = fresh ? "/api/admin/corpus/summary?fresh=1" : "/api/admin/corpus/summary";
+      const res = await fetch(endpoint, {
         headers,
         cache: "no-store",
         credentials: "same-origin"
@@ -44,7 +45,7 @@ export function useCorpusSummary(authToken?: string) {
   }, [authToken]);
 
   useEffect(() => {
-    fetchSummary();
+    fetchSummary(false);
   }, [fetchSummary]);
 
   return { summary, loading, error, refresh: fetchSummary };

@@ -1078,9 +1078,12 @@ export async function runAutonomousDrivePulse(
               touchedBatchIds.add(activeBatchId);
               tempR2Path = `ingestion/${activeBatchId}/${sha256.slice(0, 16)}-${r2SafeFilename}`;
 
-              await env.MEMES_BUCKET.put(tempR2Path, bytes, {
+              const putObj = await env.MEMES_BUCKET.put(tempR2Path, bytes, {
                 httpMetadata: { contentType: sniffedMime },
               });
+              if (putObj === null || (putObj && typeof putObj.size === "number" && putObj.size !== bytes.byteLength)) {
+                throw new Error(`R2 upload integrity mismatch for ${tempR2Path}`);
+              }
 
               const titleBase = file.name.replace(/\.[^.]+$/, "").replace(/[-_]+/g, " ").trim() || "Drive Meme";
               const titleWithCode = shortcode && !titleBase.includes(shortcode)
@@ -1094,6 +1097,7 @@ export async function runAutonomousDrivePulse(
                 originalFilename: originalSafeName,
                 title: titleWithCode.slice(0, 140),
                 clientHash: sha256,
+                preverifiedBytes: bytes,
                 actor: "drive-automation-bot",
                 idempotencyKey: `gdrive-${file.id}`,
                 initialJobState: "queued",

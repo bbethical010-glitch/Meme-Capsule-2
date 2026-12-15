@@ -17,6 +17,7 @@ import {
   type IngestionBatchRow
 } from "../../../_shared/ingestion";
 import { ensureRollingBatchSchema } from "../../../_shared/rollingBatch";
+import { invalidateCorpusCaches } from "../../../_shared/corpusCache";
 
 type BatchItemInput = {
   idempotency_key?: string;
@@ -449,6 +450,7 @@ export const onRequestDelete: PagesFunction<Env> = async ({ request, env }) => {
     await env.DB.prepare("DELETE FROM ingestion_ai_evaluations WHERE job_id IN (SELECT job_id FROM ingestion_jobs WHERE batch_id NOT IN (SELECT id FROM ingestion_batches))").run().catch(() => undefined);
     await env.DB.prepare("DELETE FROM ingestion_jobs WHERE batch_id NOT IN (SELECT id FROM ingestion_batches)").run().catch(() => undefined);
 
+    await invalidateCorpusCaches(env);
     return json({
       success: true,
       deleted_batch_id: "all_stale",
@@ -485,6 +487,7 @@ export const onRequestDelete: PagesFunction<Env> = async ({ request, env }) => {
   await env.DB.prepare("DELETE FROM ingestion_ai_evaluations WHERE job_id IN (SELECT job_id FROM ingestion_jobs WHERE batch_id = ?)").bind(batchId).run().catch(() => undefined);
   await env.DB.prepare("DELETE FROM ingestion_jobs WHERE batch_id = ?").bind(batchId).run().catch(() => undefined);
   await env.DB.prepare("DELETE FROM ingestion_batches WHERE id = ?").bind(batchId).run();
+  await invalidateCorpusCaches(env);
 
   return json({
     success: true,

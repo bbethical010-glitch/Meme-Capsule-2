@@ -10,6 +10,7 @@ import type { PagesFunction } from "../../_shared/pages";
 import { json, type Env } from "../../_shared/d1r2";
 import { validateSession } from "../../_shared/catAuth";
 import { hasIngestionSchema } from "../../_shared/ingestion";
+import { invalidateCorpusCaches } from "../../_shared/corpusCache";
 
 export type FailureCategory =
   | "ai_evaluation"
@@ -212,9 +213,14 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
             WHERE meme_id = ? AND judge_key = 'judge4' AND state = 'failed'
           `).bind(now, memeId).run();
 
+      const retriedCount = Number(res.meta?.changes || 0);
+      if (retriedCount > 0) {
+        await invalidateCorpusCaches(env);
+      }
+
       return json({
         success: true,
-        retried: Number(res.meta?.changes || 0),
+        retried: retriedCount,
       });
     }
 
@@ -235,9 +241,14 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
             WHERE judge_key = 'judge4' AND state = 'failed'
           `).bind(now).run();
 
+      const retriedCount = Number(res.meta?.changes || 0);
+      if (retriedCount > 0) {
+        await invalidateCorpusCaches(env);
+      }
+
       return json({
         success: true,
-        retried: Number(res.meta?.changes || 0),
+        retried: retriedCount,
       });
     }
 

@@ -1,5 +1,6 @@
 import type { Env } from "./d1r2";
 import { toPublicUrl } from "./ingestion";
+import { invalidateCorpusCaches } from "./corpusCache";
 
 export const ALLOWED_MEDIA: Record<string, string> = {
   ".jpg": "image/jpeg",
@@ -24,6 +25,7 @@ export type IntakeSource = "admin_upload" | "r2_sync" | "legacy" | "google_drive
 export interface VerifyObjectOptions {
   declaredName?: string;
   clientHash?: string;
+  checksPrefix?: string[];
 }
 
 export interface VerificationResult {
@@ -44,6 +46,12 @@ export interface IntakeOptions {
   originalFilename?: string;
   title?: string;
   clientHash?: string;
+  /**
+   * Internal-only fast path for trusted backend callers that just held and wrote
+   * the exact uploaded bytes to R2 (saves 1 redundant R2 Class B GET per upload).
+   * Must NEVER be populated from unverified external request bodies.
+   */
+  preverifiedBytes?: Uint8Array;
   actor: string;
   idempotencyKey?: string;
   initialJobState?: "queued" | "human_ready";
@@ -145,30 +153,18 @@ export async function computeSha256(bytes: Uint8Array): Promise<string> {
 }
 
 /**
- * Reads R2 object, runs magic-byte sniff, computes streaming SHA-256,
- * and validates constraints.
+ * Runs size, extension, magic-byte sniff, SHA-256, duplicate, and purge checks
+ * against in-memory media bytes without re-reading R2.
  */
-export async function verifyObject(
+export async function verifyMediaBytes(
   env: Env,
   storagePath: string,
+  bytes: Uint8Array,
   options: VerifyObjectOptions = {}
 ): Promise<VerificationResult> {
   const cleanPath = storagePath.replace(/^\/+/, "");
-  const obj = await env.MEMES_BUCKET.get(cleanPath);
-
-  if (!obj) {
-    return {
-      ok: false,
-      sniffedMime: null,
-      sizeBytes: 0,
-      sha256: "",
-      checks: ["r2_exists:fail"],
-      rejectReason: "object_not_found"
-    };
-  }
-
-  const size = obj.size;
-  const checks: string[] = ["r2_exists:pass"];
+  const size = bytes.byteLength;
+  const checks: string[] = [...(options.checksPrefix || ["bytes_provided:pass"])];
 
   // 1. Size check
   if (size === 0) {
@@ -192,10 +188,6 @@ export async function verifyObject(
     };
   }
   checks.push("size_valid:pass");
-
-  // Read full body into memory (within 20MB limit)
-  const arrayBuffer = await obj.arrayBuffer();
-  const bytes = new Uint8Array(arrayBuffer);
 
   // 2. Extension check
   const dotIndex = cleanPath.lastIndexOf(".");
@@ -309,6 +301,61 @@ export async function verifyObject(
 }
 
 /**
+ * Reads R2 object, runs magic-byte sniff, computes streaming SHA-256,
+ * and validates constraints.
+ */
+export async function verifyObject(
+  env: Env,
+  storagePath: string,
+  options: VerifyObjectOptions = {}
+): Promise<VerificationResult> {
+  const cleanPath = storagePath.replace(/^\/+/, "");
+  const obj = await env.MEMES_BUCKET.get(cleanPath);
+
+  if (!obj) {
+    return {
+      ok: false,
+      sniffedMime: null,
+      sizeBytes: 0,
+      sha256: "",
+      checks: ["r2_exists:fail"],
+      rejectReason: "object_not_found"
+    };
+  }
+
+  const size = obj.size;
+  const checks: string[] = ["r2_exists:pass"];
+
+  if (size === 0) {
+    return {
+      ok: false,
+      sniffedMime: null,
+      sizeBytes: 0,
+      sha256: "",
+      checks: [...checks, "size_nonzero:fail"],
+      rejectReason: "size_zero"
+    };
+  }
+  if (size > MAX_BYTES) {
+    return {
+      ok: false,
+      sniffedMime: null,
+      sizeBytes: size,
+      sha256: "",
+      checks: [...checks, "size_max:fail"],
+      rejectReason: "size_exceeded"
+    };
+  }
+
+  const arrayBuffer = await obj.arrayBuffer();
+  const bytes = new Uint8Array(arrayBuffer);
+  return verifyMediaBytes(env, cleanPath, bytes, {
+    ...options,
+    checksPrefix: checks,
+  });
+}
+
+/**
  * Unified server-side intake pipeline.
  * The ONLY function authorized to insert into `memes`.
  * Guarantees Path Equivalence Invariant across all entry routes.
@@ -332,10 +379,15 @@ export async function intakeMeme(
     };
   }
 
-  // Verify the physical R2 object
-  const verification = await verifyObject(env, cleanPath, {
-    clientHash: options.clientHash
-  });
+  // Verify the media bytes (using caller-held buffer when already put to R2)
+  const verification = options.preverifiedBytes
+    ? await verifyMediaBytes(env, cleanPath, options.preverifiedBytes, {
+        clientHash: options.clientHash,
+        checksPrefix: ["r2_exists:put_verified"],
+      })
+    : await verifyObject(env, cleanPath, {
+        clientHash: options.clientHash,
+      });
 
   const nowIso = new Date().toISOString();
   const filename = options.originalFilename || cleanPath.split("/").pop() || "meme-file";
@@ -496,6 +548,7 @@ export async function intakeMeme(
   );
 
   await env.DB.batch(stmts);
+  await invalidateCorpusCaches(env);
 
   return {
     ok: true,

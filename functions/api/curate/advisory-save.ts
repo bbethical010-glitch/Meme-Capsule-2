@@ -12,6 +12,7 @@ import { json, type Env } from "../../_shared/d1r2";
 import { validateSession } from "../../_shared/catAuth";
 import { refreshBatchStatus } from "../../_shared/ingestion";
 import { transitionMeme } from "../../_shared/corpus";
+import { invalidateCorpusCaches } from "../../_shared/corpusCache";
 
 interface AdvisorySavePayload {
   meme_id: string;
@@ -127,6 +128,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         ).run();
       }
 
+      await invalidateCorpusCaches(env);
       return json({
         success: true,
         meme_id: actualMemeId,
@@ -314,6 +316,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       }
     }
 
+    await invalidateCorpusCaches(env);
     return json({
       success: true,
       meme_id: actualMemeId,

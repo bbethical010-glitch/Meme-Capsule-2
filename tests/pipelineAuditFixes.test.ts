@@ -176,10 +176,28 @@ function createMockDb(initial: {
         meta: { changes: 0 }
       };
     }
+    if (sql.startsWith("SELECT storage_path FROM memes WHERE storage_path IN (")) {
+      const targetSet = new Set(params.map(String));
+      return {
+        results: state.memes
+          .filter((m) => m.storage_path && targetSet.has(m.storage_path))
+          .map((m) => ({ storage_path: m.storage_path })),
+        meta: { changes: 0 }
+      };
+    }
     if (sql === "SELECT storage_path FROM ingestion_jobs WHERE storage_path IS NOT NULL AND reject_reason IS NOT NULL") {
       return {
         results: state.ingestion_jobs
           .filter((j) => j.storage_path && j.reject_reason)
+          .map((j) => ({ storage_path: j.storage_path })),
+        meta: { changes: 0 }
+      };
+    }
+    if (sql.startsWith("SELECT storage_path FROM ingestion_jobs WHERE storage_path IN (") && sql.includes("reject_reason IS NOT NULL")) {
+      const targetSet = new Set(params.map(String));
+      return {
+        results: state.ingestion_jobs
+          .filter((j) => j.storage_path && j.reject_reason && targetSet.has(j.storage_path))
           .map((j) => ({ storage_path: j.storage_path })),
         meta: { changes: 0 }
       };
@@ -593,7 +611,7 @@ describe("R2 Sync, Force Remove, AI Judge Queue & Blocked Jobs Fixes", () => {
     bucket.put("active-decks/shard-0.json", new TextEncoder().encode("{}"));
     bucket.put("legacy/unverified-draft-1.png", makeUniquePng(902));
 
-    const { db, state } = createMockDb({
+    const { db, state, recordedQueries } = createMockDb({
       memes: [
         {
           id: "legacy-draft-1",
@@ -604,12 +622,22 @@ describe("R2 Sync, Force Remove, AI Judge Queue & Blocked Jobs Fixes", () => {
           is_active: 0,
           content_hash: null,
           uploaded_at: "2026-01-01T00:00:00Z"
+        },
+        {
+          id: "existing-leading-slash",
+          title: "Existing Leading Slash",
+          storage_path: "/wrangler-batch/meme-01.png",
+          corpus_status: "archive",
+          status: "archived",
+          is_active: 0,
+          content_hash: "already-hashed-01",
+          uploaded_at: "2026-01-01T00:00:00Z"
         }
       ]
     });
     const env = { DB: db, MEMES_BUCKET: bucket as unknown as R2Bucket, ADMIN_API_TOKEN: "secret-admin" } as Env;
 
-    // First check dry_run sees 15 unindexed memes (skipping notification-content/ and active-decks/) and 1 unverified draft
+    // First check dry_run sees 14 unindexed memes (meme-01 already matched via leading-/ normalization) and 1 unverified draft
     const dryRes = await syncR2Post({
       request: new Request("https://example.test/api/admin/sync-r2", {
         method: "POST",
@@ -619,11 +647,14 @@ describe("R2 Sync, Force Remove, AI Judge Queue & Blocked Jobs Fixes", () => {
       env
     } as any);
     const dryJson = (await dryRes.json()) as any;
-    expect(dryJson.added).toBe(15);
+    expect(dryJson.added).toBe(14);
     expect(dryJson.unverified_drafts_remaining).toBe(1);
     expect(dryJson.has_more).toBe(false);
 
-    // Execute full cursor/phase sync loop (MAX_INTAKE_PER_CALL = 12 means pass 1 indexes 12, pass 2 indexes remaining 3 + enters verify_drafts, pass 3 verifies legacy-draft-1)
+    // Clear query log after dry_run so we can prove phase === 'r2' uses targeted IN lookups only
+    recordedQueries.length = 0;
+
+    // Execute full cursor/phase sync loop (MAX_INTAKE_PER_CALL = 6 means incremental chunks with IN lookups)
     let phase: "r2" | "verify_drafts" = "r2";
     let startAfter: string | null = null;
     let totalAdded = 0;
@@ -649,12 +680,15 @@ describe("R2 Sync, Force Remove, AI Judge Queue & Blocked Jobs Fixes", () => {
       startAfter = jsonBody.next_start_after;
     }
 
-    expect(totalAdded).toBe(15);
+    expect(totalAdded).toBe(14);
     expect(totalDraftsVerified).toBe(1);
     expect(state.memes.length).toBe(16);
     expect(state.memes.every((m) => Boolean(m.content_hash))).toBe(true);
     expect(state.memes.some((m) => m.storage_path?.startsWith("notification-content/"))).toBe(false);
     expect(state.memes.some((m) => m.storage_path?.startsWith("active-decks/"))).toBe(false);
+    // Incremental phase === 'r2' must NOT run full-table storage_path scans
+    expect(recordedQueries.some((q) => q.sql === "SELECT storage_path FROM memes WHERE storage_path IS NOT NULL")).toBe(false);
+    expect(recordedQueries.some((q) => q.sql.startsWith("SELECT storage_path FROM memes WHERE storage_path IN ("))).toBe(true);
   });
 
   it("curate/next serves verified corpus_status='draft' memes regardless of legacy m.status and reports unverified_drafts", async () => {

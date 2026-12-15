@@ -11,5 +11,7 @@ database_id = "64e2bb16-1557-4d53-8e6b-5197c8636d09"
 binding = "MEMES_BUCKET"
 bucket_name = "memes"
 
-[triggers]
-crons = ["*/10 * * * *"]
+# OPT-09: Retired redundant 10-minute Drive cron trigger.
+# Active Drive collection runs cleanly via Apps Script -> /api/admin/ingestion/drive-bridge.
+# [triggers]
+# crons = ["*/10 * * * *"]

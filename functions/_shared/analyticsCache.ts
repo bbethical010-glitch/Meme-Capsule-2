@@ -31,6 +31,7 @@ export const ANDROID_ANALYTICS_TTL = 300;
 // ────────────────────────────────────────────────────────────
 
 export const CACHE_PREFIX = "analytics:";
+export const ANALYTICS_EPOCH_KEY = `${CACHE_PREFIX}epoch`;
 
 export const overviewCacheKey = (): string =>
   `${CACHE_PREFIX}overview`;
@@ -65,16 +66,25 @@ export const getCached = async <T>(
   key: string
 ): Promise<T | null> => {
   try {
-    const raw = await kv.get(key, "text");
+    const [raw, epochRaw] = await Promise.all([
+      kv.get(key, "text"),
+      kv.get(ANALYTICS_EPOCH_KEY, "text").catch(() => null),
+    ]);
     if (!raw) return null;
-    return JSON.parse(raw) as T;
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object" && "__analyticsEpoch" in parsed) {
+      const envelope = parsed as { __analyticsEpoch: string; data: T };
+      if (envelope.__analyticsEpoch !== (epochRaw || "0")) return null;
+      return envelope.data;
+    }
+    return parsed as T;
   } catch {
     return null;
   }
 };
 
 /**
- * Write a value to KV cache with a TTL in seconds.
+ * Write a value to KV cache tagged with current invalidation epoch.
  */
 export const setCache = async (
   kv: KVNamespace,
@@ -83,7 +93,8 @@ export const setCache = async (
   ttlSeconds: number
 ): Promise<void> => {
   try {
-    await kv.put(key, JSON.stringify(data), {
+    const epoch = (await kv.get(ANALYTICS_EPOCH_KEY, "text").catch(() => null)) || "0";
+    await kv.put(key, JSON.stringify({ __analyticsEpoch: epoch, data }), {
       expirationTtl: ttlSeconds
     });
   } catch {
@@ -93,37 +104,13 @@ export const setCache = async (
 };
 
 /**
- * Bust all cached keys matching a prefix.
- * KV doesn't support prefix deletion natively, so we delete known keys.
+ * Bust all analytics KV caches in O(1) with zero kv.list() or kv.delete() ops
+ * by advancing the single analytics epoch token.
  */
 export const bustAnalyticsCache = async (kv: KVNamespace): Promise<void> => {
-  const knownKeys = [
-    overviewCacheKey(),
-    insightsCacheKey(),
-    // Bust trend caches for common day ranges
-    trendsCacheKey(7),
-    trendsCacheKey(30),
-    trendsCacheKey(90)
-  ];
-
-  // Rankings cache has many permutations — list and delete
   try {
-    const listed = await kv.list({ prefix: `${CACHE_PREFIX}rankings:` });
-    for (const key of listed.keys) {
-      knownKeys.push(key.name);
-    }
+    await kv.put(ANALYTICS_EPOCH_KEY, `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
   } catch {
-    // Listing may fail on free tier — that's ok
+    // Non-fatal fallback: TTL expiration bounds cache lifetime cleanly
   }
-
-  try {
-    const listed = await kv.list({ prefix: `${CACHE_PREFIX}android:` });
-    for (const key of listed.keys) knownKeys.push(key.name);
-  } catch {
-    // Listing may fail on free tier; expiration still bounds stale data.
-  }
-
-  await Promise.allSettled(
-    knownKeys.map((key) => kv.delete(key))
-  );
 };

@@ -9,6 +9,7 @@ import {
 } from "../../_shared/d1r2";
 import { intakeMeme } from "../../_shared/intake";
 import { purgeMeme, getCorpusSummary } from "../../_shared/corpus";
+import { invalidateCorpusCaches } from "../../_shared/corpusCache";
 
 type SavePayload = {
   meme?: Partial<Meme>;
@@ -166,11 +167,14 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
 
-  // 1. Calculate corpus statistics using the canonical corpus summary
+  // 1. Calculate corpus statistics using the canonical corpus summary (skip when stats=0)
   let stats: { total: number; live_corpus?: number; purged?: number; active: number; drafts: number; archived: number; excluded: number; nsfw: number } | undefined;
-  if (isVaultQuery || url.searchParams.get("stats") === "1" || url.searchParams.get("stats") === "true") {
+  const statsParam = url.searchParams.get("stats");
+  const includeStats = statsParam !== "0" && (statsParam === "1" || statsParam === "true" || isVaultQuery);
+  const freshSummary = url.searchParams.get("fresh") === "1" || url.searchParams.get("fresh") === "true";
+  if (includeStats) {
     try {
-      const summary = await getCorpusSummary(env);
+      const summary = await getCorpusSummary(env, { fresh: freshSummary });
       let nsfw = 0;
       try {
         const nsfwRes = await env.DB.prepare("SELECT COUNT(*) as cnt FROM memes WHERE is_nsfw = 1").first<{ cnt: number }>();
@@ -343,6 +347,7 @@ export const onRequestPatch: PagesFunction<Env> = async ({ request, env }) => {
       return json({ error: "No meme was updated." }, { status: 404 });
     }
 
+    await invalidateCorpusCaches(env);
     return json({ meme: normalizeRow(env, results[0]) });
   } catch (error) {
     return json({ error: error instanceof Error ? error.message : "Unable to update meme." }, { status: 400 });

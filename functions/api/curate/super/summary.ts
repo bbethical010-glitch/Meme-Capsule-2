@@ -19,7 +19,9 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
       return json({ error: "Superadmin credentials required." }, { status: 401 });
     }
 
-    const summary = await getCorpusSummary(env);
+    const url = new URL(request.url);
+    const fresh = url.searchParams.get("fresh") === "1" || url.searchParams.get("fresh") === "true";
+    const summary = await getCorpusSummary(env, { fresh });
     return json(summary);
   } catch (err: unknown) {
     if (err instanceof Response) return err;

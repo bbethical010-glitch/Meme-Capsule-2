@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  getDailyMeme,
   getRandomMeme,
   handleD1Error,
   type D1MemeRow,
@@ -70,6 +71,8 @@ describe("random meme delivery", () => {
     expect(calls[0].sql).toContain("m.status = 'active'");
     expect(calls[0].sql).toContain("m.corpus_status = 'active'");
     expect(calls[0].sql).toContain("f.corpus_status = 'keep'");
+    expect(calls[0].sql).toContain("m.is_nsfw = 0");
+    expect(calls[0].sql).not.toContain("m.is_nsfw IS NULL");
     expect(calls[0].sql).toContain("LOWER(m.category) != 'archived'");
     expect(calls[0].sql).toContain("m.id NOT IN");
     expect(calls[0].sql).not.toMatch(/COUNT\s*\(|OFFSET/i);
@@ -149,5 +152,59 @@ describe("random meme delivery", () => {
     const response = handleD1Error(new Error("database unavailable"));
 
     expect(response.headers.get("Access-Control-Allow-Origin")).toBe("*");
+  });
+
+  it("caches /api/catalog and /api/daily-meme in KV and returns 304 Not Modified on matching ETag", async () => {
+    const { env, calls } = createEnv([memeRow]);
+    const kvStore = new Map<string, string>();
+    const kv = {
+      get: async (k: string) => kvStore.get(k) ?? null,
+      put: async (k: string, v: string) => {
+        kvStore.set(k, v);
+      },
+      delete: async (k: string) => {
+        kvStore.delete(k);
+      },
+      list: async () => ({ keys: [], list_complete: true, cacheStatus: null }),
+    } as unknown as KVNamespace;
+    const cachedEnv = { ...env, ANALYTICS_KV: kv };
+
+    // 1. Cold /api/catalog read populates KV and emits ETag
+    const res1 = await onRequestCatalogGet({
+      request: new Request("https://example.test/api/catalog"),
+      env: cachedEnv,
+      params: {},
+      data: {},
+      waitUntil: () => undefined,
+      next: async () => new Response(),
+    });
+    expect(res1.status).toBe(200);
+    const etag = res1.headers.get("ETag");
+    expect(etag).toMatch(/^"cat-1-[0-9a-f]{16}"$/);
+    expect(calls).toHaveLength(1);
+
+    // 2. Repeat request with matching If-None-Match gets 304 Not Modified with 0 D1 calls!
+    const res2 = await onRequestCatalogGet({
+      request: new Request("https://example.test/api/catalog", {
+        headers: { "If-None-Match": etag! },
+      }),
+      env: cachedEnv,
+      params: {},
+      data: {},
+      waitUntil: () => undefined,
+      next: async () => new Response(),
+    });
+    expect(res2.status).toBe(304);
+    expect(res2.headers.get("ETag")).toBe(etag);
+    expect(calls).toHaveLength(1);
+
+    // 3. Daily meme uses KV cache cleanly after cold DB read
+    const d1 = await getDailyMeme(cachedEnv);
+    expect(d1?.id).toBe("meme-keep-001");
+    expect(calls).toHaveLength(2);
+
+    const d2 = await getDailyMeme(cachedEnv);
+    expect(d2?.id).toBe("meme-keep-001");
+    expect(calls).toHaveLength(2);
   });
 });

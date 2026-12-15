@@ -15,6 +15,6 @@ export const cachedLive = async <T>(
     if (cached) return cached;
   }
   const value = await loader();
-  if (env.ANALYTICS_KV) await setCache(env.ANALYTICS_KV, androidAnalyticsCacheKey(`live:${name}`), value, 3);
+  if (env.ANALYTICS_KV) await setCache(env.ANALYTICS_KV, androidAnalyticsCacheKey(`live:${name}`), value, 15);
   return value;
 };

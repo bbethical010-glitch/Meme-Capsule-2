@@ -78,18 +78,63 @@ function callJsonApi_(cfg, path, method, body) {
   return { status: code, data: data };
 }
 
-function uploadFileBinary_(cfg, fileObj, parentFolderId) {
+function sha256Hex_(bytes) {
+  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes);
+  var out = "";
+  for (var i = 0; i < digest.length; i++) {
+    var b = (digest[i] + 256) % 256;
+    out += (b < 16 ? "0" : "") + b.toString(16);
+  }
+  return out;
+}
+
+function resolveFileObj_(entry) {
+  if (entry.file) return entry.file;
+  entry.file = DriveApp.getFileById(entry.drive_file_id);
+  return entry.file;
+}
+
+function uploadFileBinary_(cfg, fileObj, parentFolderId, optMd5) {
   var blob = fileObj.getBlob();
+  var fileBytes = blob.getBytes();
+  var sha256 = sha256Hex_(fileBytes);
+
+  // For files > 512 KiB, verify SHA-256 against Cloudflare BEFORE transmitting full multipart binary payload
+  if (fileBytes.length > 524288) {
+    var byteCheck = callJsonApi_(cfg, "/api/admin/ingestion/drive-bridge", "POST", {
+      action: "precheck",
+      candidates: [{
+        drive_file_id: fileObj.getId(),
+        parent_folder_id: parentFolderId,
+        file_name: fileObj.getName(),
+        md5_checksum: optMd5 || null,
+        sha256: sha256,
+        mime_type: blob.getContentType() || null,
+      }],
+    });
+    if (byteCheck.status === 200 && byteCheck.data && byteCheck.data.decisions && byteCheck.data.decisions[0]) {
+      var d0 = byteCheck.data.decisions[0];
+      if (d0.action === "skip_confirmed_dup") {
+        return { status: 200, data: { success: true, ok: false, duplicate: true, action: "move_skipped", reason: "duplicate" } };
+      }
+      if (d0.action === "recover_relocate" || d0.action === "already_relocated") {
+        return { status: 200, data: { success: true, ok: true, action: "move_uploaded" } };
+      }
+    }
+  }
+
   var boundary = "----MCBridge" + Utilities.getUuid().replace(/-/g, "");
   var fields = {
     action: "upload_one",
     drive_file_id: fileObj.getId(),
     parent_folder_id: parentFolderId,
     file_name: fileObj.getName(),
+    md5_checksum: optMd5 || "",
   };
 
   var prefix = "";
   for (var key in fields) {
+    if (!fields[key]) continue;
     prefix +=
       "--" + boundary + "\r\n" +
       'Content-Disposition: form-data; name="' + key + '"\r\n\r\n' +
@@ -103,7 +148,7 @@ function uploadFileBinary_(cfg, fileObj, parentFolderId) {
     "Content-Type: " + (blob.getContentType() || "application/octet-stream") + "\r\n\r\n";
 
   var payloadBytes = Utilities.newBlob(prefix).getBytes()
-    .concat(blob.getBytes())
+    .concat(fileBytes)
     .concat(Utilities.newBlob("\r\n--" + boundary + "--\r\n").getBytes());
 
   var res = UrlFetchApp.fetch(cfg.baseUrl + "/api/admin/ingestion/drive-bridge", {
@@ -137,7 +182,72 @@ function getOrCreateSubfolder_(parentFolder, name) {
   return parentFolder.createFolder(name);
 }
 
-function listPendingImages_(cfg, maxToCollect) {
+/**
+ * Fast Drive REST v3 listing (1 HTTP call per folder, returns md5Checksum with 0 file byte downloads).
+ * Falls back cleanly to DriveApp iterators if REST query fails for any permission/quota reason.
+ */
+function listPendingViaDriveRest_(cfg, maxToCollect) {
+  var oauthToken = ScriptApp.getOAuthToken();
+  var queue = cfg.folderIds.slice();
+  var queued = {};
+  for (var i = 0; i < queue.length; i++) queued[queue[i]] = true;
+
+  var seenFiles = {};
+  var candidates = [];
+
+  for (var idx = 0; idx < queue.length && candidates.length < maxToCollect; idx++) {
+    var folderId = queue[idx];
+    var pageToken = null;
+    do {
+      var q = "'" + folderId.replace(/'/g, "\\'") + "' in parents and trashed = false";
+      var url = "https://www.googleapis.com/drive/v3/files?q=" + encodeURIComponent(q) +
+        "&pageSize=100&supportsAllDrives=true&includeItemsFromAllDrives=true" +
+        "&fields=" + encodeURIComponent("nextPageToken,files(id,name,mimeType,md5Checksum,size)");
+      if (pageToken) {
+        url += "&pageToken=" + encodeURIComponent(pageToken);
+      }
+
+      var res = UrlFetchApp.fetch(url, {
+        method: "GET",
+        muteHttpExceptions: true,
+        headers: { Authorization: "Bearer " + oauthToken },
+      });
+      if (res.getResponseCode() !== 200) {
+        throw new Error("Drive REST v3 HTTP " + res.getResponseCode() + ": " + res.getContentText());
+      }
+      var body = JSON.parse(res.getContentText() || "{}");
+      var items = body.files || [];
+      for (var j = 0; j < items.length; j++) {
+        var f = items[j];
+        var mime = String(f.mimeType || "").toLowerCase();
+        if (mime === "application/vnd.google-apps.folder") {
+          if (cfg.scanSubfolders && idx === 0 && !isIgnoredSubfolder_(f.name, cfg) && !queued[f.id]) {
+            queued[f.id] = true;
+            queue.push(f.id);
+          }
+          continue;
+        }
+        if (mime.indexOf("image/") !== 0) continue;
+        if (seenFiles[f.id]) continue;
+        seenFiles[f.id] = true;
+        candidates.push({
+          file: null,
+          parentFolderId: folderId,
+          drive_file_id: f.id,
+          file_name: f.name,
+          mime_type: mime,
+          md5_checksum: f.md5Checksum || null,
+        });
+        if (candidates.length >= maxToCollect) break;
+      }
+      pageToken = body.nextPageToken || null;
+    } while (pageToken && candidates.length < maxToCollect);
+  }
+
+  return candidates;
+}
+
+function listPendingViaDriveApp_(cfg, maxToCollect) {
   var queue = cfg.folderIds.slice();
   var queued = {};
   for (var i = 0; i < queue.length; i++) queued[queue[i]] = true;
@@ -180,11 +290,21 @@ function listPendingImages_(cfg, maxToCollect) {
         drive_file_id: file.getId(),
         file_name: file.getName(),
         mime_type: mime,
+        md5_checksum: null,
       });
     }
   }
 
   return candidates;
+}
+
+function listPendingImages_(cfg, maxToCollect) {
+  try {
+    return listPendingViaDriveRest_(cfg, maxToCollect);
+  } catch (restErr) {
+    Logger.log("Drive REST v3 listing unavailable (" + restErr + "); falling back to DriveApp iterator.");
+    return listPendingViaDriveApp_(cfg, maxToCollect);
+  }
 }
 
 function triggerGitHubAiCurator_(cfg) {
@@ -296,7 +416,7 @@ function runDriveSyncPulse() {
     var uploadedFolder = getOrCreateSubfolder_(primaryFolder, cfg.uploadedName);
     var skippedFolder = getOrCreateSubfolder_(primaryFolder, cfg.skippedName);
 
-    // 3. Lightweight filename precheck before downloading/sending any binary data
+    // 3. Lightweight filename + md5Checksum precheck before downloading/sending any binary data
     var preRes = callJsonApi_(cfg, "/api/admin/ingestion/drive-bridge", "POST", {
       action: "precheck",
       candidates: candidates.map(function (c) {
@@ -305,6 +425,7 @@ function runDriveSyncPulse() {
           parent_folder_id: c.parentFolderId,
           file_name: c.file_name,
           mime_type: c.mime_type,
+          md5_checksum: c.md5_checksum || null,
         };
       }),
     });
@@ -334,7 +455,7 @@ function runDriveSyncPulse() {
       if (!entry) continue;
 
       if (item.action === "recover_relocate" || item.action === "already_relocated") {
-        entry.file.moveTo(uploadedFolder);
+        resolveFileObj_(entry).moveTo(uploadedFolder);
         pendingConfirmations.push({
           drive_file_id: entry.drive_file_id,
           relocated_folder: cfg.uploadedName,
@@ -345,7 +466,7 @@ function runDriveSyncPulse() {
       }
 
       if (item.action === "skip_confirmed_dup" || item.action === "invalid") {
-        entry.file.moveTo(skippedFolder);
+        resolveFileObj_(entry).moveTo(skippedFolder);
         pendingConfirmations.push({
           drive_file_id: entry.drive_file_id,
           relocated_folder: cfg.skippedName,
@@ -359,13 +480,13 @@ function runDriveSyncPulse() {
         if (uploadsAttempted >= MAX_UPLOADS_PER_RUN) continue;
         uploadsAttempted++;
 
-        var upRes = uploadFileBinary_(cfg, entry.file, entry.parentFolderId);
+        var upRes = uploadFileBinary_(cfg, resolveFileObj_(entry), entry.parentFolderId, entry.md5_checksum);
         if (upRes.status === 423 || (upRes.data && upRes.data.paused)) {
           Logger.log("Stopped mid-loop: Drive Collector was paused in Admin Control.");
           break;
         }
         if (upRes.data && upRes.data.action === "move_uploaded") {
-          entry.file.moveTo(uploadedFolder);
+          resolveFileObj_(entry).moveTo(uploadedFolder);
           if (upRes.data.batch_id) touchedBatchIds[upRes.data.batch_id] = true;
           pendingConfirmations.push({
             drive_file_id: entry.drive_file_id,
@@ -375,7 +496,7 @@ function runDriveSyncPulse() {
           });
           uploadedCount++;
         } else if (upRes.data && upRes.data.action === "move_skipped") {
-          entry.file.moveTo(skippedFolder);
+          resolveFileObj_(entry).moveTo(skippedFolder);
           pendingConfirmations.push({
             drive_file_id: entry.drive_file_id,
             relocated_folder: cfg.skippedName,
@@ -458,6 +579,7 @@ function dryRunDuplicateAudit() {
         parent_folder_id: c.parentFolderId,
         file_name: c.file_name,
         mime_type: c.mime_type,
+        md5_checksum: c.md5_checksum || null,
       };
     }),
   });

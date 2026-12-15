@@ -2,6 +2,7 @@ import type { PagesFunction } from "../../../_shared/pages";
 import { json, requireAdmin, type Env } from "../../../_shared/d1r2";
 import { validateSession } from "../../../_shared/catAuth";
 import { verifyObject } from "../../../_shared/intake";
+import { invalidateCorpusCaches } from "../../../_shared/corpusCache";
 
 const UNVERIFIED_DRAFTS_WHERE = `
   WHERE m.storage_path IS NOT NULL
@@ -192,6 +193,10 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     LEFT JOIN ingestion_jobs j ON m.id = j.meme_id
     ${UNVERIFIED_DRAFTS_WHERE}
   `).first<{ cnt: number }>();
+
+  if (verified > 0 || rejected > 0) {
+    await invalidateCorpusCaches(env);
+  }
 
   return json({
     success: true,

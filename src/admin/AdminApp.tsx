@@ -575,11 +575,19 @@ export default function AdminApp() {
     refreshCorpusSummary();
   };
 
-  const loadBackend = useCallback(async (targetPage = currentPage, targetPerPage = pageSize) => {
+  const loadBackend = useCallback(async (
+    targetPage = currentPage,
+    targetPerPage = pageSize,
+    options?: { includeStats?: boolean; syncSummary?: boolean; freshSummary?: boolean }
+  ) => {
     if (!adminToken.trim()) {
       setNotice("Enter your admin API token before loading the backend.");
       return;
     }
+
+    const includeStats = options?.includeStats ?? true;
+    const shouldSyncSummary = options?.syncSummary ?? includeStats;
+    const freshSummary = options?.freshSummary ?? false;
 
     setIsSyncing(true);
     setSyncActionName("Connecting backend...");
@@ -596,7 +604,7 @@ export default function AdminApp() {
         q: debouncedSearch.trim() || undefined,
         status: statusParam as any,
         curation_status: curationParam,
-        stats: true
+        stats: includeStats
       });
 
       setBackendMode(true);
@@ -605,14 +613,15 @@ export default function AdminApp() {
       setServerTotalPages(data.pagination.total_pages);
       if (data.stats) {
         setBackendStats(data.stats);
+        const activeCount = data.stats.active ?? data.memes.filter((m: any) => m.status === "active").length;
+        setBackendActiveCount(activeCount);
       }
       setBackendConfig(data.config || {});
 
-      const activeCount = data.stats?.active ?? data.memes.filter((m: any) => m.status === "active").length;
-      setBackendActiveCount(activeCount);
-
       setNotice(`Backend connected. ${data.memes.length} memes loaded (Total matching: ${data.pagination.total_count}).`);
-      refreshCorpusSummary();
+      if (shouldSyncSummary) {
+        refreshCorpusSummary(freshSummary);
+      }
       fetchDriveNotificationsApi(adminToken, 5)
         .then((n) => setUnreadAlertsCount(n.unread_count || 0))
         .catch(() => undefined);
@@ -623,12 +632,12 @@ export default function AdminApp() {
       setIsSyncing(false);
       setSyncActionName("");
     }
-  }, [adminToken, currentPage, pageSize, statusFilter, debouncedSearch, vaultBatchId]);
+  }, [adminToken, currentPage, pageSize, statusFilter, debouncedSearch, vaultBatchId, refreshCorpusSummary]);
 
   const handleAutoRefresh = useCallback(async () => {
     if (!adminToken.trim()) return;
     try {
-      await loadBackend(currentPage, pageSize);
+      await loadBackend(currentPage, pageSize, { includeStats: true, syncSummary: true, freshSummary: true });
     } catch {
       // Silent error on background auto-refresh
     }
@@ -636,7 +645,8 @@ export default function AdminApp() {
 
   useEffect(() => {
     if (backendMode && adminToken.trim()) {
-      loadBackend(currentPage, pageSize);
+      // Passive pagination / search / filter changes do not need to recount the entire corpus on every keystroke or page turn.
+      loadBackend(currentPage, pageSize, { includeStats: false, syncSummary: false });
     }
   }, [currentPage, pageSize, statusFilter, debouncedSearch, vaultBatchId]);
 
@@ -712,8 +722,7 @@ export default function AdminApp() {
       setNotice(
         `✅ R2 Sync completed: +${totalAdded} new Draft meme(s) indexed, ${totalDraftsVerified} draft(s) hash-verified, ${totalRejected + totalDraftsFailed} rejected/failed, ${totalSkipped} already in D1.`
       );
-      await loadBackend(1, pageSize);
-      refreshCorpusSummary();
+      await loadBackend(1, pageSize, { includeStats: true, syncSummary: true, freshSummary: true });
     } catch (error) {
       setNotice(
         error instanceof Error
@@ -765,8 +774,7 @@ export default function AdminApp() {
         }
       }
       setNotice(`AI Judge completed: ${totalPromoted} promoted to Archive, ${totalFailed} skipped/unverified.`);
-      await loadBackend(currentPage, pageSize);
-      refreshCorpusSummary();
+      await loadBackend(currentPage, pageSize, { includeStats: true, syncSummary: true, freshSummary: true });
     } catch (err: any) {
       setNotice(err?.message || "Error running AI Judge.");
     } finally {
@@ -812,8 +820,7 @@ export default function AdminApp() {
       setNotice(
         `Intake verification completed: ${totalVerified} verified, ${totalRejected} rejected (${lastRemaining} remaining unverified).`
       );
-      await loadBackend(currentPage, pageSize);
-      refreshCorpusSummary();
+      await loadBackend(currentPage, pageSize, { includeStats: true, syncSummary: true, freshSummary: true });
     } catch (err: any) {
       setNotice(err?.message || "Error verifying intake.");
     } finally {
@@ -845,8 +852,7 @@ export default function AdminApp() {
         throw new Error(data.error || "Failed running legacy migration.");
       }
       setNotice(`Migration successful! New distribution: ${data.after.active} Active, ${data.after.archive} Archive, ${data.after.conflict} Conflict, ${data.after.excluded} Excluded, ${data.after.draft} Draft.`);
-      await loadBackend();
-      refreshCorpusSummary();
+      await loadBackend(currentPage, pageSize, { includeStats: true, syncSummary: true, freshSummary: true });
     } catch (err: any) {
       setNotice(err?.message || "Error running legacy migration.");
     } finally {
@@ -878,8 +884,7 @@ export default function AdminApp() {
         throw new Error(data.error || "Failed purging ghost rows.");
       }
       setNotice(`Machine 7 Furnace complete! Vanished ${data.purged_count} ghost rows. Clean Total Corpus: ${data.after_summary.total}.`);
-      await loadBackend();
-      refreshCorpusSummary();
+      await loadBackend(currentPage, pageSize, { includeStats: true, syncSummary: true, freshSummary: true });
     } catch (err: any) {
       setNotice(err?.message || "Error running ghost purge.");
     } finally {
@@ -1007,8 +1012,7 @@ export default function AdminApp() {
         setNotice(msg);
         setSelectedIds(new Set());
         setInspectedMeme(null);
-        await loadBackend(currentPage, pageSize);
-        refreshCorpusSummary();
+        await loadBackend(currentPage, pageSize, { includeStats: true, syncSummary: true, freshSummary: true });
       } else {
         setNotice("Hard delete returned unsuccessful response.");
       }
@@ -1120,7 +1124,7 @@ export default function AdminApp() {
             {isSyncing ? "SYNCING..." : "REFRESH (Ctrl+R)"}
           </button>
           <button
-            onClick={adminToken ? () => loadBackend() : saveToken}
+            onClick={adminToken ? () => loadBackend(currentPage, pageSize, { includeStats: true, syncSummary: true, freshSummary: true }) : saveToken}
             className="icon-btn brutalist-interactive"
             title="Sync / Load Backend"
             disabled={isSyncing}

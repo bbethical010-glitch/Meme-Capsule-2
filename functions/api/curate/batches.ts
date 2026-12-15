@@ -9,6 +9,7 @@ import type { PagesFunction } from "../../_shared/pages";
 import { json, type Env } from "../../_shared/d1r2";
 import { validateSession } from "../../_shared/catAuth";
 import { hasIngestionSchema } from "../../_shared/ingestion";
+import { readThroughCorpusCache } from "../../_shared/corpusCache";
 
 export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   try {
@@ -22,10 +23,17 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     }
 
     const url = new URL(request.url);
-    const limit = Math.max(1, Math.min(100, parseInt(url.searchParams.get("limit") || "50", 10)));
+    const limit = Math.max(1, Math.min(100, parseInt(url.searchParams.get("limit") || "20", 10)));
+    const fresh = url.searchParams.get("fresh") === "1" || url.searchParams.get("fresh") === "true";
 
-    // Aggregate live queue metrics per batch aligned with /api/curate/next and Admin summary.
-    const { results } = await env.DB.prepare(`
+    const batches = await readThroughCorpusCache(
+      env,
+      `curate:batches:${sessionUser.id}:${limit}:v1`,
+      30,
+      fresh,
+      async () => {
+        // Aggregate live queue metrics per batch aligned with /api/curate/next and Admin summary.
+        const { results } = await env.DB.prepare(`
       SELECT 
         b.id,
         b.actor_name,
@@ -85,7 +93,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
       LIMIT ?
     `).bind(sessionUser.id, limit).all();
 
-    const batches = (results || []).map((row: any) => {
+    return (results || []).map((row: any) => {
       const aiRemaining = Number(row.ai_remaining || 0);
       const aiFailed = Number(row.ai_failed || 0);
       const j4Completed = Number(row.j4_completed || 0);
@@ -124,6 +132,8 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
         percent_complete: aiQueueTotal > 0 ? Math.min(100, Math.round((j4Completed / aiQueueTotal) * 100)) : 100,
       };
     });
+      }
+    );
 
     return json({ batches });
   } catch (err: unknown) {

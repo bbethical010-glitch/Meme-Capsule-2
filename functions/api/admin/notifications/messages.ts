@@ -40,6 +40,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     await env.DB.prepare(
       "INSERT INTO notification_messages (id, title, body, screen) VALUES (?, ?, ?, ?)"
     ).bind(id, title, body, screen).run();
+    await env.ANALYTICS_KV?.delete("notif:schedules:v1").catch(() => undefined);
     return json({ success: true, id }, { status: 201 });
   } catch (error) {
     return handleD1Error(error, "Failed to create notification message");

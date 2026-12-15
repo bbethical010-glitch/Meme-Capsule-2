@@ -1,6 +1,7 @@
 import type { PagesFunction } from "../../_shared/pages";
 import { json, type Env } from "../../_shared/d1r2";
 import { LIVE_PROPERTY_KEYS } from "../../_shared/liveAnalytics";
+import { consumeMemoryRateLimit } from "../../_shared/rateLimitMemory";
 
 const EVENT_NAMES = new Set([
   "app_open", "app_background", "session_start", "session_end", "meme_view",
@@ -121,30 +122,21 @@ const constantTimeEqual = (left: string, right: string): boolean => {
   return difference === 0;
 };
 
-const consumeRateLimit = async (
-  kv: KVNamespace | undefined,
+const consumeRateLimit = (
   key: string,
   limit: number
-): Promise<RateLimitResult> => {
-  if (!kv) return { allowed: true, retryAfterSeconds: 0 };
-
-  const now = Math.floor(Date.now() / 1000);
-  const window = Math.floor(now / RATE_LIMIT_WINDOW_SECONDS);
-  const bucketKey = `analytics:rate:${window}:${key}`;
-  const current = Number.parseInt(await kv.get(bucketKey) || "0", 10);
-  const retryAfterSeconds = RATE_LIMIT_WINDOW_SECONDS - (now % RATE_LIMIT_WINDOW_SECONDS);
-
-  if (!Number.isFinite(current) || current >= limit) {
-    return { allowed: false, retryAfterSeconds };
-  }
-
-  await kv.put(bucketKey, String(current + 1), { expirationTtl: RATE_LIMIT_WINDOW_SECONDS + 60 });
-  return { allowed: true, retryAfterSeconds: 0 };
+): RateLimitResult => {
+  const res = consumeMemoryRateLimit(`analytics:${key}`, limit, RATE_LIMIT_WINDOW_SECONDS);
+  return {
+    allowed: res.allowed,
+    retryAfterSeconds: res.retryAfterSeconds,
+  };
 };
 
+// Only abnormal / failure counters write to KV; healthy 'accepted' totals are read from D1 android_live_minute
 const recordMetric = async (
   kv: KVNamespace | undefined,
-  metric: "accepted" | "rejected" | "unauthorized" | "unauthorized_missing_token" | "unauthorized_unknown_token" | "rate_limited" | "quota" | "future_timestamp" | "rollup_failed" | "duplicates"
+  metric: "rejected" | "unauthorized" | "unauthorized_missing_token" | "unauthorized_unknown_token" | "rate_limited" | "quota" | "future_timestamp" | "rollup_failed"
 ) => {
   if (!kv) return;
   try {
@@ -185,10 +177,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
     const tokenKey = await digest(suppliedToken);
     const ipKey = await digest(getClientIp(request));
-    const [ipLimit, tokenLimit] = await Promise.all([
-      consumeRateLimit(env.ANALYTICS_KV, `ip:${ipKey}`, RATE_LIMIT_PER_IP),
-      consumeRateLimit(env.ANALYTICS_KV, `token:${tokenKey}`, RATE_LIMIT_PER_TOKEN)
-    ]);
+    const ipLimit = consumeRateLimit(`ip:${ipKey}`, RATE_LIMIT_PER_IP);
+    const tokenLimit = consumeRateLimit(`token:${tokenKey}`, RATE_LIMIT_PER_TOKEN);
     if (!ipLimit.allowed || !tokenLimit.allowed) {
       await recordMetric(env.ANALYTICS_KV, "rate_limited");
       const retryAfterSeconds = Math.max(ipLimit.retryAfterSeconds, tokenLimit.retryAfterSeconds);
@@ -331,10 +321,6 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       } catch {
         // Health reporting must not alter the accepted upload response.
       }
-    }
-    await recordMetric(env.ANALYTICS_KV, "accepted");
-    if (accepted < body.events.length) {
-      await recordMetric(env.ANALYTICS_KV, "duplicates");
     }
     return json({ success: true, accepted, rejected: body.events.length - accepted, message: "events processed" });
   } catch (error) {

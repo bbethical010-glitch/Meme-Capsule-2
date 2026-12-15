@@ -3,10 +3,12 @@ import { json, requireAdmin, type Env } from "../../_shared/d1r2";
 import { validateSession } from "../../_shared/catAuth";
 import { ensureCurationTables } from "../../_shared/curateDb";
 import { intakeMeme, verifyObject } from "../../_shared/intake";
+import { invalidateCorpusCaches } from "../../_shared/corpusCache";
 
 const R2_LIST_LIMIT = 500;
 const MAX_INTAKE_PER_CALL = 6;
 const MAX_VERIFY_PER_CALL = 5;
+const PATH_LOOKUP_BATCH_SIZE = 45;
 const SKIP_PREFIXES = ["notification-content/", "active-decks/"];
 let tablesEnsured = false;
 
@@ -76,6 +78,52 @@ async function loadKnownPaths(db: D1Database): Promise<{
   return { memePaths, rejectedJobPaths };
 }
 
+/**
+ * Targeted slice lookup for incremental R2 sync (OPT-07).
+ * Looks up only the next batch of listed R2 keys via indexed IN (...) queries
+ * instead of scanning every row in `memes` and `ingestion_jobs` on every pass.
+ */
+async function loadKnownPathsForKeys(
+  db: D1Database,
+  cleanKeys: string[],
+  memePaths: Set<string>,
+  rejectedJobPaths: Set<string>
+): Promise<void> {
+  if (cleanKeys.length === 0) return;
+
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  for (const key of cleanKeys) {
+    for (const candidate of [key, `/${key}`]) {
+      if (!seen.has(candidate)) {
+        seen.add(candidate);
+        candidates.push(candidate);
+      }
+    }
+  }
+
+  const placeholders = candidates.map(() => "?").join(", ");
+  const [memeRes, rejectedRes] = await Promise.all([
+    db
+      .prepare(`SELECT storage_path FROM memes WHERE storage_path IN (${placeholders})`)
+      .bind(...candidates)
+      .all<{ storage_path: string }>(),
+    db
+      .prepare(
+        `SELECT storage_path FROM ingestion_jobs WHERE storage_path IN (${placeholders}) AND reject_reason IS NOT NULL`
+      )
+      .bind(...candidates)
+      .all<{ storage_path: string }>()
+  ]);
+
+  for (const row of memeRes.results || []) {
+    if (row.storage_path) memePaths.add(row.storage_path.replace(/^\/+/, ""));
+  }
+  for (const row of rejectedRes.results || []) {
+    if (row.storage_path) rejectedJobPaths.add(row.storage_path.replace(/^\/+/, ""));
+  }
+}
+
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const adminError = requireAdmin(request, env);
   if (adminError) {
@@ -109,10 +157,9 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const startAfter = typeof body.start_after === "string" && body.start_after.trim() ? body.start_after.trim() : null;
   const phase: "r2" | "verify_drafts" = body.phase === "verify_drafts" ? "verify_drafts" : "r2";
 
-  const { memePaths, rejectedJobPaths } =
-    phase === "r2" || isDryRun
-      ? await loadKnownPaths(env.DB)
-      : { memePaths: new Set<string>(), rejectedJobPaths: new Set<string>() };
+  const { memePaths, rejectedJobPaths } = isDryRun
+    ? await loadKnownPaths(env.DB)
+    : { memePaths: new Set<string>(), rejectedJobPaths: new Set<string>() };
 
   // Full non-mutating preview for dry_run
   if (isDryRun) {
@@ -203,12 +250,31 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     let stoppedEarly = false;
     let lastProcessedKey: string | null = null;
     let remainingUnscannedInPage = 0;
+    const checkedKeys = new Set<string>();
 
     for (let i = 0; i < listed.objects.length; i++) {
       const obj = listed.objects[i];
       const cleanKey = obj.key.replace(/^\/+/, "");
 
-      if (isSkippedKey(cleanKey) || memePaths.has(cleanKey) || rejectedJobPaths.has(cleanKey)) {
+      if (isSkippedKey(cleanKey)) {
+        skipped++;
+        lastProcessedKey = obj.key;
+        continue;
+      }
+
+      if (!checkedKeys.has(cleanKey)) {
+        const keysToFetch: string[] = [];
+        for (let j = i; j < listed.objects.length && keysToFetch.length < PATH_LOOKUP_BATCH_SIZE; j++) {
+          const candidateKey = listed.objects[j].key.replace(/^\/+/, "");
+          if (!isSkippedKey(candidateKey) && !checkedKeys.has(candidateKey)) {
+            checkedKeys.add(candidateKey);
+            keysToFetch.push(candidateKey);
+          }
+        }
+        await loadKnownPathsForKeys(env.DB, keysToFetch, memePaths, rejectedJobPaths);
+      }
+
+      if (memePaths.has(cleanKey) || rejectedJobPaths.has(cleanKey)) {
         skipped++;
         lastProcessedKey = obj.key;
         continue;
@@ -240,6 +306,10 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       }
 
       lastProcessedKey = obj.key;
+    }
+
+    if (added > 0) {
+      await invalidateCorpusCaches(env);
     }
 
     const r2HasMore = stoppedEarly || listed.truncated;
@@ -454,6 +524,10 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     .first<{ cnt: number }>()
     .catch(() => ({ cnt: 0 }));
   const unverifiedRemaining = Number(remainingRes?.cnt || 0);
+
+  if (draftsVerified > 0 || draftsFailed > 0) {
+    await invalidateCorpusCaches(env);
+  }
 
   return json({
     success: true,

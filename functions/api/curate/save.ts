@@ -13,6 +13,7 @@ import { validateSession } from "../../_shared/catAuth";
 import { ensureCurationTables } from "../../_shared/curateDb";
 import { getIngestionJobState } from "../../_shared/ingestion";
 import { applyConsensus } from "../../_shared/corpus";
+import { invalidateCorpusCaches } from "../../_shared/corpusCache";
 
 interface SavePayload {
   meme_id?: string;
@@ -54,6 +55,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       await env.DB.prepare("UPDATE memes SET is_nsfw = ?, nsfw_flagged_by = ? WHERE id = ?")
         .bind(body.is_nsfw ? 1 : 0, flaggedBy, memeId)
         .run();
+      await invalidateCorpusCaches(env);
       return json({ success: true, meme_id: memeId, is_nsfw: body.is_nsfw, nsfw_flagged_by: flaggedBy });
     }
 
@@ -149,6 +151,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
     // 2. Trigger automatic consensus evaluation & state transition
     const consensusRes = await applyConsensus(env, memeId);
+    await invalidateCorpusCaches(env);
 
     return json({
       success: true,

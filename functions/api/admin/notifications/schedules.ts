@@ -141,6 +141,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       payload.is_enabled === false ? 0 : 1,
       payload.content_file_id || null
     ).run();
+    await env.ANALYTICS_KV?.delete("notif:schedules:v1").catch(() => undefined);
     return json({ success: true, id }, { status: 201 });
   } catch (error) {
     return handleD1Error(error, "Failed to create notification schedule");
@@ -164,6 +165,7 @@ export const onRequestPatch: PagesFunction<Env> = async ({ request, env }) => {
       "UPDATE notification_schedules SET is_enabled = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
     ).bind(payload.is_enabled ? 1 : 0, payload.id).run();
     if (!result.meta.changes) return json({ error: "Schedule not found" }, { status: 404 });
+    await env.ANALYTICS_KV?.delete("notif:schedules:v1").catch(() => undefined);
     return json({ success: true });
   } catch (error) {
     return handleD1Error(error, "Failed to update notification schedule");
@@ -185,6 +187,7 @@ export const onRequestDelete: PagesFunction<Env> = async ({ request, env }) => {
       env.DB.prepare("DELETE FROM notification_delivery_runs WHERE schedule_id = ?").bind(payload.id),
       env.DB.prepare("DELETE FROM notification_schedules WHERE id = ?").bind(payload.id),
     ]);
+    await env.ANALYTICS_KV?.delete("notif:schedules:v1").catch(() => undefined);
     return json({ success: true });
   } catch (error) {
     return handleD1Error(error, "Failed to delete notification schedule");

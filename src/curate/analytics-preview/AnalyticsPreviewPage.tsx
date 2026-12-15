@@ -129,11 +129,12 @@ export default function AnalyticsPreviewPage() {
   const [liveInsights, setLiveInsights] = useState<Array<{ title: string; message: string; severity: string }>>([]);
   const [liveStatus, setLiveStatus] = useState("RECONNECTING");
   const [liveRetryDelay, setLiveRetryDelay] = useState(5000);
-  const [autoRefresh, setAutoRefresh] = useState(() => localStorage.getItem("analytics_auto_refresh") || "10");
+  const [autoRefresh, setAutoRefresh] = useState(() => localStorage.getItem("analytics_auto_refresh") || "30");
   const [refreshNonce, setRefreshNonce] = useState(0);
   // Only a manual refresh (button or "R") bypasses the server cache. Timed
   // auto-refresh ticks reuse it, so polling does not re-scan the events table.
   const handledRefreshNonceRef = useRef(0);
+  const liveHandledRefreshNonceRef = useRef(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [refreshCooldown, setRefreshCooldown] = useState(false);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
@@ -229,15 +230,16 @@ export default function AnalyticsPreviewPage() {
   useEffect(() => {
     if (activeTab !== "LIVE" || autoRefresh === "OFF") return;
     let cancelled = false;
-    const loadLive = async () => {
+    const loadLive = async (forceFresh = false) => {
       const token = sessionStorage.getItem("curator_token");
       if (!token) { setLiveStatus("SESSION EXPIRED"); return; }
       try {
         const headers = { Authorization: "Bearer " + token };
+        const freshSuffix = forceFresh ? "?fresh=1" : "";
         const responses = await Promise.all([
-          fetch("/api/analytics/live/summary?fresh=1", { headers, cache: "no-store" }),
+          fetch(`/api/analytics/live/summary${freshSuffix}`, { headers, cache: "no-store" }),
           fetch(`/api/analytics/live/feed${liveCursor ? `?cursor=${liveCursor}` : ""}`, { headers, cache: "no-store" }),
-          fetch("/api/analytics/live/insights", { headers, cache: "no-store" })
+          fetch(`/api/analytics/live/insights${freshSuffix}`, { headers, cache: "no-store" })
         ]);
         if (responses.some((response) => response.status === 401)) { setLiveStatus("SESSION EXPIRED"); return; }
         if (responses.some((response) => !response.ok)) throw new Error("Live analytics request failed.");
@@ -267,12 +269,14 @@ export default function AnalyticsPreviewPage() {
         }
       }
     };
-    void loadLive();
+    const manualLiveRefresh = refreshNonce !== liveHandledRefreshNonceRef.current;
+    liveHandledRefreshNonceRef.current = refreshNonce;
+    void loadLive(manualLiveRefresh);
     const timer = window.setInterval(() => {
-      if (!document.hidden) void loadLive();
-    }, liveStatus === "RECONNECTING" ? liveRetryDelay : Math.max(5, Number(autoRefresh) || 10) * 1000);
+      if (!document.hidden) void loadLive(false);
+    }, liveStatus === "RECONNECTING" ? liveRetryDelay : Math.max(15, Number(autoRefresh) || 30) * 1000);
     const onVisibilityChange = () => {
-      if (!document.hidden) void loadLive();
+      if (!document.hidden) void loadLive(false);
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {

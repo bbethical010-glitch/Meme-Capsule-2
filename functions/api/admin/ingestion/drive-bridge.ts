@@ -270,9 +270,12 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     let didCreateMeme = false;
 
     try {
-      await env.MEMES_BUCKET.put(r2Path, bytes, {
+      const putObj = await env.MEMES_BUCKET.put(r2Path, bytes, {
         httpMetadata: { contentType: sniffedMime },
       });
+      if (putObj === null || (putObj && typeof putObj.size === "number" && putObj.size !== bytes.byteLength)) {
+        throw new Error(`R2 upload integrity mismatch for ${r2Path}`);
+      }
 
       const titleBase = origName.replace(/\.[^.]+$/, "").replace(/[-_]+/g, " ").trim() || "Drive Meme";
       const titleWithCode = shortcode && !titleBase.includes(shortcode) ? `[${shortcode}] ${titleBase}` : titleBase;
@@ -284,6 +287,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         originalFilename: originalSafeName,
         title: titleWithCode.slice(0, 140),
         clientHash: sha256,
+        preverifiedBytes: bytes,
         actor: "apps-script-bridge",
         idempotencyKey: `gdrive-${driveFileId}`,
         initialJobState: "queued",
@@ -420,6 +424,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       parent_folder_id?: string;
       file_name: string;
       md5_checksum?: string | null;
+      sha256?: string | null;
       mime_type?: string | null;
     }>;
     items?: Array<{
@@ -451,6 +456,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           driveFileId: c.drive_file_id,
           fileName: c.file_name,
           md5Checksum: c.md5_checksum || null,
+          sha256: c.sha256 || null,
         }))
       ),
       getDraftsAwaitingAiCount(env),
@@ -484,6 +490,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           driveFileId: c.drive_file_id,
           fileName: c.file_name,
           md5Checksum: c.md5_checksum || null,
+          sha256: c.sha256 || null,
           mimeType: c.mime_type || null,
         },
         corpusIdx

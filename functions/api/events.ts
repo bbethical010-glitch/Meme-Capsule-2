@@ -16,6 +16,7 @@
 
 import type { PagesFunction } from "../_shared/pages";
 import { json, type Env } from "../_shared/d1r2";
+import { consumeMemoryRateLimit } from "../_shared/rateLimitMemory";
 
 // ────────────────────────────────────────────────────────────
 // Types
@@ -96,25 +97,16 @@ const validateBatch = (body: EventBatchRequest, nowMs: number): string | null =>
 };
 
 // ────────────────────────────────────────────────────────────
-// Rate limiting via KV
+// Rate limiting via bounded isolate memory (0 KV writes/req)
 // ────────────────────────────────────────────────────────────
 
-const checkRateLimit = async (kv: KVNamespace | undefined, deviceId: string): Promise<boolean> => {
-  if (!kv) return true; // No KV = no rate limiting (local dev)
-
-  const key = `ratelimit:events:${deviceId}`;
-  const currentStr = await kv.get(key);
-  const current = currentStr ? parseInt(currentStr, 10) : 0;
-
-  if (current >= RATE_LIMIT_MAX_REQUESTS) {
-    return false;
-  }
-
-  await kv.put(key, String(current + 1), {
-    expirationTtl: RATE_LIMIT_WINDOW_SECONDS
-  });
-
-  return true;
+const checkRateLimit = (deviceId: string, nowMs: number): boolean => {
+  return consumeMemoryRateLimit(
+    `events:${deviceId}`,
+    RATE_LIMIT_MAX_REQUESTS,
+    RATE_LIMIT_WINDOW_SECONDS,
+    nowMs
+  ).allowed;
 };
 
 // ────────────────────────────────────────────────────────────
@@ -133,7 +125,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     }
 
     // Rate limiting
-    const allowed = await checkRateLimit(env.ANALYTICS_KV, body.device_id);
+    const allowed = checkRateLimit(body.device_id, nowMs);
     if (!allowed) {
       return json(
         { error: "Rate limit exceeded. Max 10 batch requests per minute per device." },

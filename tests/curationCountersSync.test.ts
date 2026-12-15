@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import type { Env } from "../functions/_shared/d1r2";
 import { getCorpusSummary } from "../functions/_shared/corpus";
+import { invalidateCorpusCaches, readThroughCorpusCache } from "../functions/_shared/corpusCache";
 import { onRequestGet as curateNextGet } from "../functions/api/curate/next";
 import { onRequestGet as curateBatchesGet } from "../functions/api/curate/batches";
+import { onRequestGet as curateStatsGet } from "../functions/api/curate/stats";
 import { onRequestPost as advisorySavePost } from "../functions/api/curate/advisory-save";
 import { onRequestGet as failuresGet, onRequestPost as failuresPost } from "../functions/api/curate/failures";
 
@@ -429,5 +431,136 @@ describe("Curation counters, batches, failures & non-repeat synchronization", ()
     } as any)).json() as any;
     expect(aiAfterRetry.stats.remaining).toBe(3);
     expect(aiAfterRetry.stats.failed).toBe(1);
+  });
+
+  it("caches getCorpusSummary, /curate/stats & /curate/batches via epoch key, avoids stale overwrites, and busts on vote", async () => {
+    const { env, sqlite } = setupTestDatabase();
+    sqlite.exec(`
+      ALTER TABLE memes ADD COLUMN excluded_at TEXT;
+      ALTER TABLE memes ADD COLUMN purge_at TEXT;
+      ALTER TABLE memes ADD COLUMN exclusion_reason TEXT;
+      CREATE TABLE IF NOT EXISTS meme_state_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        meme_id TEXT NOT NULL,
+        from_state TEXT,
+        to_state TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        reason TEXT,
+        at TEXT NOT NULL
+      );
+    `);
+    const kvStore = new Map<string, string>();
+    const kv = {
+      get: async (key: string) => kvStore.get(key) ?? null,
+      put: async (key: string, val: string) => {
+        kvStore.set(key, val);
+      },
+      delete: async (key: string) => {
+        kvStore.delete(key);
+      },
+      list: async () => ({ keys: [], list_complete: true, cacheStatus: null }),
+    } as unknown as KVNamespace;
+
+    let prepareCount = 0;
+    const countingDb = {
+      ...env.DB,
+      prepare: (sql: string) => {
+        prepareCount++;
+        return env.DB.prepare(sql);
+      },
+    } as unknown as D1Database;
+    const cachedEnv = { DB: countingDb, ANALYTICS_KV: kv } as Env;
+
+    // 1. Cold summary read queries D1 and caches into KV
+    const firstSummary = await getCorpusSummary(cachedEnv);
+    expect(firstSummary.draft).toBe(5);
+    expect(firstSummary.draft_breakdown).toEqual({ ready: 3, failed: 1, force_removed: 1 });
+    expect(firstSummary.archive_breakdown).toEqual({ ready: 3, force_removed: 1 });
+    expect(prepareCount).toBeGreaterThan(0);
+
+    // 2. Warm summary read consumes 0 D1 prepares
+    prepareCount = 0;
+    const warmSummary = await getCorpusSummary(cachedEnv);
+    expect(warmSummary).toEqual(firstSummary);
+    expect(prepareCount).toBe(0);
+
+    // 3. /api/curate/stats and /api/curate/batches cache hits consume 0 D1 prepares on repeat reads
+    const statsCold = await curateStatsGet({
+      request: new Request("https://example.test/api/curate/stats"),
+      env: cachedEnv,
+    } as any);
+    expect(statsCold.status).toBe(200);
+    const statsJson = (await statsCold.json()) as any;
+    expect(statsJson.counts.total).toBe(8); // 10 meme rows minus 2 force-removed
+    expect(statsJson.counts.reviewed).toBe(4); // 4 meme_curation rows on non-force-removed memes
+
+    prepareCount = 0;
+    const statsWarm = await curateStatsGet({
+      request: new Request("https://example.test/api/curate/stats"),
+      env: cachedEnv,
+    } as any);
+    expect((await statsWarm.json()) as any).toEqual(statsJson);
+    expect(prepareCount).toBe(0);
+
+    // Warm /api/curate/batches caches per user (1 prepare for cat_sessions auth lookup, 0 batch aggregation queries)
+    await curateBatchesGet({
+      request: new Request("https://example.test/api/curate/batches", {
+        headers: { Authorization: "Bearer token-j3" },
+      }),
+      env: cachedEnv,
+    } as any);
+    prepareCount = 0;
+    const batchesWarm = await curateBatchesGet({
+      request: new Request("https://example.test/api/curate/batches", {
+        headers: { Authorization: "Bearer token-j3" },
+      }),
+      env: cachedEnv,
+    } as any);
+    expect(batchesWarm.status).toBe(200);
+    expect(prepareCount).toBe(1); // validateSession only
+
+    // 4. Mid-flight epoch bump prevents stale write race
+    let releaseSlowLoader!: () => void;
+    const slowPromise = readThroughCorpusCache(
+      cachedEnv,
+      "race:test:v1",
+      60,
+      false,
+      async () => {
+        await new Promise<void>((resolve) => {
+          releaseSlowLoader = resolve;
+        });
+        return { version: "stale" };
+      }
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    await invalidateCorpusCaches(cachedEnv);
+    releaseSlowLoader();
+    await slowPromise;
+    // Key for the NEW epoch must NOT have been populated with "stale"
+    const newEpoch = kvStore.get("corpus:epoch:v1");
+    expect(kvStore.get(`e:${newEpoch}:race:test:v1`)).toBeUndefined();
+
+    // 5. Advisory save promotes draft-1 -> archive and busts KV epoch immediately
+    const saveRes = await advisorySavePost({
+      request: new Request("https://example.test/api/curate/advisory-save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer token-j4" },
+        body: JSON.stringify({
+          meme_id: "draft-1",
+          corpus_status: "keep",
+          topics: ["Internet Culture"],
+          tone: "Absurd",
+        }),
+      }),
+      env: cachedEnv,
+    } as any);
+    expect(saveRes.status).toBe(200);
+
+    const freshAfterSave = await getCorpusSummary(cachedEnv);
+    expect(freshAfterSave.draft).toBe(4);
+    expect(freshAfterSave.archive).toBe(5);
+    expect(freshAfterSave.draft_breakdown.ready).toBe(2);
+    expect(freshAfterSave.archive_breakdown.ready).toBe(4);
   });
 });

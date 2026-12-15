@@ -11,6 +11,7 @@ import { json, handleD1Error, type Env } from "../../_shared/d1r2";
 import { validateSession } from "../../_shared/catAuth";
 import { ensureCurationTables } from "../../_shared/curateDb";
 import { applyConsensus } from "../../_shared/corpus";
+import { invalidateCorpusCaches } from "../../_shared/corpusCache";
 import { getIngestionJobState } from "../../_shared/ingestion";
 
 interface ApprovePayload {
@@ -146,6 +147,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
     // Trigger authoritative consensus resolution
     const consensusRes = await applyConsensus(env, memeId);
+    await invalidateCorpusCaches(env);
 
     if (consensusRes.outcome === "pending") {
       const votesCnt = Number(consensusRes.split?.replace("votes:", "") || 1);

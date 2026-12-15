@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import notificationScheduler from "../workers/notificationScheduler";
-import { onRequestGet as getSchedules } from "../functions/api/admin/notifications/schedules";
+import {
+  onRequestGet as getSchedules,
+  onRequestPost as createSchedule,
+} from "../functions/api/admin/notifications/schedules";
 
 vi.mock("../functions/_shared/fcmAuth", () => ({
   getFcmAuth: async () => ({ accessToken: "test-access-token", projectId: "test-project" }),
@@ -160,5 +163,110 @@ describe("notification delivery log snapshots", () => {
       selected_title: "Snapshot title",
       selected_body: "Snapshot body",
     });
+  });
+
+  it("supports 5-minute cron (-4..0 window), caches idle ticks in KV with 0 D1 reads, and busts KV on schedule writes", async () => {
+    vi.useFakeTimers();
+    const writes: BoundQuery[] = [];
+    let d1PrepareCount = 0;
+    const schedule = {
+      id: "schedule-5m",
+      message_id: "message-1",
+      time_local: "08:31",
+      timezone: "UTC",
+      days_of_week: "4",
+      target: "topic",
+      topic: "daily_memes",
+      content_file_id: null,
+      content_file_path: null,
+      title: "Scheduled Title",
+      body: "Scheduled Body",
+      screen: "drop",
+    };
+
+    const kvStore = new Map<string, string>();
+    const ANALYTICS_KV = {
+      get: async (key: string, type?: string) => {
+        const val = kvStore.get(key) ?? null;
+        if (!val) return null;
+        return type === "json" ? JSON.parse(val) : val;
+      },
+      put: async (key: string, val: string) => {
+        kvStore.set(key, val);
+      },
+      delete: async (key: string) => {
+        kvStore.delete(key);
+      },
+    } as unknown as KVNamespace;
+
+    const DB = {
+      prepare(sql: string) {
+        d1PrepareCount++;
+        return {
+          bind(...values: unknown[]) {
+            return {
+              first: async () => ({ id: "message-1" }),
+              run: async () => {
+                writes.push({ sql, values });
+                return { meta: { changes: 1 } };
+              },
+              all: async () => ({ results: [] }),
+            };
+          },
+          all: async () => ({
+            results: sql.includes("FROM notification_schedules") ? [schedule] : [],
+          }),
+        };
+      },
+    };
+
+    const env = {
+      DB,
+      MEMES_BUCKET: {},
+      ANALYTICS_KV,
+      NOTIFICATION_WORKER_TOKEN: "worker-token",
+      ADMIN_API_TOKEN: "admin-token",
+    } as unknown as Parameters<NonNullable<typeof notificationScheduler.scheduled>>[1];
+
+    // 1. Idle 5-min cron tick at 09:00 UTC populates KV once, then 09:05 consumes 0 D1 reads!
+    vi.setSystemTime(new Date("2026-12-03T09:00:00.000Z"));
+    await notificationScheduler.scheduled?.({} as ScheduledController, env, {} as ExecutionContext);
+    expect(d1PrepareCount).toBe(1);
+
+    d1PrepareCount = 0;
+    vi.setSystemTime(new Date("2026-12-03T09:05:00.000Z"));
+    await notificationScheduler.scheduled?.({} as ScheduledController, env, {} as ExecutionContext);
+    expect(d1PrepareCount).toBe(0);
+    expect(writes).toHaveLength(0);
+
+    // 2. At 08:35 UTC (4 minutes after 08:31), -4 offset catches schedule-5m cleanly with 0 schedule-query reads!
+    vi.setSystemTime(new Date("2026-12-03T08:35:00.000Z"));
+    await notificationScheduler.scheduled?.({} as ScheduledController, env, {} as ExecutionContext);
+    const claimInsert = writes.find((w) => w.sql.includes("INSERT INTO notification_delivery_runs"));
+    expect(claimInsert?.values[1]).toBe("schedule-5m");
+    expect(claimInsert?.values[2]).toBe("2026-12-03T08:31");
+
+    // 3. Creating a new schedule invalidates notif:schedules:v1 in KV immediately
+    expect(kvStore.has("notif:schedules:v1")).toBe(true);
+    const createRes = await createSchedule({
+      request: new Request("https://example.test/api/admin/notifications/schedules", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Token": "admin-token" },
+        body: JSON.stringify({
+          message_id: "message-1",
+          time_local: "12:00",
+          timezone: "UTC",
+          days_of_week: "0,1,2,3,4,5,6",
+          target: "all",
+        }),
+      }),
+      env: env as any,
+      params: {},
+      data: {},
+      waitUntil: () => undefined,
+      next: async () => new Response(),
+    });
+    expect(createRes.status).toBe(201);
+    expect(kvStore.has("notif:schedules:v1")).toBe(false);
   });
 });

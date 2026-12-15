@@ -1,4 +1,5 @@
 import { dailyFallbackMeme, randomFallbackMeme } from "./fallbackMemes";
+import { readThroughCorpusCache } from "./corpusCache";
 import type { Meme } from "../../src/types";
 
 export type Env = {
@@ -147,7 +148,7 @@ export const getRandomMeme = async (
   env: Env,
   options?: { nsfw?: boolean; excludeIds?: string[] }
 ): Promise<Meme | null> => {
-  const nsfwClause = options?.nsfw ? "" : "AND (m.is_nsfw IS NULL OR m.is_nsfw = 0)";
+  const nsfwClause = options?.nsfw ? "" : "AND m.is_nsfw = 0";
   const excludeIds = [...new Set(options?.excludeIds || [])].filter(Boolean).slice(0, MAX_RANDOM_EXCLUDE_IDS);
 
   const cryptoRandom = (): number => {
@@ -192,21 +193,26 @@ export const getRandomMeme = async (
 };
 
 export const getDailyMeme = async (env: Env, options?: { nsfw?: boolean }): Promise<Meme | null> => {
-  const nsfwClause = options?.nsfw ? "" : "AND (m.is_nsfw IS NULL OR m.is_nsfw = 0)";
-  const { results } = await env.DB.prepare(
-    `SELECT m.* FROM memes m
-     INNER JOIN meme_curation_final f ON m.id = f.meme_id
-     WHERE m.corpus_status = 'active' AND f.corpus_status = 'keep' ${nsfwClause}
-     ORDER BY m.uploaded_at DESC LIMIT 50`
-  ).all<D1MemeRow>();
-
-  if (results.length === 0) return null;
-
+  const nsfwClause = options?.nsfw ? "" : "AND m.is_nsfw = 0";
   const now = new Date();
   const dayStamp = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  const row = results[Math.floor(dayStamp / 86_400_000) % results.length];
-  const meme = normalizeRow(env, row);
-  return meme.url ? meme : null;
+  const dayKey = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-${String(now.getUTCDate()).padStart(2, "0")}`;
+  const cacheKey = `public:daily:${dayKey}:${options?.nsfw ? "nsfw" : "safe"}:v1`;
+
+  return readThroughCorpusCache<Meme | null>(env, cacheKey, 3600, false, async () => {
+    const { results } = await env.DB.prepare(
+      `SELECT m.* FROM memes m
+       INNER JOIN meme_curation_final f ON m.id = f.meme_id
+       WHERE m.corpus_status = 'active' AND f.corpus_status = 'keep' ${nsfwClause}
+       ORDER BY m.uploaded_at DESC LIMIT 50`
+    ).all<D1MemeRow>();
+
+    if (results.length === 0) return null;
+
+    const row = results[Math.floor(dayStamp / 86_400_000) % results.length];
+    const meme = normalizeRow(env, row);
+    return meme.url ? meme : null;
+  });
 };
 
 export const randomMemeOrFallback = async (

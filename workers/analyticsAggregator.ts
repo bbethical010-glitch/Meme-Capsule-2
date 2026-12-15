@@ -252,7 +252,7 @@ const runAggregation = async (
   const legacy = await checkLegacyAggregationDue(env);
   if (!options.force && !legacy.due) {
     const androidSummaryRows = await refreshAndroidDailySummary(env);
-    if (env.ANALYTICS_KV) await bustAnalyticsCache(env.ANALYTICS_KV);
+    if (env.ANALYTICS_KV && androidSummaryRows > 0) await bustAnalyticsCache(env.ANALYTICS_KV);
     return { processed: 0, seeded: 0, androidSummaryRows, legacySkipped: true };
   }
 
@@ -262,9 +262,11 @@ const runAggregation = async (
   if (!rawRows || rawRows.length === 0) {
     // No events yet — seed from legacy columns if any memes exist
     const androidSummaryRows = await refreshAndroidDailySummary(env);
-    if (env.ANALYTICS_KV) await bustAnalyticsCache(env.ANALYTICS_KV);
     const seeded = await seedFromLegacy(env);
     await recordLegacyAggregationMarker(env, legacy.maxId);
+    if (env.ANALYTICS_KV && (androidSummaryRows > 0 || seeded > 0)) {
+      await bustAnalyticsCache(env.ANALYTICS_KV);
+    }
     return { processed: 0, seeded, androidSummaryRows };
   }
 
@@ -337,12 +339,14 @@ const runAggregation = async (
   // 6. Update global stats
   await updateGlobalStats(env, rankedMemes, legacy.maxId);
 
-  // 7. Bust KV cache
-  if (env.ANALYTICS_KV) {
+  const androidSummaryRows = await refreshAndroidDailySummary(env);
+
+  // 7. Bust KV cache ONLY when analytics data actually updated
+  if (env.ANALYTICS_KV && (processed > 0 || androidSummaryRows > 0)) {
     await bustAnalyticsCache(env.ANALYTICS_KV);
   }
 
-  return { processed, seeded: 0, androidSummaryRows: await refreshAndroidDailySummary(env) };
+  return { processed, seeded: 0, androidSummaryRows };
 };
 
 // ────────────────────────────────────────────────────────────

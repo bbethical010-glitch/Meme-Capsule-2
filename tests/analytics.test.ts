@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { onRequestPost } from "../functions/api/analytics/events";
+import { onRequestPost as eventsPost } from "../functions/api/events";
+import { bustAnalyticsCache, getCached, setCache } from "../functions/_shared/analyticsCache";
+import { resetMemoryRateLimitsForTest } from "../functions/_shared/rateLimitMemory";
 
 const token = "phase7-test-token";
 const userHash = "a".repeat(64);
@@ -104,5 +107,102 @@ describe("Android analytics ingestion contract", () => {
     expect(response.status).toBe(200);
     expect(body.accepted).toBe(0);
     expect(body.rejected).toBe(1);
+  });
+
+  it("performs 0 KV writes/gets on healthy telemetry batches and still enforces isolate 429 burst limits", async () => {
+    resetMemoryRateLimitsForTest();
+    let kvGets = 0;
+    let kvPuts = 0;
+    const kvSpy = {
+      async get() { kvGets++; return null; },
+      async put() { kvPuts++; },
+    } as unknown as KVNamespace;
+
+    const dbStatements: unknown[] = [];
+    const healthyDb = {
+      prepare(sql: string) {
+        return {
+          bind(...bindings: unknown[]) {
+            dbStatements.push({ sql, bindings });
+            return {
+              sql,
+              bindings,
+              async first() { return null; },
+              async run() { return { meta: { changes: 1 } }; },
+            };
+          },
+        };
+      },
+      async batch(stmts: unknown[]) {
+        return stmts.map(() => ({ meta: { changes: 1 } }));
+      },
+    } as unknown as D1Database;
+
+    const res1 = await onRequestPost({
+      request: new Request("https://example.test/api/analytics/events", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Analytics-App-Token": token },
+        body: JSON.stringify({ events: [event()] }),
+      }),
+      env: { DB: healthyDb, MEMES_BUCKET: {} as R2Bucket, ANALYTICS_APP_TOKEN: token, ANALYTICS_KV: kvSpy } as never,
+    } as never);
+    expect(res1.status).toBe(200);
+
+    // /api/events batch (10/min limit per device)
+    const devId = "b".repeat(64);
+    const sessId = "11111111-2222-4333-8444-555555555555";
+    for (let i = 0; i < 10; i++) {
+      const r = await eventsPost({
+        request: new Request("https://example.test/api/events", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            device_id: devId,
+            session_id: sessId,
+            app_version: "3.9",
+            events: [{ meme_id: `m-${i}`, event_type: "view", time_on_meme_ms: 1000, timestamp: Date.now(), sequence: i }],
+          }),
+        }),
+        env: { DB: healthyDb, MEMES_BUCKET: {} as R2Bucket, ANALYTICS_KV: kvSpy } as never,
+      } as never);
+      expect(r.status).toBe(200);
+    }
+
+    const throttled = await eventsPost({
+      request: new Request("https://example.test/api/events", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          device_id: devId,
+          session_id: sessId,
+          app_version: "3.9",
+          events: [{ meme_id: "m-over", event_type: "view", time_on_meme_ms: 500, timestamp: Date.now(), sequence: 99 }],
+        }),
+      }),
+      env: { DB: healthyDb, MEMES_BUCKET: {} as R2Bucket, ANALYTICS_KV: kvSpy } as never,
+    } as never);
+    expect(throttled.status).toBe(429);
+    expect(kvGets).toBe(0);
+    expect(kvPuts).toBe(0);
+  });
+
+  it("invalidates analytics KV cache in O(1) via epoch without kv.list or kv.delete", async () => {
+    const store = new Map<string, string>();
+    let lists = 0;
+    let deletes = 0;
+    const kv = {
+      async get(k: string) { return store.get(k) ?? null; },
+      async put(k: string, v: string) { store.set(k, String(v)); },
+      async list() { lists++; return { keys: [] }; },
+      async delete() { deletes++; },
+    } as unknown as KVNamespace;
+
+    await setCache(kv, "analytics:android:live:summary", { ok: true }, 60);
+    expect(await getCached<{ ok: boolean }>(kv, "analytics:android:live:summary")).toEqual({ ok: true });
+
+    await bustAnalyticsCache(kv);
+    expect(await getCached<{ ok: boolean }>(kv, "analytics:android:live:summary")).toBeNull();
+    expect(lists).toBe(0);
+    expect(deletes).toBe(0);
   });
 });

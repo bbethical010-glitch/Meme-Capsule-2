@@ -2,14 +2,19 @@
  * Durable scheduled FCM delivery.
  *
  * This Worker is intentionally separate from Pages so it keeps running when
- * the admin UI is closed. Cloudflare invokes it every minute.
+ * the admin UI is closed. Cloudflare invokes it every 5 minutes via cron
+ * with a -4..0 minute catch-up window and KV schedule caching (0 D1 reads on idle ticks).
  */
 import { getFcmAuth } from "../functions/_shared/fcmAuth";
 import { sendFcmMessage } from "../functions/api/notifications/_fcm";
 
+const NOTIF_SCHEDULES_KV_KEY = "notif:schedules:v1";
+const NOTIF_SCHEDULES_TTL_SECONDS = 300;
+
 interface Env {
   DB: D1Database;
   MEMES_BUCKET: R2Bucket;
+  ANALYTICS_KV?: KVNamespace;
   FIREBASE_SERVICE_ACCOUNT?: string;
   NOTIFICATION_WORKER_TOKEN?: string;
 }
@@ -49,7 +54,7 @@ const localParts = (date: Date, timezone: string) => {
   };
 };
 
-const minuteOffsets = [-2, -1, 0];
+const minuteOffsets = [-4, -3, -2, -1, 0];
 
 type NotificationContent = { title: string; body: string };
 type PickedContent = NotificationContent & {
@@ -420,7 +425,18 @@ const dispatchSchedule = async (env: Env, schedule: ScheduleRow, now: Date, offs
   }
 };
 
-const runSchedules = async (env: Env): Promise<void> => {
+const loadActiveSchedules = async (env: Env, bypassCache = false): Promise<ScheduleRow[]> => {
+  if (env.ANALYTICS_KV && !bypassCache) {
+    try {
+      const cached = await env.ANALYTICS_KV.get<ScheduleRow[]>(NOTIF_SCHEDULES_KV_KEY, "json");
+      if (Array.isArray(cached)) {
+        return cached;
+      }
+    } catch {
+      // Fall through cleanly to D1
+    }
+  }
+
   const schedules = (await env.DB.prepare(`
     SELECT s.id, s.message_id, s.time_local, s.timezone, s.days_of_week, s.target,
            s.topic, s.content_file_id, f.storage_path AS content_file_path,
@@ -430,6 +446,22 @@ const runSchedules = async (env: Env): Promise<void> => {
     LEFT JOIN notification_content_files f ON f.id = s.content_file_id
     WHERE s.is_enabled = 1 AND m.is_active = 1
   `).all<ScheduleRow>()).results || [];
+
+  if (env.ANALYTICS_KV) {
+    try {
+      await env.ANALYTICS_KV.put(NOTIF_SCHEDULES_KV_KEY, JSON.stringify(schedules), {
+        expirationTtl: NOTIF_SCHEDULES_TTL_SECONDS,
+      });
+    } catch {
+      // Cache write failure is non-fatal
+    }
+  }
+
+  return schedules;
+};
+
+const runSchedules = async (env: Env, bypassCache = false): Promise<void> => {
+  const schedules = await loadActiveSchedules(env, bypassCache);
   const now = new Date();
   await Promise.all(schedules.flatMap((schedule) =>
     minuteOffsets.map((offset) => dispatchSchedule(env, schedule, now, offset))
@@ -438,14 +470,14 @@ const runSchedules = async (env: Env): Promise<void> => {
 
 export default {
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
-    await runSchedules(env);
+    await runSchedules(env, false);
   },
 
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method !== "POST" || request.headers.get("X-Notification-Worker-Token") !== env.NOTIFICATION_WORKER_TOKEN) {
       return new Response("Unauthorized", { status: 401 });
     }
-    await runSchedules(env);
+    await runSchedules(env, true);
     return new Response(JSON.stringify({ success: true, timestamp: new Date().toISOString() }), {
       headers: { "Content-Type": "application/json" },
     });

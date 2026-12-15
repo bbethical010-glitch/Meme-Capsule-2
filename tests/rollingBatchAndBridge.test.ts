@@ -63,12 +63,18 @@ class MemoryKV {
 
 class MemoryR2 {
   public objects = new Map<string, Uint8Array>();
+  public getCount = 0;
+  public putCount = 0;
 
   async put(key: string, data: Uint8Array | ArrayBuffer) {
-    this.objects.set(key, data instanceof Uint8Array ? data : new Uint8Array(data));
+    this.putCount++;
+    const u8 = data instanceof Uint8Array ? data : new Uint8Array(data);
+    this.objects.set(key, u8);
+    return { key, size: u8.byteLength };
   }
 
   async get(key: string) {
+    this.getCount++;
     const data = this.objects.get(key);
     if (!data) return null;
     return {
@@ -827,9 +833,37 @@ describe("Rolling 1,000-Meme Batcher, Apps Script Bridge & Non-Overlapping Bot T
     const upJson = (await upRes.json()) as any;
     expect(upJson.action).toBe("move_uploaded");
     expect(upJson.mime_type).toBe("image/webp");
+    expect(bucket.putCount).toBe(1);
+    expect(bucket.getCount).toBe(0); // Zero redundant R2 GETs after putting held bytes!
     expect(bucket.objects.size).toBe(1);
     const savedR2Key = Array.from(bucket.objects.keys())[0];
     expect(savedR2Key.endsWith(".webp")).toBe(true);
+
+    // Precheck supports optional client sha256 to catch identical content under different timestamp names before uploading bytes
+    const webpSha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", webpBytes)))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    const preShaRes = await driveBridgePost({
+      request: new Request("https://example.test/api/admin/ingestion/drive-bridge", {
+        method: "POST",
+        headers: { "X-Bridge-Token": bridgeToken, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "precheck",
+          candidates: [
+            {
+              drive_file_id: "gd-sha-dup",
+              file_name: "2026-12-09_12-00-00_UTC.webp",
+              mime_type: "image/webp",
+              sha256: webpSha,
+            },
+          ],
+        }),
+      }),
+      env,
+    } as any);
+    expect(preShaRes.status).toBe(200);
+    const preShaJson = (await preShaRes.json()) as any;
+    expect(preShaJson.decisions[0].action).toBe("skip_confirmed_dup");
 
     // 2. Simulate historical pre-intake mime_mismatch noise & 1 curated purge row in same rolling batch
     const batchId = upJson.batch_id as string;
