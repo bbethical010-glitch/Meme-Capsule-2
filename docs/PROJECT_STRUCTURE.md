@@ -1847,7 +1847,8 @@ meme application/
 │   │   └── useCatAuth.ts
 │   ├── components
 │   │   ├── AutoRefreshControl.tsx
-│   │   └── CorpusCategoryCards.tsx
+│   │   ├── CorpusCategoryCards.tsx
+│   │   └── HoldToConfirmButton.tsx
 │   ├── curate
 │   │   ├── ai-judge
 │   │   │   ├── aiJudgeClient.ts

@@ -1,14 +1,30 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   fetchSuperSummary,
   fetchSuperMemes,
+  bulkResolveSuper,
   getSuperExportUrl,
+  type HumanJudgeSlot,
   type SuperSummaryResponse,
   type SuperMemeItem
 } from "./curateSuperApi";
 import CuratorComparisonTable from "./CuratorComparisonTable";
 import CorpusCategoryCards from "../../components/CorpusCategoryCards";
+import HoldToConfirmButton from "../../components/HoldToConfirmButton";
 import type { CorpusState } from "../../types/corpus";
+
+const CONSENSUS_FILTER_VALUES = new Set([
+  "archive",
+  "has_human_votes",
+  "majority_keep",
+  "majority_keep_2_0",
+  "majority_exclude",
+  "majority_duplicate",
+  "tie_split",
+  "incomplete_1",
+  "incomplete_0",
+  "majority_backlog"
+]);
 
 interface CurateSuperDashboardProps {
   onSwitchToJudgeMode: () => void;
@@ -21,8 +37,10 @@ export default function CurateSuperDashboard({
 }: CurateSuperDashboardProps) {
   const [summary, setSummary] = useState<SuperSummaryResponse | null>(null);
   const [memes, setMemes] = useState<SuperMemeItem[]>([]);
+  const [humanJudgesRoster, setHumanJudgesRoster] = useState<HumanJudgeSlot[] | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<string>("all");
+  const [sortOrder, setSortOrder] = useState<string>("votes_desc");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -34,11 +52,14 @@ export default function CurateSuperDashboard({
   const [integrityPurging, setIntegrityPurging] = useState<boolean>(false);
   const [draftActionLoading, setDraftActionLoading] = useState<boolean>(false);
   const [draftActionNotice, setDraftActionNotice] = useState<string>("");
+  const [bulkLoading, setBulkLoading] = useState<boolean>(false);
+  const [bulkNotice, setBulkNotice] = useState<string>("");
+  const bulkStopRef = useRef<boolean>(false);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (forceFresh = false) => {
     setLoading(true);
     try {
-      const summaryPromise = fetchSuperSummary()
+      const summaryPromise = fetchSuperSummary(forceFresh)
         .then((sumRes) => {
           setSummary(sumRes);
         })
@@ -46,9 +67,13 @@ export default function CurateSuperDashboard({
           console.error("Error fetching super summary:", err);
         });
 
-      const memesPromise = fetchSuperMemes(filter, page, 20, search)
+      const effectiveSort = CONSENSUS_FILTER_VALUES.has(filter) ? sortOrder : "";
+      const memesPromise = fetchSuperMemes(filter, page, 20, search, effectiveSort)
         .then((memesRes) => {
           setMemes(memesRes?.memes || []);
+          if (memesRes?.human_judges_roster) {
+            setHumanJudgesRoster(memesRes.human_judges_roster);
+          }
           setTotalPages(memesRes?.total_pages || 1);
           setTotalCount(memesRes?.total || 0);
         })
@@ -63,10 +88,10 @@ export default function CurateSuperDashboard({
     } finally {
       setLoading(false);
     }
-  }, [filter, page, search]);
+  }, [filter, page, search, sortOrder]);
 
   useEffect(() => {
-    loadData();
+    loadData(false);
   }, [loadData]);
 
   // Intercept Ctrl+R / Cmd+R to silently refresh dashboard data without full page reload
@@ -74,12 +99,62 @@ export default function CurateSuperDashboard({
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && (e.key === "r" || e.key === "R")) {
         e.preventDefault();
-        loadData();
+        loadData(true);
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [loadData]);
+
+  const handleBulkResolve = async (mode: "majority_keep" | "complete_backlog") => {
+    if (bulkLoading) return;
+    setBulkLoading(true);
+    bulkStopRef.current = false;
+    let totalResolved = 0;
+    let passes = 0;
+    let remaining = 0;
+
+    try {
+      while (passes < 40 && !bulkStopRef.current) {
+        passes++;
+        setBulkNotice(
+          mode === "majority_keep"
+            ? `Bulk resolving qualifying 2:0/2:1 Keep memes to ACTIVE (chunk ${passes}, ${totalResolved} resolved so far)...`
+            : `Settling completed 3/3 human-vote backlog (chunk ${passes}, ${totalResolved} settled so far)...`
+        );
+        const res = await bulkResolveSuper(mode, 50);
+        totalResolved += Number(res.resolved || 0);
+        remaining = Number(res.remaining || 0);
+        if (!res.has_more || Number(res.resolved || 0) === 0 || bulkStopRef.current) {
+          break;
+        }
+      }
+
+      if (bulkStopRef.current) {
+        setBulkNotice(`Bulk resolve paused safely: ${totalResolved} resolved cleanly (${remaining} still eligible).`);
+      } else if (totalResolved === 0) {
+        setBulkNotice(
+          mode === "majority_keep"
+            ? "No qualifying 2:0/2:1 Keep memes remaining to resolve."
+            : "No completed 3/3 backlog memes remaining in Archive."
+        );
+      } else {
+        setBulkNotice(
+          mode === "majority_keep"
+            ? `✓ Bulk Keep resolved ${totalResolved} memes to ACTIVE (${remaining} remaining).`
+            : `✓ Backlog settled ${totalResolved} completed 3-vote memes (${remaining} remaining).`
+        );
+      }
+      await loadData(true);
+    } catch (err: any) {
+      setBulkNotice(
+        `Bulk resolve stopped after ${totalResolved} resolved: ${err?.message || "Unknown error"}`
+      );
+      await loadData(true);
+    } finally {
+      setBulkLoading(false);
+    }
+  };
 
   const handleOpenIntegrity = async () => {
     setShowIntegrityModal(true);
@@ -275,7 +350,7 @@ export default function CurateSuperDashboard({
         <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
           <button
             type="button"
-            onClick={loadData}
+            onClick={() => loadData(true)}
             disabled={loading}
             style={{
               background: "#222",
@@ -388,7 +463,7 @@ export default function CurateSuperDashboard({
               </div>
               <button
                 type="button"
-                onClick={loadData}
+                onClick={() => loadData(true)}
                 style={{ background: "transparent", border: "none", color: "#f4c300", cursor: "pointer", fontSize: "12px", fontFamily: "Oswald" }}
               >
                 🔄 Update Counts
@@ -457,6 +532,68 @@ export default function CurateSuperDashboard({
           </div>
         )}
 
+        {/* 2.5 Majority Consensus Overview & Filter Bar */}
+        {summary?.consensus_breakdown && (
+          <div style={{ background: "#181818", border: "1px solid #333", padding: "14px 16px", marginBottom: "18px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginBottom: "10px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                <h3 className="curate-anton" style={{ margin: 0, fontSize: "15px", color: "#f4c300" }}>
+                  ARCHIVE CONSENSUS OVERVIEW ({summary.consensus_breakdown.archive_total.toLocaleString()} IN VOTING QUEUE)
+                </h3>
+                <span style={{ fontSize: "11px", color: "#888", fontFamily: "monospace" }}>
+                  Click any bucket to inspect votes · 2:0 Exclude stays with Judge 3 (3:0 Purge vs 2:1 Soft)
+                </span>
+              </div>
+              <span style={{ fontSize: "11px", color: "#8fdba6", fontFamily: "monospace" }}>
+                {summary.consensus_breakdown.majority_keep_2_0_stale_7d.toLocaleString()} Keep leads older than 7 days
+              </span>
+            </div>
+
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+              {[
+                { key: "archive", label: "All Archive", count: summary.consensus_breakdown.archive_total, color: "#f4c300" },
+                { key: "majority_keep", label: "2:0 Keep Ready", count: summary.consensus_breakdown.majority_keep_ready, color: "#34C759" },
+                { key: "majority_exclude", label: "2:0 Excl Lead", count: summary.consensus_breakdown.majority_exclude_2_0, color: "#FF6961" },
+                { key: "majority_duplicate", label: "2:0 Dup Lead", count: summary.consensus_breakdown.majority_duplicate_2_0, color: "#FF9F0A" },
+                { key: "tie_split", label: "1:1 Tied Split", count: summary.consensus_breakdown.tie_split_1_1, color: "#FF9500" },
+                { key: "incomplete_1", label: "1/3 Votes", count: summary.consensus_breakdown.incomplete_1_vote, color: "#38bdf8" },
+                { key: "incomplete_0", label: "0/3 AI-Only", count: summary.consensus_breakdown.ai_only_0_votes, color: "#a1a1aa" },
+                { key: "has_human_votes", label: "Has Human Votes", count: summary.consensus_breakdown.has_human_votes, color: "#c084fc" },
+                { key: "majority_backlog", label: "3/3 Backlog", count: summary.consensus_breakdown.complete_backlog, color: "#60a5fa" }
+              ].map((pill) => {
+                const active = filter === pill.key;
+                return (
+                  <button
+                    key={pill.key}
+                    type="button"
+                    onClick={() => {
+                      setFilter(pill.key);
+                      setPage(1);
+                    }}
+                    style={{
+                      background: active ? `${pill.color}22` : "#222",
+                      border: `1px solid ${active ? pill.color : "#3a3a3a"}`,
+                      color: active ? pill.color : "#ddd",
+                      padding: "6px 10px",
+                      fontSize: "11px",
+                      fontFamily: "Oswald",
+                      cursor: "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px"
+                    }}
+                  >
+                    <span>{pill.label}:</span>
+                    <strong style={{ color: pill.color, fontFamily: "monospace", fontSize: "12px" }}>
+                      {pill.count.toLocaleString()}
+                    </strong>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* 3. Action & Filter Toolbar */}
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", marginBottom: "16px" }}>
           {/* Filters & Search */}
@@ -479,11 +616,42 @@ export default function CurateSuperDashboard({
             >
               <option value="all">All States ({totalCount})</option>
               <option value="conflict">⚠️ Conflict (Needs Arbitration)</option>
-              <option value="archive">📦 Archive (Voting Queue)</option>
+              <option value="archive">📦 Archive (All Voting Queue)</option>
+              <option value="has_human_votes">👤 Archive: Has Human Votes ({summary?.consensus_breakdown?.has_human_votes ?? "—"})</option>
+              <option value="majority_keep">✓ Archive: 2:0 Keep Ready ({summary?.consensus_breakdown?.majority_keep_ready ?? "—"})</option>
+              <option value="majority_exclude">✖ Archive: 2:0 Exclude Lead ({summary?.consensus_breakdown?.majority_exclude_2_0 ?? "—"})</option>
+              <option value="tie_split">⚖️ Archive: 1:1 Tied Split ({summary?.consensus_breakdown?.tie_split_1_1 ?? "—"})</option>
+              <option value="incomplete_1">⏳ Archive: 1/3 Votes ({summary?.consensus_breakdown?.incomplete_1_vote ?? "—"})</option>
+              <option value="incomplete_0">🤖 Archive: 0/3 AI-Only ({summary?.consensus_breakdown?.ai_only_0_votes ?? "—"})</option>
+              <option value="majority_backlog">🔁 Archive: 3/3 Backlog ({summary?.consensus_breakdown?.complete_backlog ?? "—"})</option>
               <option value="draft">📝 Draft (Awaiting AI Judge)</option>
               <option value="active">✓ Active (Live in App)</option>
               <option value="excluded">❌ Excluded (7-day Purge Queue)</option>
             </select>
+
+            {CONSENSUS_FILTER_VALUES.has(filter) && (
+              <select
+                value={sortOrder}
+                onChange={(e) => {
+                  setSortOrder(e.target.value);
+                  setPage(1);
+                }}
+                style={{
+                  background: "#222",
+                  border: "1px solid #444",
+                  color: "#ddd",
+                  padding: "8px 10px",
+                  fontFamily: "Oswald",
+                  fontSize: "12px",
+                  outline: "none"
+                }}
+                title="Archive sort order"
+              >
+                <option value="votes_desc">Sort: Most Human Votes First</option>
+                <option value="newest">Sort: Newest Uploads First</option>
+                <option value="oldest">Sort: Oldest Uploads First</option>
+              </select>
+            )}
 
             <input
               type="text"
@@ -501,13 +669,13 @@ export default function CurateSuperDashboard({
                 fontSize: "13px",
                 fontFamily: "Oswald",
                 outline: "none",
-                width: "240px"
+                width: "220px"
               }}
             />
 
             <button
               type="button"
-              onClick={loadData}
+              onClick={() => loadData(true)}
               disabled={loading}
               style={{
                 background: "#333",
@@ -596,14 +764,66 @@ export default function CurateSuperDashboard({
             )}
           </div>
 
-          {draftActionNotice && (
-            <div style={{ width: "100%", padding: "8px 12px", background: "#222", border: "1px solid #9b30ff", color: "#f4c300", fontSize: "12px", fontFamily: "monospace" }}>
-              ℹ️ {draftActionNotice}
-            </div>
-          )}
-
-          {/* CSV Export of Active Memes */}
+          {/* Hold-to-Confirm Bulk Majority Resolution & Exports */}
           <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
+            <HoldToConfirmButton
+              label={
+                bulkLoading
+                  ? "RESOLVING KEEPS..."
+                  : `HOLD TO RESOLVE KEEPS (${summary?.consensus_breakdown?.majority_keep_ready ?? 0})`
+              }
+              holdingLabel="HOLDING TO PROMOTE ACTIVE"
+              hotkeyHint="Hold Shift+B"
+              enableShiftBHotkey={true}
+              disabled={!summary?.consensus_breakdown?.majority_keep_ready}
+              busy={bulkLoading}
+              accentColor="#34C759"
+              backgroundColor="#14261a"
+              textColor="#34C759"
+              title="Press & hold 1.4s (or hold Shift+B) to safely resolve all qualifying 2:0/2:1 Keep memes into ACTIVE"
+              onConfirm={() => handleBulkResolve("majority_keep")}
+              onCancelHold={() => setBulkNotice("Hold released early — no changes made.")}
+            />
+
+            {(summary?.consensus_breakdown?.complete_backlog ?? 0) > 0 && (
+              <HoldToConfirmButton
+                label={
+                  bulkLoading
+                    ? "SETTLING 3/3..."
+                    : `HOLD TO SETTLE 3/3 BACKLOG (${summary?.consensus_breakdown?.complete_backlog ?? 0})`
+                }
+                holdingLabel="HOLDING TO SETTLE 3/3"
+                disabled={!summary?.consensus_breakdown?.complete_backlog}
+                busy={bulkLoading}
+                accentColor="#38bdf8"
+                backgroundColor="#102533"
+                textColor="#38bdf8"
+                title="Press & hold 1.4s to settle completed 3/3 consensus memes in Archive"
+                onConfirm={() => handleBulkResolve("complete_backlog")}
+                onCancelHold={() => setBulkNotice("Hold released early — backlog untouched.")}
+              />
+            )}
+
+            {bulkLoading && (
+              <button
+                type="button"
+                onClick={() => {
+                  bulkStopRef.current = true;
+                }}
+                style={{
+                  background: "#7f1d1d",
+                  color: "#fff",
+                  border: "1px solid #f87171",
+                  padding: "8px 12px",
+                  fontFamily: "Anton",
+                  fontSize: "12px",
+                  cursor: "pointer"
+                }}
+              >
+                ⏹ STOP
+              </button>
+            )}
+
             <a
               href={getSuperExportUrl("active", "csv")}
               download="meme_capsule_active_corpus.csv"
@@ -621,13 +841,26 @@ export default function CurateSuperDashboard({
               ↓ EXPORT ACTIVE CORPUS (CSV)
             </a>
           </div>
+
+          {bulkNotice && (
+            <div style={{ width: "100%", padding: "8px 12px", background: "#14221a", border: "1px solid #34C759", color: "#bbf7d0", fontSize: "12px", fontFamily: "monospace" }}>
+              {bulkNotice}
+            </div>
+          )}
+
+          {draftActionNotice && (
+            <div style={{ width: "100%", padding: "8px 12px", background: "#222", border: "1px solid #9b30ff", color: "#f4c300", fontSize: "12px", fontFamily: "monospace" }}>
+              ℹ️ {draftActionNotice}
+            </div>
+          )}
         </div>
 
         {/* 4. Meme Comparison Data Table */}
         <CuratorComparisonTable
           memes={memes}
+          roster={humanJudgesRoster}
           loading={loading}
-          onRefresh={loadData}
+          onRefresh={() => loadData(true)}
         />
 
         {/* 5. Pagination Bar */}

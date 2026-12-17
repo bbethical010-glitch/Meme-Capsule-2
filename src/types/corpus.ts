@@ -40,6 +40,21 @@ export const LEGAL_TRANSITIONS: Record<CorpusState, readonly (CorpusState | "pur
   excluded: ["active", "conflict", "excluded", "purged"]
 };
 
+export interface ConsensusBreakdown {
+  archive_total: number;
+  complete_backlog: number;
+  majority_keep_2_0: number;
+  majority_keep_2_0_stale_7d: number;
+  majority_keep_ready: number;
+  majority_exclude_2_0: number;
+  majority_exclude_ready: number;
+  majority_duplicate_2_0: number;
+  tie_split_1_1: number;
+  incomplete_1_vote: number;
+  ai_only_0_votes: number;
+  has_human_votes: number;
+}
+
 export interface CorpusSummaryResponse {
   draft: number;
   archive: number;
@@ -76,4 +91,5 @@ export interface CorpusSummaryResponse {
     ready: number;
     force_removed: number;
   };
+  consensus_breakdown?: ConsensusBreakdown;
 }

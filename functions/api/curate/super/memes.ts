@@ -1,15 +1,15 @@
 /**
  * GET /api/curate/super/memes
- * 
- * Returns paginated memes with multi-judge comparison matrices and final resolution status.
+ *
+ * Returns paginated memes with separated Human Judges 1–3 comparison matrices,
+ * AI Judge advisory decision, consensus tallies, and consensus-bucket filters.
  */
 
 import type { PagesFunction } from "../../../_shared/pages";
 import { json, type Env } from "../../../_shared/d1r2";
 import { validateSession } from "../../../_shared/catAuth";
 import { ensureCurationTables } from "../../../_shared/curateDb";
-import { hasCorpusStatusColumn } from "../../../_shared/corpus";
-import { evaluateConsensus } from "../../../_shared/corpus";
+import { evaluateConsensus, hasCorpusStatusColumn, isDesignatedHumanVote } from "../../../_shared/corpus";
 
 interface MemeRow {
   id: string;
@@ -37,8 +37,9 @@ interface MemeRow {
 interface JudgeReviewRow {
   meme_id: string;
   user_id: string;
-  user_name: string;
-  username?: string;
+  user_name: string | null;
+  username: string | null;
+  display_name: string | null;
   corpus_status: string;
   duplicate_of: string | null;
   topics: string;
@@ -46,6 +47,51 @@ interface JudgeReviewRow {
   humour_mechanisms: string;
   curator_note: string | null;
   reviewed_at: string;
+}
+
+interface AiEvalRow {
+  meme_id: string;
+  state: string;
+  decision: string | null;
+  topics: string | null;
+  tone: string | null;
+  humour_mechanisms: string | null;
+  confidence: number | null;
+  reasoning: string | null;
+  model: string | null;
+  error_message: string | null;
+  updated_at: string | null;
+}
+
+const CONSENSUS_SUBFILTERS = new Set([
+  "has_human_votes",
+  "majority_keep",
+  "majority_keep_2_0",
+  "majority_exclude",
+  "majority_duplicate",
+  "tie_split",
+  "incomplete_1",
+  "incomplete_0",
+  "majority_backlog"
+]);
+
+function normalizeJudgeSlot(row: Pick<JudgeReviewRow, "user_id" | "username">): "judge1" | "judge2" | "judge3" | null {
+  const uname = (row.username || "").trim().toLowerCase();
+  if (uname === "judge1" || uname === "judge2" || uname === "judge3") return uname;
+  if (row.user_id === "user-judge1") return "judge1";
+  if (row.user_id === "user-judge2") return "judge2";
+  if (row.user_id === "user-judge3") return "judge3";
+  return null;
+}
+
+function parseJsonArray(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
 }
 
 export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
@@ -60,22 +106,75 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     const page = Math.max(1, parseInt(url.searchParams.get("page") || "1", 10));
     const perPage = Math.min(50, Math.max(1, parseInt(url.searchParams.get("per_page") || "20", 10)));
     const filter = (url.searchParams.get("filter") || "all").toLowerCase();
+    const sortParam = (url.searchParams.get("sort") || "").toLowerCase();
     const search = (url.searchParams.get("search") || "").trim();
     const offset = (page - 1) * perPage;
     const publicBase = (env.R2_PUBLIC_URL || "").replace(/\/+$/, "");
 
     const hasCol = await hasCorpusStatusColumn(env.DB);
+
+    // Resolve designated human judge accounts once (3 rows max)
+    const { results: rosterRows } = await env.DB.prepare(
+      "SELECT id, username, display_name FROM cat_users WHERE username IN ('judge1', 'judge2', 'judge3') ORDER BY username ASC"
+    ).all<{ id: string; username: string; display_name: string }>();
+
+    const defaultLabels: Record<string, string> = {
+      judge1: "Judge One",
+      judge2: "Judge Two",
+      judge3: "Judge Three"
+    };
+    const rosterByUsername = new Map(
+      (rosterRows || []).map((r) => [r.username.toLowerCase(), r])
+    );
+    const humanJudgesRoster = (["judge1", "judge2", "judge3"] as const).map((uname) => {
+      const found = rosterByUsername.get(uname);
+      return {
+        username: uname,
+        user_id: found?.id || `user-${uname}`,
+        display_name: found?.display_name || defaultLabels[uname]
+      };
+    });
+
+    const allDesignatedIds = Array.from(
+      new Set([...(rosterRows || []).map((r) => r.id), "user-judge1", "user-judge2", "user-judge3"])
+    );
+    const designatedPh = allDesignatedIds.map(() => "?").join(", ");
+
+    const isConsensusSubFilter = CONSENSUS_SUBFILTERS.has(filter);
+    const useVoteJoin = isConsensusSubFilter || filter === "archive";
+    const voteJoinSql = useVoteJoin
+      ? `
+        LEFT JOIN (
+          SELECT
+            c.meme_id,
+            COUNT(DISTINCT c.user_id) AS human_cnt,
+            COUNT(DISTINCT CASE WHEN c.corpus_status = 'keep' THEN c.user_id END) AS keep_cnt,
+            COUNT(DISTINCT CASE WHEN c.corpus_status = 'excluded' THEN c.user_id END) AS excl_cnt,
+            COUNT(DISTINCT CASE WHEN c.corpus_status = 'duplicate' THEN c.user_id END) AS dup_cnt
+          FROM meme_curation c
+          WHERE c.user_id IN (${designatedPh})
+            AND c.corpus_status IN ('keep', 'excluded', 'duplicate')
+          GROUP BY c.meme_id
+        ) hv ON hv.meme_id = m.id
+      `
+      : "";
+
     let baseQuery = `
       FROM memes m
       LEFT JOIN meme_curation_final f ON m.id = f.meme_id
+      ${voteJoinSql}
       WHERE NOT EXISTS (SELECT 1 FROM meme_force_removals r WHERE r.meme_id = m.id)
     `;
-    const params: (string | number)[] = [];
+    const params: (string | number)[] = useVoteJoin ? [...allDesignatedIds] : [];
 
     if (search) {
       baseQuery += " AND (m.id LIKE ? OR m.title LIKE ?)";
       params.push(`%${search}%`, `%${search}%`);
     }
+
+    const archiveCond = hasCol
+      ? "(m.corpus_status = 'archive' OR (m.corpus_status IS NULL AND m.status = 'archived' AND (m.curation_status IS NULL OR m.curation_status != 'excluded')))"
+      : "m.status = 'archived' AND (m.curation_status IS NULL OR m.curation_status != 'excluded')";
 
     if (["draft", "archive", "active", "conflict", "conflicts", "excluded"].includes(filter)) {
       const targetState = filter === "conflicts" ? "conflict" : filter;
@@ -101,6 +200,37 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
           baseQuery += " AND 1=0";
         }
       }
+    } else if (isConsensusSubFilter) {
+      baseQuery += ` AND ${archiveCond}`;
+      switch (filter) {
+        case "has_human_votes":
+          baseQuery += " AND COALESCE(hv.human_cnt, 0) >= 1";
+          break;
+        case "majority_keep":
+          baseQuery += " AND COALESCE(hv.keep_cnt, 0) >= 2";
+          break;
+        case "majority_keep_2_0":
+          baseQuery += " AND COALESCE(hv.human_cnt, 0) = 2 AND COALESCE(hv.keep_cnt, 0) = 2";
+          break;
+        case "majority_exclude":
+          baseQuery += " AND COALESCE(hv.excl_cnt, 0) >= 2";
+          break;
+        case "majority_duplicate":
+          baseQuery += " AND COALESCE(hv.dup_cnt, 0) >= 2";
+          break;
+        case "tie_split":
+          baseQuery += " AND COALESCE(hv.human_cnt, 0) = 2 AND COALESCE(hv.keep_cnt, 0) < 2 AND COALESCE(hv.excl_cnt, 0) < 2 AND COALESCE(hv.dup_cnt, 0) < 2";
+          break;
+        case "incomplete_1":
+          baseQuery += " AND COALESCE(hv.human_cnt, 0) = 1";
+          break;
+        case "incomplete_0":
+          baseQuery += " AND COALESCE(hv.human_cnt, 0) = 0";
+          break;
+        case "majority_backlog":
+          baseQuery += " AND COALESCE(hv.human_cnt, 0) >= 3";
+          break;
+      }
     } else if (filter === "resolved") {
       if (hasCol) {
         baseQuery += " AND (m.corpus_status IN ('active', 'excluded') OR (m.corpus_status IS NULL AND (m.is_active = 1 OR m.curation_status = 'excluded')))";
@@ -120,9 +250,15 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
       SELECT COUNT(*) as cnt ${baseQuery}
     `).bind(...params).first<{ cnt: number }>();
     const total = countRes?.cnt ?? 0;
-    const totalPages = Math.ceil(total / perPage);
+    const totalPages = Math.max(1, Math.ceil(total / perPage));
 
-    // Fetch memes for current page - ultra-fast indexed execution
+    const orderByClause = useVoteJoin && sortParam !== "newest" && sortParam !== "oldest"
+      ? "COALESCE(hv.human_cnt, 0) DESC, COALESCE(hv.keep_cnt, 0) DESC, m.uploaded_at DESC"
+      : sortParam === "oldest"
+        ? "m.uploaded_at ASC"
+        : "m.uploaded_at DESC";
+
+    // Fetch memes for current page
     const selectCols = hasCol
       ? `
         m.id, m.title, m.image_url, m.storage_path,
@@ -174,7 +310,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     const query = `
       SELECT ${selectCols}
       ${baseQuery}
-      ORDER BY m.uploaded_at DESC
+      ORDER BY ${orderByClause}
       LIMIT ? OFFSET ?
     `;
 
@@ -185,21 +321,32 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     const memes = memeRows || [];
     const memeIds = memes.map((m) => m.id);
 
-    // Fetch all judge reviews for these memes (Human and AI judges)
+    // Fetch all judge reviews (both Human Judges 1-3 via LEFT JOIN and AI Judge 4)
     let reviews: JudgeReviewRow[] = [];
+    const aiEvalsByMeme = new Map<string, AiEvalRow>();
+
     if (memeIds.length > 0) {
       const placeholders = memeIds.map(() => "?").join(",");
       const { results: reviewResults } = await env.DB.prepare(`
         SELECT 
           c.meme_id, c.user_id, c.user_name, c.corpus_status, c.duplicate_of,
           c.topics, c.tone, c.humour_mechanisms, c.curator_note, c.reviewed_at,
-          u.username
+          u.username, u.display_name
         FROM meme_curation c
-        JOIN cat_users u ON u.id = c.user_id
+        LEFT JOIN cat_users u ON u.id = c.user_id
         WHERE c.meme_id IN (${placeholders})
-          AND (u.username IN ('judge1', 'judge2', 'judge3', 'judge4', 'ai-judge') OR u.id = 'user-judge4')
+          AND (
+            u.username IN ('judge1', 'judge2', 'judge3', 'judge4', 'ai-judge')
+            OR c.user_id IN ('user-judge1', 'user-judge2', 'user-judge3', 'user-judge4')
+          )
         ORDER BY 
-          CASE u.username
+          CASE COALESCE(u.username, CASE c.user_id
+            WHEN 'user-judge1' THEN 'judge1'
+            WHEN 'user-judge2' THEN 'judge2'
+            WHEN 'user-judge3' THEN 'judge3'
+            WHEN 'user-judge4' THEN 'judge4'
+            ELSE ''
+          END)
             WHEN 'judge1' THEN 1
             WHEN 'judge2' THEN 2
             WHEN 'judge3' THEN 3
@@ -209,6 +356,29 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
           END ASC
       `).bind(...memeIds).all<JudgeReviewRow>();
       reviews = reviewResults || [];
+
+      // Also fetch structured AI pre-evaluations from ingestion_ai_evaluations if available
+      try {
+        const hasAiTbl = await env.DB.prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'ingestion_ai_evaluations'"
+        ).first<{ name: string }>();
+        if (hasAiTbl) {
+          const { results: aiRows } = await env.DB.prepare(`
+            SELECT meme_id, state, decision, topics, tone, humour_mechanisms, confidence, reasoning, model, error_message, updated_at
+            FROM ingestion_ai_evaluations
+            WHERE meme_id IN (${placeholders})
+              AND judge_key = 'judge4'
+            ORDER BY updated_at DESC
+          `).bind(...memeIds).all<AiEvalRow>();
+          for (const row of aiRows || []) {
+            if (!aiEvalsByMeme.has(row.meme_id)) {
+              aiEvalsByMeme.set(row.meme_id, row);
+            }
+          }
+        }
+      } catch {
+        // Ignore if table not present in isolated schemas
+      }
     }
 
     const reviewsByMeme = new Map<string, JudgeReviewRow[]>();
@@ -223,10 +393,27 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
       const fullUrl = m.image_url || (m.storage_path && publicBase ? `${publicBase}/${m.storage_path.replace(/^\/+/, "")}` : "") || "";
       const memeReviews = reviewsByMeme.get(m.id) || [];
 
-      // Consensus evaluated strictly from designated human judges
-      const humanReviews = memeReviews.filter((r) => ["judge1", "judge2", "judge3"].includes(r.username || ""));
+      // Separate designated Human Judges (1-3) strictly from AI Judge (4)
+      const humanReviewMap = new Map<string, JudgeReviewRow>();
+      let aiReview: JudgeReviewRow | undefined;
 
-      // Build vote decision list for evaluateConsensus (include username so real production judge IDs match!)
+      for (const r of memeReviews) {
+        if (isDesignatedHumanVote({ user_id: r.user_id, username: r.username })) {
+          const key = normalizeJudgeSlot(r) || r.user_id;
+          if (!humanReviewMap.has(key)) {
+            humanReviewMap.set(key, r);
+          }
+        } else {
+          const uname = (r.username || "").toLowerCase();
+          if (uname === "judge4" || uname === "ai-judge" || r.user_id === "user-judge4") {
+            if (!aiReview) aiReview = r;
+          }
+        }
+      }
+
+      const humanReviews = Array.from(humanReviewMap.values());
+
+      // Consensus evaluated strictly from designated human judges
       const voteEntries = humanReviews.map((r) => ({
         user_id: r.user_id,
         userId: r.user_id,
@@ -239,44 +426,72 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
 
       const consensus = evaluateConsensus(voteEntries);
 
-      let parsedFinalTopics: string[] = [];
-      let parsedFinalMechanisms: string[] = [];
-      try {
-        if (m.final_topics) parsedFinalTopics = JSON.parse(m.final_topics);
-      } catch {
-        parsedFinalTopics = [];
-      }
-      try {
-        if (m.final_mechanisms) parsedFinalMechanisms = JSON.parse(m.final_mechanisms);
-      } catch {
-        parsedFinalMechanisms = [];
+      let keepCount = 0;
+      let excludedCount = 0;
+      let duplicateCount = 0;
+      for (const r of humanReviews) {
+        if (r.corpus_status === "keep") keepCount++;
+        else if (r.corpus_status === "excluded") excludedCount++;
+        else if (r.corpus_status === "duplicate") duplicateCount++;
       }
 
-      const formattedReviews = memeReviews.map((r) => {
-        let tList: string[] = [];
-        let mList: string[] = [];
-        try {
-          tList = JSON.parse(r.topics);
-        } catch {
-          tList = [];
-        }
-        try {
-          mList = JSON.parse(r.humour_mechanisms);
-        } catch {
-          mList = [];
-        }
+      const formattedHumanReviews = humanReviews.map((r) => {
+        const slotUsername = normalizeJudgeSlot(r);
+        const resolvedName =
+          r.display_name ||
+          (r.user_name && r.user_name !== "Curator" ? r.user_name : null) ||
+          (slotUsername ? defaultLabels[slotUsername] : null) ||
+          r.user_id;
         return {
           user_id: r.user_id,
-          user_name: r.user_name,
+          username: slotUsername,
+          user_name: resolvedName,
           corpus_status: r.corpus_status,
           duplicate_of: r.duplicate_of,
-          topics: tList,
+          topics: parseJsonArray(r.topics),
           tone: r.tone,
-          humour_mechanisms: mList,
+          humour_mechanisms: parseJsonArray(r.humour_mechanisms),
           curator_note: r.curator_note,
           reviewed_at: r.reviewed_at
         };
       });
+
+      // Build separated AI Judge advisory object
+      const aiEval = aiEvalsByMeme.get(m.id);
+      let aiJudgeObj = null;
+      if (aiEval) {
+        const dec = aiEval.decision === "keep" || aiEval.decision === "excluded" || aiEval.decision === "duplicate"
+          ? aiEval.decision
+          : (aiReview?.corpus_status === "keep" || aiReview?.corpus_status === "excluded" || aiReview?.corpus_status === "duplicate"
+            ? aiReview.corpus_status
+            : null);
+        aiJudgeObj = {
+          corpus_status: dec,
+          topics: parseJsonArray(aiEval.topics).length ? parseJsonArray(aiEval.topics) : parseJsonArray(aiReview?.topics),
+          tone: aiEval.tone ?? aiReview?.tone ?? null,
+          humour_mechanisms: parseJsonArray(aiEval.humour_mechanisms).length ? parseJsonArray(aiEval.humour_mechanisms) : parseJsonArray(aiReview?.humour_mechanisms),
+          confidence: aiEval.confidence ?? null,
+          reasoning: aiEval.reasoning ?? aiReview?.curator_note ?? null,
+          model: aiEval.model ?? null,
+          updated_at: aiEval.updated_at ?? aiReview?.reviewed_at ?? null,
+          error: aiEval.state === "failed" ? (aiEval.error_message || "AI evaluation failed") : null
+        };
+      } else if (aiReview) {
+        const dec = aiReview.corpus_status === "keep" || aiReview.corpus_status === "excluded" || aiReview.corpus_status === "duplicate"
+          ? aiReview.corpus_status
+          : null;
+        aiJudgeObj = {
+          corpus_status: dec,
+          topics: parseJsonArray(aiReview.topics),
+          tone: aiReview.tone ?? null,
+          humour_mechanisms: parseJsonArray(aiReview.humour_mechanisms),
+          confidence: null,
+          reasoning: aiReview.curator_note ?? null,
+          model: null,
+          updated_at: aiReview.reviewed_at ?? null,
+          error: null
+        };
+      }
 
       return {
         id: m.id,
@@ -287,15 +502,26 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
         purge_at: m.purge_at,
         exclusion_reason: m.exclusion_reason,
         consensus_status: consensus.outcome,
-        judges_count: memeReviews.length,
-        judges: formattedReviews,
-        ai_judge: null,
+        judges_count: humanReviews.length,
+        human_votes_count: humanReviews.length,
+        human_tallies: {
+          total: humanReviews.length,
+          keep: keepCount,
+          excluded: excludedCount,
+          duplicate: duplicateCount,
+          is_two_zero_keep: humanReviews.length === 2 && keepCount === 2,
+          is_two_zero_exclude: humanReviews.length === 2 && excludedCount === 2,
+          is_two_zero_duplicate: humanReviews.length === 2 && duplicateCount === 2,
+          is_tie_split: humanReviews.length === 2 && keepCount < 2 && excludedCount < 2 && duplicateCount < 2
+        },
+        judges: formattedHumanReviews,
+        ai_judge: aiJudgeObj,
         final_decision: m.final_status ? {
           corpus_status: m.final_status,
           duplicate_of: m.final_duplicate_of,
-          topics: parsedFinalTopics,
+          topics: parseJsonArray(m.final_topics),
           tone: m.final_tone,
-          humour_mechanisms: parsedFinalMechanisms,
+          humour_mechanisms: parseJsonArray(m.final_mechanisms),
           curator_note: m.final_note,
           resolved_at: m.resolved_at
         } : null
@@ -307,6 +533,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
       per_page: perPage,
       total,
       total_pages: totalPages,
+      human_judges_roster: humanJudgesRoster,
       memes: data
     });
   } catch (err: unknown) {

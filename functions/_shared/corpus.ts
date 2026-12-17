@@ -588,13 +588,21 @@ export async function purgeMeme(
   return { success: true, r2_deleted: r2Deleted };
 }
 
+export interface ApplyConsensusOptions {
+  /** Allow early settlement when 2 designated human judges both voted Keep (2:0:0), since 3rd vote cannot overturn K >= 2. */
+  allowTwoZeroKeep?: boolean;
+  /** Optional actor name recorded in meme_state_log when applying consensus. */
+  actor?: string;
+}
+
 /**
  * Reads votes from meme_curation, evaluates consensus, and applies outcome.
  * Safe to call concurrently or repeatedly.
  */
 export async function applyConsensus(
   env: Env,
-  memeId: string
+  memeId: string,
+  options?: ApplyConsensusOptions
 ): Promise<{ settled: boolean; outcome: string; split?: string }> {
   const currentMeme = await env.DB.prepare(
     "SELECT id, corpus_status FROM memes WHERE id = ?"
@@ -618,14 +626,37 @@ export async function applyConsensus(
 
   const votes = votesRes.results || [];
   const evalResult = evaluateConsensus(votes);
+  const actor = options?.actor || "consensus_engine";
 
   if (evalResult.outcome === "pending") {
+    // Optional mathematically safe 2:0 Keep settlement (never guesses 0:2 Exclude or 1:1 Splits)
+    if (options?.allowTwoZeroKeep && currentMeme.corpus_status === "archive" && evalResult.votesCount === 2) {
+      const twoVotes = new Map<string, VoteDecision>();
+      for (const v of votes) {
+        const uid = (v.user_id || v.userId || v.username || "").trim();
+        if (!uid || !isDesignatedHumanVote(v)) continue;
+        const dec = (v.corpus_status || v.decision) as VoteDecision;
+        if (dec === "keep" || dec === "excluded" || dec === "duplicate") {
+          twoVotes.set(uid, dec);
+        }
+      }
+      const decisions = Array.from(twoVotes.values());
+      const keepCount = decisions.filter((d) => d === "keep").length;
+      if (twoVotes.size === 2 && keepCount === 2) {
+        await transitionMeme(env, memeId, "active", {
+          actor,
+          reason: "majority_2_0_keep",
+          expectedFrom: currentMeme.corpus_status
+        });
+        return { settled: true, outcome: "active", split: "2:0:0" };
+      }
+    }
     return { settled: false, outcome: "pending", split: `votes:${evalResult.votesCount}` };
   }
 
   if (evalResult.outcome === "purge") {
     await purgeMeme(env, memeId, {
-      actor: "consensus_engine",
+      actor,
       reason: "unanimous_exclude",
       detail: JSON.stringify(votes)
     });
@@ -634,7 +665,7 @@ export async function applyConsensus(
 
   if (evalResult.outcome === "active" || evalResult.outcome === "excluded" || evalResult.outcome === "conflict") {
     await transitionMeme(env, memeId, evalResult.outcome, {
-      actor: "consensus_engine",
+      actor,
       reason: evalResult.reason,
       expectedFrom: currentMeme.corpus_status,
       duplicateOf: evalResult.outcome === "excluded" ? (evalResult.duplicateOf ?? null) : null
@@ -693,6 +724,20 @@ export interface CorpusSummaryData {
   archive_breakdown: {
     ready: number;
     force_removed: number;
+  };
+  consensus_breakdown: {
+    archive_total: number;
+    complete_backlog: number;
+    majority_keep_2_0: number;
+    majority_keep_2_0_stale_7d: number;
+    majority_keep_ready: number;
+    majority_exclude_2_0: number;
+    majority_exclude_ready: number;
+    majority_duplicate_2_0: number;
+    tie_split_1_1: number;
+    incomplete_1_vote: number;
+    ai_only_0_votes: number;
+    has_human_votes: number;
   };
 }
 
@@ -934,6 +979,90 @@ export async function getCorpusSummary(
       } catch {}
     }
 
+    // Consolidated Query E: Archive consensus breakdown across all designated human judge votes
+    const consensusBreakdown = {
+      archive_total: counts.archive,
+      complete_backlog: 0,
+      majority_keep_2_0: 0,
+      majority_keep_2_0_stale_7d: 0,
+      majority_keep_ready: 0,
+      majority_exclude_2_0: 0,
+      majority_exclude_ready: 0,
+      majority_duplicate_2_0: 0,
+      tie_split_1_1: 0,
+      incomplete_1_vote: 0,
+      ai_only_0_votes: counts.archive,
+      has_human_votes: 0
+    };
+
+    if (counts.archive > 0) {
+      const allDesignatedIds = Array.from(new Set([...judgeIds, "user-judge1", "user-judge2", "user-judge3"]));
+      const ph = allDesignatedIds.map(() => "?").join(", ");
+      try {
+        const cbRes = await env.DB.prepare(`
+          SELECT
+            COUNT(*) AS archive_total,
+            COALESCE(SUM(CASE WHEN human_cnt >= 3 THEN 1 ELSE 0 END), 0) AS complete_backlog,
+            COALESCE(SUM(CASE WHEN human_cnt = 2 AND keep_cnt = 2 THEN 1 ELSE 0 END), 0) AS majority_keep_2_0,
+            COALESCE(SUM(CASE WHEN human_cnt = 2 AND keep_cnt = 2 AND last_vote_at IS NOT NULL AND last_vote_at <= datetime('now', '-7 days') THEN 1 ELSE 0 END), 0) AS majority_keep_2_0_stale_7d,
+            COALESCE(SUM(CASE WHEN human_cnt = 2 AND excl_cnt = 2 THEN 1 ELSE 0 END), 0) AS majority_exclude_2_0,
+            COALESCE(SUM(CASE WHEN human_cnt = 2 AND dup_cnt = 2 THEN 1 ELSE 0 END), 0) AS majority_duplicate_2_0,
+            COALESCE(SUM(CASE WHEN human_cnt = 2 AND keep_cnt < 2 AND excl_cnt < 2 AND dup_cnt < 2 THEN 1 ELSE 0 END), 0) AS tie_split_1_1,
+            COALESCE(SUM(CASE WHEN human_cnt = 1 THEN 1 ELSE 0 END), 0) AS incomplete_1_vote,
+            COALESCE(SUM(CASE WHEN human_cnt = 0 THEN 1 ELSE 0 END), 0) AS ai_only_0_votes,
+            COALESCE(SUM(CASE WHEN human_cnt >= 3 AND keep_cnt >= 2 THEN 1 ELSE 0 END), 0) AS backlog_keep,
+            COALESCE(SUM(CASE WHEN human_cnt >= 3 AND keep_cnt < 2 AND (excl_cnt >= 2 OR dup_cnt >= 2) THEN 1 ELSE 0 END), 0) AS backlog_exclude
+          FROM (
+            SELECT
+              m.id,
+              COUNT(DISTINCT CASE WHEN c.user_id IS NOT NULL THEN c.user_id END) AS human_cnt,
+              COUNT(DISTINCT CASE WHEN c.corpus_status = 'keep' THEN c.user_id END) AS keep_cnt,
+              COUNT(DISTINCT CASE WHEN c.corpus_status = 'excluded' THEN c.user_id END) AS excl_cnt,
+              COUNT(DISTINCT CASE WHEN c.corpus_status = 'duplicate' THEN c.user_id END) AS dup_cnt,
+              MAX(COALESCE(c.updated_at, c.reviewed_at)) AS last_vote_at
+            FROM memes m
+            LEFT JOIN meme_curation c
+              ON c.meme_id = m.id
+              AND c.user_id IN (${ph})
+              AND c.corpus_status IN ('keep', 'excluded', 'duplicate')
+            WHERE ${archiveFilterSql}
+            GROUP BY m.id
+          )
+        `).bind(...allDesignatedIds).first<{
+          archive_total: number;
+          complete_backlog: number;
+          majority_keep_2_0: number;
+          majority_keep_2_0_stale_7d: number;
+          majority_exclude_2_0: number;
+          majority_duplicate_2_0: number;
+          tie_split_1_1: number;
+          incomplete_1_vote: number;
+          ai_only_0_votes: number;
+          backlog_keep: number;
+          backlog_exclude: number;
+        }>();
+
+        if (cbRes) {
+          const totalArch = Number(cbRes.archive_total || 0);
+          const aiOnly = Number(cbRes.ai_only_0_votes || 0);
+          const majKeep20 = Number(cbRes.majority_keep_2_0 || 0);
+          const backlogKeep = Number(cbRes.backlog_keep || 0);
+          consensusBreakdown.archive_total = totalArch;
+          consensusBreakdown.complete_backlog = Number(cbRes.complete_backlog || 0);
+          consensusBreakdown.majority_keep_2_0 = majKeep20;
+          consensusBreakdown.majority_keep_2_0_stale_7d = Number(cbRes.majority_keep_2_0_stale_7d || 0);
+          consensusBreakdown.majority_keep_ready = majKeep20 + backlogKeep;
+          consensusBreakdown.majority_exclude_2_0 = Number(cbRes.majority_exclude_2_0 || 0);
+          consensusBreakdown.majority_exclude_ready = Number(cbRes.backlog_exclude || 0);
+          consensusBreakdown.majority_duplicate_2_0 = Number(cbRes.majority_duplicate_2_0 || 0);
+          consensusBreakdown.tie_split_1_1 = Number(cbRes.tie_split_1_1 || 0);
+          consensusBreakdown.incomplete_1_vote = Number(cbRes.incomplete_1_vote || 0);
+          consensusBreakdown.ai_only_0_votes = aiOnly;
+          consensusBreakdown.has_human_votes = Math.max(0, totalArch - aiOnly);
+        }
+      } catch {}
+    }
+
     return {
       draft: counts.draft,
       archive: counts.archive,
@@ -962,7 +1091,8 @@ export async function getCorpusSummary(
       archive_breakdown: {
         ready: archiveReady,
         force_removed: archiveForceRemoved
-      }
+      },
+      consensus_breakdown: consensusBreakdown
     };
   });
 }

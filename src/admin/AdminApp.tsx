@@ -1572,6 +1572,55 @@ export default function AdminApp() {
                   </div>
                 </div>
 
+                {/* Archive Consensus Summary Strip (read-only from cached corpus summary) */}
+                {statusFilter === "archive" && corpusSummary?.consensus_breakdown && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", alignItems: "center", justifyContent: "space-between", marginBottom: "12px", padding: "10px 14px", background: "#141414", border: "2px solid #f4c300" }}>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", alignItems: "center", fontSize: "12px" }}>
+                      <strong style={{ color: "#f4c300", fontFamily: "var(--font-display)", letterSpacing: "0.04em" }}>
+                        ARCHIVE VOTING STATUS:
+                      </strong>
+                      <span style={{ color: "#34c759", fontWeight: 700 }}>
+                        2:0 Keep Ready: {corpusSummary.consensus_breakdown.majority_keep_ready.toLocaleString()}
+                        {corpusSummary.consensus_breakdown.majority_keep_2_0_stale_7d > 0
+                          ? ` (${corpusSummary.consensus_breakdown.majority_keep_2_0_stale_7d} >7d)`
+                          : ""}
+                      </span>
+                      <span style={{ color: "#666" }}>|</span>
+                      <span style={{ color: "#ff6961" }}>
+                        2:0 Excl Lead: {corpusSummary.consensus_breakdown.majority_exclude_2_0.toLocaleString()}
+                      </span>
+                      <span style={{ color: "#666" }}>|</span>
+                      <span style={{ color: "#ff9500" }}>
+                        1:1 Splits: {corpusSummary.consensus_breakdown.tie_split_1_1.toLocaleString()}
+                      </span>
+                      <span style={{ color: "#666" }}>|</span>
+                      <span style={{ color: "#38bdf8" }}>
+                        1/3 Votes: {corpusSummary.consensus_breakdown.incomplete_1_vote.toLocaleString()}
+                      </span>
+                      <span style={{ color: "#666" }}>|</span>
+                      <span style={{ color: "#a1a1aa" }}>
+                        0/3 AI-Only: {corpusSummary.consensus_breakdown.ai_only_0_votes.toLocaleString()}
+                      </span>
+                      {corpusSummary.consensus_breakdown.complete_backlog > 0 && (
+                        <>
+                          <span style={{ color: "#666" }}>|</span>
+                          <span style={{ color: "#60a5fa", fontWeight: 700 }}>
+                            3/3 Backlog: {corpusSummary.consensus_breakdown.complete_backlog.toLocaleString()}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openWorkspaceRoute("/curate")}
+                      className="brutalist-border-sm brutalist-interactive"
+                      style={{ padding: "5px 10px", background: "#9b30ff", color: "#fff", fontWeight: 700, fontSize: "11px", cursor: "pointer" }}
+                    >
+                      ⚖️ SuperAdmin Votes &amp; Hold-to-Resolve
+                    </button>
+                  </div>
+                )}
+
                 {/* Bulk Actions Header */}
                 {(statusFilter === "archive" || statusFilter === "excluded" || selectedIds.size > 0) && (
                   <div style={{ display: "flex", gap: "12px", alignItems: "center", marginBottom: "16px", padding: "12px", background: "var(--surface-container)", border: "2px solid black" }}>

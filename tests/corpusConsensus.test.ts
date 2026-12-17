@@ -4,6 +4,7 @@ import {
   evaluateConsensus,
   isLegalTransition,
   runLegacyDataMigration,
+  getCorpusSummary,
   CORPUS_STATES,
   VOTE_OPTIONS,
   STATE_METADATA,
@@ -302,9 +303,14 @@ function setupConsensusE2EDb() {
       meme_id TEXT,
       judge_key TEXT,
       state TEXT,
+      decision TEXT,
       topics TEXT,
       tone TEXT,
       humour_mechanisms TEXT,
+      confidence REAL,
+      reasoning TEXT,
+      model TEXT,
+      error_message TEXT,
       updated_at TEXT
     );
     CREATE TABLE ai_curation_predictions (
@@ -636,5 +642,139 @@ describe("End-to-End Majority Consensus Workflow (Production Judge IDs)", () => 
     await runLegacyDataMigration(env, "test");
     expect(sqlite.prepare("SELECT corpus_status FROM meme_curation_final WHERE meme_id = 'm-active-bad'").get()).toEqual({ corpus_status: "keep" });
     expect(sqlite.prepare("SELECT corpus_status FROM meme_curation_final WHERE meme_id = 'm-draft-bad'").get()).toBeUndefined();
+  });
+
+  it("separates Human Judges 1-3 from AI Judge in Archive, sorts human votes upfront, computes consensus_breakdown, and safely bulk-resolves 2:0 Keep + >7d stale 2:0 Keep", async () => {
+    const { sqlite, env } = setupConsensusE2EDb();
+    const oldVoteTs = "2026-10-01T00:00:00.000Z";
+    const freshVoteTs = new Date().toISOString();
+
+    sqlite.exec(`
+      INSERT INTO memes (id, title, storage_path, status, corpus_status, is_active, uploaded_at) VALUES
+        ('m-ai-only',     'AI Only Newest',    'm/ai.png',   'archived', 'archive', 0, '2026-12-17T12:00:00.000Z'),
+        ('m-one-vote',    'One Human Vote',    'm/one.png',  'archived', 'archive', 0, '2026-12-16T12:00:00.000Z'),
+        ('m-2keep-stale', 'Two Keep Stale',    'm/2ks.png',  'archived', 'archive', 0, '2026-12-01T12:00:00.000Z'),
+        ('m-2keep-fresh', 'Two Keep Fresh',    'm/2kf.png',  'archived', 'archive', 0, '2026-12-15T12:00:00.000Z'),
+        ('m-2excl-stale', 'Two Excl Stale',    'm/2es.png',  'archived', 'archive', 0, '2026-12-02T12:00:00.000Z'),
+        ('m-tie-split',   'Tie 1:1 Split',     'm/tie.png',  'archived', 'archive', 0, '2026-12-10T12:00:00.000Z');
+
+      INSERT INTO meme_curation (id, meme_id, user_id, user_name, corpus_status, topics, tone, humour_mechanisms, reviewed_at, updated_at) VALUES
+        -- AI Judge advisory votes across all archive memes
+        ('ai0', 'm-ai-only',     'user-judge4',   'AI Judge',    'keep',     '["Gaming"]',        'Witty',   '["Irony"]',      '${freshVoteTs}', '${freshVoteTs}'),
+        ('ai1', 'm-one-vote',    'user-judge4',   'AI Judge',    'keep',     '["Animals"]',       'Wholesome','["Relatability"]', '${freshVoteTs}', '${freshVoteTs}'),
+        ('ai2', 'm-2keep-stale', 'user-judge4',   'AI Judge',    'keep',     '["Technology"]',    'Dry',     '["Satire"]',     '${oldVoteTs}', '${oldVoteTs}'),
+        -- 1 human vote
+        ('v1',  'm-one-vote',    'user-45767420', 'Judge One',   'keep',     '["Animals"]',       'Wholesome','["Relatability"]', '${freshVoteTs}', '${freshVoteTs}'),
+        -- 2:0 Keep (>7d old)
+        ('v2a', 'm-2keep-stale', 'user-45767420', 'Judge One',   'keep',     '["Technology"]',    'Dry',     '["Satire"]',     '${oldVoteTs}', '${oldVoteTs}'),
+        ('v2b', 'm-2keep-stale', 'user-4F3313FB', 'Judge Two',   'keep',     '["Technology"]',    'Dry',     '["Satire"]',     '${oldVoteTs}', '${oldVoteTs}'),
+        -- 2:0 Keep (fresh <7d)
+        ('v3a', 'm-2keep-fresh', 'user-45767420', 'Judge One',   'keep',     '["Food"]',          'Absurd',  '["Exaggeration"]', '${freshVoteTs}', '${freshVoteTs}'),
+        ('v3b', 'm-2keep-fresh', 'user-4F3313FB', 'Judge Two',   'keep',     '["Food"]',          'Absurd',  '["Exaggeration"]', '${freshVoteTs}', '${freshVoteTs}'),
+        -- 0:2 Exclude (>7d old) - must stay waiting for Judge 3 (3:0 Purge vs 2:1 Soft Exclude)
+        ('v4a', 'm-2excl-stale', 'user-45767420', 'Judge One',   'excluded', '[]',                NULL,      '[]',             '${oldVoteTs}', '${oldVoteTs}'),
+        ('v4b', 'm-2excl-stale', 'user-4F3313FB', 'Judge Two',   'excluded', '[]',                NULL,      '[]',             '${oldVoteTs}', '${oldVoteTs}'),
+        -- 1:1 Split (>7d old) - must stay waiting for Judge 3 tie-break
+        ('v5a', 'm-tie-split',   'user-45767420', 'Judge One',   'keep',     '["Work / Education"]',NULL,      '[]',             '${oldVoteTs}', '${oldVoteTs}'),
+        ('v5b', 'm-tie-split',   'user-4F3313FB', 'Judge Two',   'excluded', '[]',                NULL,      '[]',             '${oldVoteTs}', '${oldVoteTs}');
+    `);
+
+    // 1. Default Archive query puts human-voted (2-vote) memes before 1-vote and AI-only memes,
+    //    NEVER counts AI Judge inside judges_count / human_votes_count, and populates separated ai_judge.
+    const archList = await (await superMemesGet({
+      request: new Request("https://example.test/api/curate/super/memes?filter=archive", {
+        headers: { Authorization: "Bearer tok-sa" },
+      }),
+      env,
+    } as any)).json() as any;
+
+    expect(archList.total).toBe(6);
+    expect(archList.human_judges_roster.map((j: any) => j.username)).toEqual(["judge1", "judge2", "judge3"]);
+
+    const byId = new Map<string, any>(archList.memes.map((m: any) => [m.id, m]));
+    const aiOnlyItem = byId.get("m-ai-only");
+    expect(aiOnlyItem.human_votes_count).toBe(0);
+    expect(aiOnlyItem.judges_count).toBe(0);
+    expect(aiOnlyItem.judges).toEqual([]);
+    expect(aiOnlyItem.ai_judge.corpus_status).toBe("keep");
+    expect(aiOnlyItem.ai_judge.topics).toEqual(["Gaming"]);
+
+    // Order: 2-vote items come before 1-vote, which comes before 0-vote AI-only
+    expect(archList.memes[archList.memes.length - 1].id).toBe("m-ai-only");
+    expect(archList.memes[archList.memes.length - 2].id).toBe("m-one-vote");
+    expect(byId.get("m-2keep-fresh").human_tallies.is_two_zero_keep).toBe(true);
+    expect(byId.get("m-2excl-stale").human_tallies.is_two_zero_exclude).toBe(true);
+    expect(byId.get("m-tie-split").human_tallies.is_tie_split).toBe(true);
+
+    // 2. Sub-filters match exact buckets
+    const keepFilterRes = await (await superMemesGet({
+      request: new Request("https://example.test/api/curate/super/memes?filter=majority_keep", {
+        headers: { Authorization: "Bearer tok-sa" },
+      }),
+      env,
+    } as any)).json() as any;
+    expect(keepFilterRes.memes.map((m: any) => m.id).sort()).toEqual(["m-2keep-fresh", "m-2keep-stale"]);
+
+    const splitFilterRes = await (await superMemesGet({
+      request: new Request("https://example.test/api/curate/super/memes?filter=tie_split", {
+        headers: { Authorization: "Bearer tok-sa" },
+      }),
+      env,
+    } as any)).json() as any;
+    expect(splitFilterRes.memes.map((m: any) => m.id)).toEqual(["m-tie-split"]);
+
+    // 3. Cached summary consensus_breakdown matches DB exactly
+    const summary = await getCorpusSummary(env, { fresh: true });
+    expect(summary.consensus_breakdown).toEqual({
+      archive_total: 6,
+      complete_backlog: 0,
+      majority_keep_2_0: 2,
+      majority_keep_2_0_stale_7d: 1,
+      majority_keep_ready: 2,
+      majority_exclude_2_0: 1,
+      majority_exclude_ready: 0,
+      majority_duplicate_2_0: 0,
+      tie_split_1_1: 1,
+      incomplete_1_vote: 1,
+      ai_only_0_votes: 1,
+      has_human_votes: 5,
+    });
+
+    // 4. Stale (>7d) 2:0 Keep auto-settles in hourly maintenance, while fresh 2:0 Keep, >7d 0:2 Exclude, and >7d 1:1 Split remain in archive
+    const maintRes = await runMaintenance(env as any);
+    expect(maintRes.settled_stale_2_0_keep).toBe(1);
+    expect(sqlite.prepare("SELECT corpus_status, is_active FROM memes WHERE id = 'm-2keep-stale'").get()).toEqual({ corpus_status: "active", is_active: 1 });
+    expect(sqlite.prepare("SELECT corpus_status FROM meme_curation_final WHERE meme_id = 'm-2keep-stale'").get()).toEqual({ corpus_status: "keep" });
+    expect(sqlite.prepare("SELECT corpus_status FROM memes WHERE id = 'm-2keep-fresh'").get()).toEqual({ corpus_status: "archive" });
+    expect(sqlite.prepare("SELECT corpus_status FROM memes WHERE id = 'm-2excl-stale'").get()).toEqual({ corpus_status: "archive" });
+    expect(sqlite.prepare("SELECT corpus_status FROM memes WHERE id = 'm-tie-split'").get()).toEqual({ corpus_status: "archive" });
+
+    // 5. Hold-to-Resolve bulk-resolve mode='majority_keep' promotes remaining 2:0 Keep -> active, skips 0:2 Exclude & 1:1 Split, and is idempotent on repeat
+    const bulkKeep = await (await bulkResolvePost({
+      request: new Request("https://example.test/api/curate/super/bulk-resolve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer tok-sa" },
+        body: JSON.stringify({ mode: "majority_keep", limit: 50 }),
+      }),
+      env,
+    } as any)).json() as any;
+    expect(bulkKeep.resolved).toBe(1);
+    expect(bulkKeep.remaining).toBe(0);
+    expect(sqlite.prepare("SELECT corpus_status, is_active FROM memes WHERE id = 'm-2keep-fresh'").get()).toEqual({ corpus_status: "active", is_active: 1 });
+    expect(sqlite.prepare("SELECT corpus_status FROM meme_curation_final WHERE meme_id = 'm-2keep-fresh'").get()).toEqual({ corpus_status: "keep" });
+    expect(sqlite.prepare("SELECT corpus_status FROM memes WHERE id = 'm-2excl-stale'").get()).toEqual({ corpus_status: "archive" });
+    expect(sqlite.prepare("SELECT corpus_status FROM memes WHERE id = 'm-tie-split'").get()).toEqual({ corpus_status: "archive" });
+
+    // Repeat bulk-resolve is safe and does nothing extra
+    const bulkKeepRepeat = await (await bulkResolvePost({
+      request: new Request("https://example.test/api/curate/super/bulk-resolve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer tok-sa" },
+        body: JSON.stringify({ mode: "majority_keep", limit: 50 }),
+      }),
+      env,
+    } as any)).json() as any;
+    expect(bulkKeepRepeat.resolved).toBe(0);
+    expect(bulkKeepRepeat.remaining).toBe(0);
   });
 });

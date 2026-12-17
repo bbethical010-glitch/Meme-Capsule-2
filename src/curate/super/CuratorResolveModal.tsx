@@ -19,7 +19,16 @@ export default function CuratorResolveModal({
   onClose,
   onResolved
 }: CuratorResolveModalProps) {
-  const initial = meme.final_decision || (meme.judges.length > 0 ? meme.judges[0] : null);
+  const initial = meme.final_decision
+    || (meme.judges.length > 0 ? meme.judges[0] : null)
+    || (meme.ai_judge && meme.ai_judge.corpus_status ? {
+      corpus_status: meme.ai_judge.corpus_status,
+      duplicate_of: null,
+      topics: meme.ai_judge.topics || [],
+      tone: meme.ai_judge.tone || null,
+      humour_mechanisms: meme.ai_judge.humour_mechanisms || [],
+      curator_note: meme.ai_judge.reasoning || ""
+    } : null);
 
   const [status, setStatus] = useState<CorpusStatus>(initial?.corpus_status || "keep");
   const [duplicateOf, setDuplicateOf] = useState<string>(initial?.duplicate_of || "");
@@ -152,15 +161,15 @@ export default function CuratorResolveModal({
             </div>
 
             <h4 className="curate-anton" style={{ color: "#9b30ff", margin: "0 0 8px 0", fontSize: "14px" }}>
-              JUDGES SUBMISSIONS ({meme.judges.length})
+              HUMAN JUDGES SUBMISSIONS ({meme.human_votes_count ?? meme.judges.length}/3)
             </h4>
 
             {meme.judges.length === 0 ? (
-              <div style={{ fontSize: "12px", color: "#666", padding: "12px", background: "#161616" }}>
-                No judges have reviewed this meme yet.
+              <div style={{ fontSize: "12px", color: "#666", padding: "12px", background: "#161616", marginBottom: "10px" }}>
+                No designated human judges have reviewed this meme yet.
               </div>
             ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: "10px", marginBottom: "12px" }}>
                 {meme.judges.map((j) => (
                   <div
                     key={j.user_id}
@@ -211,7 +220,7 @@ export default function CuratorResolveModal({
                       ⚡ ADOPT {j.user_name.toUpperCase()}'S DECISION
                     </button>
 
-                    {(meme.corpus_status === "excluded" || meme.corpus_status === "conflict") &&
+                    {(meme.corpus_status === "archive" || meme.corpus_status === "excluded" || meme.corpus_status === "conflict") &&
                       j.user_id !== "user-judge4" &&
                       j.user_name.toLowerCase() !== "ai judge" && (
                         <div style={{ display: "flex", gap: "4px", marginTop: "6px" }}>
@@ -240,6 +249,62 @@ export default function CuratorResolveModal({
                       )}
                   </div>
                 ))}
+              </div>
+            )}
+
+            {meme.ai_judge && (
+              <div style={{ background: "#1b1724", border: "1px dashed #9b30ff", padding: "10px", fontSize: "12px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+                  <strong style={{ color: "#c084fc" }}>AI JUDGE (ADVISORY ONLY)</strong>
+                  <span
+                    style={{
+                      fontSize: "10px",
+                      fontFamily: "Anton",
+                      padding: "2px 6px",
+                      background: meme.ai_judge.corpus_status === "keep" ? "#34C759" : meme.ai_judge.corpus_status === "excluded" ? "#FF3B30" : "#555",
+                      color: "#121212"
+                    }}
+                  >
+                    {(meme.ai_judge.corpus_status || "UNAVAILABLE").toUpperCase()}
+                  </span>
+                </div>
+                <div style={{ color: "#aaa", fontSize: "11px", marginBottom: "4px" }}>
+                  <strong>Topics:</strong> {meme.ai_judge.topics.length ? meme.ai_judge.topics.join(", ") : "None"}
+                </div>
+                <div style={{ color: "#aaa", fontSize: "11px", marginBottom: "4px" }}>
+                  <strong>Tone:</strong> {meme.ai_judge.tone || "None"} | <strong>Mechanisms:</strong> {meme.ai_judge.humour_mechanisms.length ? meme.ai_judge.humour_mechanisms.join(", ") : "None"}
+                </div>
+                {meme.ai_judge.reasoning && (
+                  <div style={{ color: "#9ca3af", fontSize: "11px", marginBottom: "6px" }}>
+                    <strong>Note:</strong> {meme.ai_judge.reasoning}
+                  </div>
+                )}
+                {meme.ai_judge.corpus_status && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!meme.ai_judge?.corpus_status) return;
+                      setStatus(meme.ai_judge.corpus_status);
+                      setDuplicateOf("");
+                      setTopics(meme.ai_judge.topics || []);
+                      setTone(meme.ai_judge.tone || null);
+                      setMechanisms(meme.ai_judge.humour_mechanisms || []);
+                      setNote(meme.ai_judge.reasoning || "");
+                    }}
+                    style={{
+                      width: "100%",
+                      background: "#2b213b",
+                      border: "1px solid #9b30ff",
+                      color: "#e9d5ff",
+                      padding: "4px",
+                      fontFamily: "Oswald",
+                      fontSize: "11px",
+                      cursor: "pointer"
+                    }}
+                  >
+                    ⚡ ADOPT AI ADVISORY TAGS
+                  </button>
+                )}
               </div>
             )}
           </div>
