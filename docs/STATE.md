@@ -6,7 +6,7 @@ architecture: Cloudflare Pages + Functions + D1 (SQLite) + R2 Media CDN + Worker
 deployed_url: https://meme-capsule-eww.pages.dev
 mobile_companion_app: com.meme.capsule (v3.8 / versionCode 29; v3.7 / versionCode 28 on Google Play)
 web_companion_platform: https://memecapsule.wtf
-updated: 2026-12-15
+updated: 2026-12-17
 ---
 
 # Project State: Meme Capsule (Serverless Edge Backend & Curation Engine)
@@ -15,7 +15,15 @@ updated: 2026-12-15
 
 This repository serves as the **Serverless Edge Backend, Multi-Judge Curation Engine, Moderation Hub, and Administration Portal** for the Meme Capsule ecosystem. It is deployed on Cloudflare Pages at `https://meme-capsule-eww.pages.dev`.
 
-### Latest Implementation (`2026-12-15` — Migration `034` & Cloudflare Free-Tier Optimization Rollout `OPT-01..OPT-09`):
+### Latest Implementation (`2026-12-17` — Majority-Consensus End-to-End Audit, SuperAdmin Alignment & Auth Hardening):
+- **Live D1 Consensus Audit & Root-Cause Fixes (`functions/_shared/corpus.ts`, `super/memes.ts`, `super/bulk-resolve.ts`, `super/resolve.ts`, `workers/curationMaintenance.ts`)**:
+  - Verified that the 3-human-judge majority consensus engine (`applyConsensus()` inside `functions/_shared/corpus.ts`) IS active on live `/curate` votes, while uncovering critical gaps where SuperAdmin dashboards (`super/memes.ts`), bulk conflict auto-resolution (`super/bulk-resolve.ts`), and the hourly maintenance worker (`workers/curationMaintenance.ts`) checked literal `user-judge1/2/3` strings instead of live `cat_users.username` values (`judge1`=`user-45767420`, `judge2`=`user-4F3313FB`, `judge3`=`user-763C7ACC`).
+  - Exported `isDesignatedHumanVote()` and canonical taxonomy tie-breaking in `functions/_shared/corpus.ts`; updated `evaluateConsensus()` to route differing `duplicate_of` targets (`D >= 2`) to `conflict` arbitration and return the agreed `duplicateOf` target on majority duplicate; preserved SuperAdmin `resolvedMetadata`, `duplicate_of`, and `curator_note` in `transitionMeme()`, mirrored resolved metadata back onto `memes`, and unlocked `applyConsensus()` on `conflict` memes so judge vote edits recalculate consensus cleanly.
+  - Updated `super/resolve.ts`, `src/curate/super/curateSuperApi.ts`, and `src/curate/super/CuratorResolveModal.tsx` to persist arbitration taxonomy/duplicate metadata, allow inline `edit_vote` corrections across `archive`/`conflict`/`excluded`, and invalidate `corpus:epoch:v1` caches (`super/resolve.ts` + `super/bulk-resolve.ts`).
+  - Closed missing auth checks on `functions/api/curate/save.ts` and `approve.ts` (`401` unauthenticated, `403` AI Judge block, `ADMIN_API_TOKEN` mapped to real `judge1` `cat_users.id`), updated `src/admin/AdminApp.tsx::handleSaveCuration` to report live consensus status, and upgraded `runLegacyDataMigration()` (`POST /api/admin/corpus/migrate-legacy`) to reconcile 23 legacy `meme_curation_final` contradictions discovered in live D1 (`16` active memes missing `'keep'` ledger rows + `7` draft memes holding stale ledger rows).
+  - Verified with `npx tsx scripts/check-state-writers.ts`, `npm test` (`119/119` Vitest + `9/9` consensus script tests), and `npm run build`.
+
+### Earlier Implementation (`2026-12-15` — Migration `034` & Cloudflare Free-Tier Optimization Rollout `OPT-01..OPT-09`):
 - **Migration `034_optimization_indexes.sql` & Zero-Data-Loss Rollout (`docs/CLOUDFLARE_RESOURCE_AUDIT.md` v1.2.0)**:
   - Applied 5 additive covering/partial indexes live via `/api/admin/sql` (`idx_memes_storage_path`, `idx_memes_is_nsfw`, `idx_memes_delivery_random`, `idx_curation_user_status_meme`, `idx_curation_meme_user_status`), maintaining 100% live data parity (`3,201` memes: `780` active, `1,495` archive, `926` draft; all judge votes, `573` historical `judge5` rows, and `22` `meme_force_removals` rows intact; `drive_collector` & `ai_curator` paused at rest).
   - **Analytics KV & Polling (`OPT-01`, `OPT-05`)**: Added isolate-memory rate limiting (`functions/_shared/rateLimitMemory.ts`), replaced per-request `ANALYTICS_KV` writes/lists/deletes with O(1) `analytics:epoch` versioning, raised live KV TTL (`3s -> 15s`), derived live health counts from D1 `android_live_minute`, skipped idle aggregator busts, and slowed passive `AnalyticsPreviewPage` polling (`10s ?fresh=1` -> `30s` cached).

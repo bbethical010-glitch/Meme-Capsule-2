@@ -327,14 +327,14 @@ Public routes (`/api/random-meme`, `/api/daily-meme`, `/api/memes/random`, and `
 
 ## Authoritative Resolution & Active Pool Synchronization
 
-Human Layer 0 curation is a three-judge majority workflow. Judges 1-3 each have one independent `meme_curation` row per meme. The queue excludes only the current judge's own vote and finalized/arbitration cases, and the regular judge response never exposes another human's vote.
+Human Layer 0 curation is a three-judge majority workflow. Judges 1-3 (identified by `cat_users.username IN ('judge1', 'judge2', 'judge3')` or legacy `user-judge1..3` IDs via `isDesignatedHumanVote()`) each have one independent `meme_curation` row per meme (`judge4`/`ai-judge` advisory evaluations are excluded from human consensus). The queue excludes only the current judge's own vote and finalized/arbitration cases, and the regular judge response never exposes another human's vote.
 
 - Fewer than three human votes: retain only the per-judge vote. Do not write `meme_curation_final` or finalize `memes`.
-- 3:0 or 2:1 keep: write `meme_curation_final` as `keep`, set `memes.curation_status='keep'`, `status='active'`, `is_active=1`, and preserve `tags=JSON.stringify(topics)` plus `category=topics[0]` when topics exist.
-- 3:0 or 2:1 excluded: write `meme_curation_final` as `excluded` and soft-archive. Only unanimous 3:0 excluded uses the existing Force Remove path for the R2 object and related D1 rows.
-- Duplicate: set `memes.curation_status='duplicate'`, `duplicate_of`, and archive. A majority pair must agree on the target. Any target split under unanimous duplicate status routes to arbitration.
-- Review later: set `memes.curation_status='review_later'` and archive into the secondary queue.
-- 1:1:1 Layer 0 splits and unresolved duplicate targets remain without a final row and surface in the SuperAdmin arbitration queue.
+- 3:0 or 2:1 keep: write `meme_curation_final` as `keep`, set `memes.curation_status='keep'`, `corpus_status='active'`, `status='active'`, `is_active=1`, and mirror resolved `topics`, `tone`, `humour_mechanisms`, `tags=JSON.stringify(topics)`, plus `category=topics[0]` onto `memes`.
+- 3:0 or 2:1 excluded: unanimous `3:0` exclude triggers `purgeMeme()` (removing R2 object + cascading D1 rows + immutable `meme_purge_log` / `meme_force_removals`); `2:1` exclude moves to `corpus_status='excluded'` (`curation_status='excluded'`) and deletes any stale `meme_curation_final` row.
+- Duplicate: `2:1` or `3:0` duplicate sets `memes.curation_status='duplicate'`, `duplicate_of`, and transitions to `corpus_status='excluded'` when the targets agree (`D >= 2` with a unanimous target or majority pair). Differing `duplicate_of` targets route to `conflict` arbitration.
+- Review later: legacy v1 secondary outcome when explicitly stored.
+- 1:1:1 Layer 0 splits and unresolved duplicate targets transition to `corpus_status='conflict'` without a final row and surface in the SuperAdmin arbitration queue (`/api/curate/super/*`). Editing an individual judge vote (`POST /api/curate/super/resolve` `action='edit_vote'`) works across `archive`, `conflict`, and `excluded` and re-runs `applyConsensus()` (including re-evaluating `conflict` memes). SuperAdmin `POST /api/admin/corpus/migrate-legacy` (`runLegacyDataMigration()`) safely reconciles legacy `meme_curation_final` contradictions (`active` missing `'keep'` or non-`active` holding stale ledger rows).
 
 `meme_curation_final` is limited to `keep` and `excluded`; duplicate and review_later outcomes plus resolved topics/tone/mechanisms are stored directly on `memes`. The additive Migration 014 adds `duplicate_of`, `topics`, `tone`, and `humour_mechanisms`. Historical migrations are unchanged. Apply migration 014 before deploying the updated Pages Functions.
 

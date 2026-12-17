@@ -7,7 +7,7 @@
  */
 
 import type { PagesFunction } from "../../_shared/pages";
-import { json, handleD1Error, type Env } from "../../_shared/d1r2";
+import { json, handleD1Error, requireAdmin, type Env } from "../../_shared/d1r2";
 import { validateSession } from "../../_shared/catAuth";
 import { ensureCurationTables } from "../../_shared/curateDb";
 import { applyConsensus } from "../../_shared/corpus";
@@ -42,6 +42,14 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       tablesEnsured = true;
     }
     const sessionUser = await validateSession(request, env);
+    const adminError = sessionUser ? null : requireAdmin(request, env);
+    if (!sessionUser && adminError) {
+      return json({ error: "Authentication required (curator session or Admin API token)." }, { status: 401 });
+    }
+    if (sessionUser && (sessionUser.id === "user-judge4" || sessionUser.username === "judge4" || sessionUser.username === "ai-judge")) {
+      return json({ error: "AI Judge is advisory-only and must submit evaluations via /api/curate/advisory-save." }, { status: 403 });
+    }
+
     const body = (await request.json().catch(() => ({}))) as ApprovePayload;
     const memeId = (body.meme_id || "").trim();
     const corpusStatus = body.corpus_status;
@@ -101,8 +109,16 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     }
 
     const judge1 = judgeByUsername.get("judge1");
-    const userId = sessionUser?.id || (body.user_id ? body.user_id.trim() : judge1?.id || "user-judge1");
-    const userName = sessionUser?.display_name || (body.user_name && body.user_name.trim() !== "Judge" ? body.user_name.trim() : judge1?.display_name || "Judge One");
+    let userId = sessionUser?.id || "";
+    let userName = sessionUser?.display_name || "";
+    if (!userId) {
+      const requestedId = (body.user_id || "").trim();
+      const targetJudge = requestedId
+        ? (judgeRows || []).find((j) => j.id === requestedId || j.username === requestedId)
+        : judge1;
+      userId = targetJudge?.id || requestedId || judge1?.id || "user-judge1";
+      userName = targetJudge?.display_name || (body.user_name && body.user_name.trim() !== "Judge" ? body.user_name.trim() : judge1?.display_name || "Judge One");
+    }
 
     const rawTopics = Array.isArray(body.topics) ? body.topics.filter(Boolean) : [];
     const topics = rawTopics.slice(0, 3);

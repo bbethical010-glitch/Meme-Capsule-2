@@ -10,6 +10,25 @@ export type VoteDecision = typeof VOTE_OPTIONS[number];
 export const DESIGNATED_JUDGE_IDS = new Set(["user-judge1", "user-judge2", "user-judge3"]);
 export const DESIGNATED_JUDGE_USERNAMES = new Set(["judge1", "judge2", "judge3"]);
 
+const TOPIC_ORDER = [
+  "Everyday Life", "Work / Education", "Relationships", "Family", "Politics / Society",
+  "Internet Culture", "Pop Culture", "Gaming", "Animals", "Food", "Technology", "Other"
+];
+
+const MECHANISM_ORDER = [
+  "Relatability", "Absurdity", "Irony", "Satire", "Exaggeration", "Cringe", "Dark Humour", "Parody", "Surrealism"
+];
+
+export function isDesignatedHumanVote(v: Pick<RawJudgeVote, "user_id" | "userId" | "username">): boolean {
+  const uid = (v.user_id || v.userId || "").trim();
+  const uname = (v.username || "").trim().toLowerCase();
+  return (
+    DESIGNATED_JUDGE_IDS.has(uid) ||
+    DESIGNATED_JUDGE_USERNAMES.has(uid.toLowerCase()) ||
+    (uname.length > 0 && DESIGNATED_JUDGE_USERNAMES.has(uname))
+  );
+}
+
 export const STATE_METADATA: Record<CorpusState, { label: string; color: string; description: string }> = {
   draft: {
     label: "DRAFT",
@@ -70,7 +89,7 @@ export type ConsensusOutcome =
   | { outcome: "pending"; votesCount: number }
   | { outcome: "active"; reason: "consensus"; split: string }
   | { outcome: "purge"; reason: "unanimous_exclude"; split: string }
-  | { outcome: "excluded"; reason: "consensus" | "duplicate"; split: string }
+  | { outcome: "excluded"; reason: "consensus" | "duplicate"; split: string; duplicateOf?: string | null }
   | { outcome: "conflict"; reason: "split"; split: string };
 
 /**
@@ -79,19 +98,16 @@ export type ConsensusOutcome =
  * Exactly 3 votes required from designated human judges.
  */
 export function evaluateConsensus(votes: RawJudgeVote[]): ConsensusOutcome {
-  // Deduplicate by user_id, keeping only designated human judges
-  const validVotesMap = new Map<string, VoteDecision>();
+  // Deduplicate by designated judge key, preserving duplicate_of target when provided
+  const validVotesMap = new Map<string, { decision: VoteDecision; duplicateOf: string | null }>();
   for (const v of votes) {
-    const uid = v.user_id || v.userId || "";
-    const isDesignated =
-      DESIGNATED_JUDGE_IDS.has(uid) ||
-      DESIGNATED_JUDGE_USERNAMES.has(uid) ||
-      (v.username && DESIGNATED_JUDGE_USERNAMES.has(v.username));
-    if (!isDesignated) continue;
-    
+    const uid = (v.user_id || v.userId || v.username || "").trim();
+    if (!uid || !isDesignatedHumanVote(v)) continue;
+
     const decision = (v.corpus_status || v.decision) as VoteDecision;
     if (decision === "keep" || decision === "excluded" || decision === "duplicate") {
-      validVotesMap.set(uid, decision);
+      const dupTarget = (v.duplicate_of ?? v.duplicateOf ?? "").trim() || null;
+      validVotesMap.set(uid, { decision, duplicateOf: dupTarget });
     }
   }
 
@@ -103,10 +119,10 @@ export function evaluateConsensus(votes: RawJudgeVote[]): ConsensusOutcome {
   let K = 0;
   let E = 0;
   let D = 0;
-  for (const dec of validVotes) {
-    if (dec === "keep") K++;
-    else if (dec === "excluded") E++;
-    else if (dec === "duplicate") D++;
+  for (const v of validVotes) {
+    if (v.decision === "keep") K++;
+    else if (v.decision === "excluded") E++;
+    else if (v.decision === "duplicate") D++;
   }
 
   const split = `${K}:${E}:${D}`;
@@ -124,9 +140,32 @@ export function evaluateConsensus(votes: RawJudgeVote[]): ConsensusOutcome {
   if (E === 2) {
     return { outcome: "excluded", reason: "consensus", split };
   }
-  // 4. D >= 2 -> excluded (duplicate)
+  // 4. D >= 2 -> validate duplicate target agreement before excluding
   if (D >= 2) {
-    return { outcome: "excluded", reason: "duplicate", split };
+    const duplicateVotes = validVotes.filter((v) => v.decision === "duplicate");
+    const targetCounts = new Map<string, number>();
+    for (const dv of duplicateVotes) {
+      if (dv.duplicateOf) {
+        targetCounts.set(dv.duplicateOf, (targetCounts.get(dv.duplicateOf) || 0) + 1);
+      }
+    }
+
+    // If duplicate voters entered explicit target IDs that conflict:
+    // - Unanimous duplicate (D === 3): all 3 must agree when targets are specified
+    // - Majority duplicate (D === 2): at least 2 must agree if multiple distinct targets were specified
+    if (targetCounts.size > 0) {
+      const sortedTargets = Array.from(targetCounts.entries()).sort((a, b) => b[1] - a[1]);
+      const [topTarget, topCount] = sortedTargets[0];
+      if (D === 3 && (sortedTargets.length > 1 || topCount < 3)) {
+        return { outcome: "conflict", reason: "split", split };
+      }
+      if (D === 2 && sortedTargets.length > 1 && topCount < 2) {
+        return { outcome: "conflict", reason: "split", split };
+      }
+      return { outcome: "excluded", reason: "duplicate", split, duplicateOf: topTarget };
+    }
+
+    return { outcome: "excluded", reason: "duplicate", split, duplicateOf: null };
   }
   // 5. Otherwise (1:1:1 split) -> conflict
   return { outcome: "conflict", reason: "split", split };
@@ -136,6 +175,13 @@ export interface TransitionOptions {
   actor: string;
   reason?: string;
   expectedFrom?: CorpusState;
+  duplicateOf?: string | null;
+  curatorNote?: string | null;
+  resolvedMetadata?: {
+    topics?: string[];
+    tone?: string | null;
+    humour_mechanisms?: string[];
+  };
 }
 
 export interface PurgeOptions {
@@ -175,42 +221,102 @@ export const DEPENDENT_CHILD_TABLES = [
  * when transitioning a meme into ACTIVE state.
  * Uses majority human vote (frequency >= 2) with fallback to AI Judge.
  */
-async function resolveActiveMetadata(env: Env, memeId: string): Promise<{
+async function resolveActiveMetadata(
+  env: Env,
+  memeId: string,
+  override?: TransitionOptions["resolvedMetadata"]
+): Promise<{
   topics: string;
   tone: string | null;
   humour_mechanisms: string;
 }> {
-  const votes = await env.DB.prepare(`
-    SELECT topics, tone, humour_mechanisms
-    FROM meme_curation
-    WHERE meme_id = ? AND corpus_status = 'keep'
-  `).bind(memeId).all<{ topics: string | null; tone: string | null; humour_mechanisms: string | null }>();
+  if (override) {
+    const cleanTopics = Array.isArray(override.topics) ? override.topics.filter(Boolean).slice(0, 3) : [];
+    const cleanMechs = Array.isArray(override.humour_mechanisms) ? override.humour_mechanisms.filter(Boolean).slice(0, 2) : [];
+    const cleanTone = (override.tone || "").trim() || null;
+    if (cleanTopics.length > 0 || cleanTone !== null || cleanMechs.length > 0) {
+      return {
+        topics: JSON.stringify(cleanTopics),
+        tone: cleanTone,
+        humour_mechanisms: JSON.stringify(cleanMechs)
+      };
+    }
+  }
 
-  const aiRow = await env.DB.prepare(`
-    SELECT topics, tone, humour_mechanisms
-    FROM ai_curation_predictions
-    WHERE meme_id = ?
-  `).bind(memeId).first<{ topics: string | null; tone: string | null; humour_mechanisms: string | null }>();
+  let votesResults: Array<{ topics: string | null; tone: string | null; humour_mechanisms: string | null }> = [];
+  try {
+    const votes = await env.DB.prepare(`
+      SELECT c.topics, c.tone, c.humour_mechanisms
+      FROM meme_curation c
+      LEFT JOIN cat_users u ON c.user_id = u.id
+      WHERE c.meme_id = ?
+        AND c.corpus_status = 'keep'
+        AND (u.username IN ('judge1', 'judge2', 'judge3') OR c.user_id IN ('user-judge1', 'user-judge2', 'user-judge3'))
+    `).bind(memeId).all<{ topics: string | null; tone: string | null; humour_mechanisms: string | null }>();
+    votesResults = votes.results || [];
+  } catch {
+    const votes = await env.DB.prepare(`
+      SELECT topics, tone, humour_mechanisms
+      FROM meme_curation
+      WHERE meme_id = ? AND corpus_status = 'keep'
+    `).bind(memeId).all<{ topics: string | null; tone: string | null; humour_mechanisms: string | null }>();
+    votesResults = votes.results || [];
+  }
+
+  let aiRow: { topics: string | null; tone: string | null; humour_mechanisms: string | null } | null = null;
+  try {
+    aiRow = await env.DB.prepare(`
+      SELECT topics, tone, humour_mechanisms
+      FROM ai_curation_predictions
+      WHERE meme_id = ?
+    `).bind(memeId).first<{ topics: string | null; tone: string | null; humour_mechanisms: string | null }>();
+  } catch {}
+  if (!aiRow) {
+    try {
+      aiRow = await env.DB.prepare(`
+        SELECT topics, tone, humour_mechanisms
+        FROM ingestion_ai_evaluations
+        WHERE meme_id = ? AND judge_key = 'judge4' AND state = 'succeeded'
+        ORDER BY updated_at DESC
+        LIMIT 1
+      `).bind(memeId).first<{ topics: string | null; tone: string | null; humour_mechanisms: string | null }>();
+    } catch {}
+  }
 
   const topicCounts = new Map<string, number>();
   const toneCounts = new Map<string, number>();
   const mechCounts = new Map<string, number>();
 
-  for (const v of votes.results || []) {
+  for (const v of votesResults) {
     try {
       const topList: string[] = typeof v.topics === "string" ? JSON.parse(v.topics) : (v.topics || []);
-      for (const t of topList) topicCounts.set(t, (topicCounts.get(t) || 0) + 1);
+      for (const t of new Set(topList.filter(Boolean))) {
+        topicCounts.set(t, (topicCounts.get(t) || 0) + 1);
+      }
     } catch {}
     if (v.tone) toneCounts.set(v.tone, (toneCounts.get(v.tone) || 0) + 1);
     try {
       const mechList: string[] = typeof v.humour_mechanisms === "string" ? JSON.parse(v.humour_mechanisms) : (v.humour_mechanisms || []);
-      for (const m of mechList) mechCounts.set(m, (mechCounts.get(m) || 0) + 1);
+      for (const m of new Set(mechList.filter(Boolean))) {
+        mechCounts.set(m, (mechCounts.get(m) || 0) + 1);
+      }
     } catch {}
   }
 
-  const majorityTopics = Array.from(topicCounts.entries()).filter(([, cnt]) => cnt >= 2).map(([t]) => t);
+  const orderRank = (val: string, order: string[]) => {
+    const idx = order.indexOf(val);
+    return idx === -1 ? order.length + 1 : idx;
+  };
+
+  const majorityTopics = Array.from(topicCounts.entries())
+    .filter(([, cnt]) => cnt >= 2)
+    .sort(([a, ca], [b, cb]) => cb - ca || orderRank(a, TOPIC_ORDER) - orderRank(b, TOPIC_ORDER))
+    .map(([t]) => t);
   const majorityTone = Array.from(toneCounts.entries()).find(([, cnt]) => cnt >= 2)?.[0] || null;
-  const majorityMechs = Array.from(mechCounts.entries()).filter(([, cnt]) => cnt >= 2).map(([m]) => m);
+  const majorityMechs = Array.from(mechCounts.entries())
+    .filter(([, cnt]) => cnt >= 2)
+    .sort(([a, ca], [b, cb]) => cb - ca || orderRank(a, MECHANISM_ORDER) - orderRank(b, MECHANISM_ORDER))
+    .map(([m]) => m);
 
   let finalTopics = majorityTopics;
   let finalTone = majorityTone;
@@ -229,9 +335,9 @@ async function resolveActiveMetadata(env: Env, memeId: string): Promise<{
   }
 
   return {
-    topics: JSON.stringify(finalTopics.slice(0, 3)),
+    topics: JSON.stringify((finalTopics || []).slice(0, 3)),
     tone: finalTone,
-    humour_mechanisms: JSON.stringify(finalMechs.slice(0, 2))
+    humour_mechanisms: JSON.stringify((finalMechs || []).slice(0, 2))
   };
 }
 
@@ -311,26 +417,31 @@ export async function transitionMeme(
     )
   );
 
+  let resolvedMeta: { topics: string; tone: string | null; humour_mechanisms: string } | null = null;
+
   // If entering active, upsert meme_curation_final with corpus_status = 'keep'
   if (toState === "active") {
-    const meta = await resolveActiveMetadata(env, memeId);
+    resolvedMeta = await resolveActiveMetadata(env, memeId, options.resolvedMetadata);
     stmts.push(
       env.DB.prepare(`
         INSERT INTO meme_curation_final (
-          meme_id, corpus_status, topics, tone, humour_mechanisms, resolved_by, resolved_at, updated_at
-        ) VALUES (?, 'keep', ?, ?, ?, ?, ?, ?)
+          meme_id, corpus_status, duplicate_of, topics, tone, humour_mechanisms, curator_note, resolved_by, resolved_at, updated_at
+        ) VALUES (?, 'keep', NULL, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(meme_id) DO UPDATE SET
           corpus_status = 'keep',
+          duplicate_of = NULL,
           topics = excluded.topics,
           tone = excluded.tone,
           humour_mechanisms = excluded.humour_mechanisms,
+          curator_note = COALESCE(excluded.curator_note, meme_curation_final.curator_note),
           resolved_by = excluded.resolved_by,
           updated_at = excluded.updated_at
       `).bind(
         memeId,
-        meta.topics,
-        meta.tone,
-        meta.humour_mechanisms,
+        resolvedMeta.topics,
+        resolvedMeta.tone,
+        resolvedMeta.humour_mechanisms,
+        options.curatorNote || null,
         options.actor,
         nowIso,
         nowIso
@@ -363,6 +474,49 @@ export async function transitionMeme(
   if (!updateRes.meta?.changes) {
     throw new Error(`Concurrent modification prevented state transition for meme ${memeId}.`);
   }
+
+  // Mirror legacy compatibility metadata columns on memes cleanly (defensive for minimal test schemas)
+  try {
+    if (toState === "active" && resolvedMeta) {
+      let primaryCat: string | null = null;
+      try {
+        const parsedTopics = JSON.parse(resolvedMeta.topics);
+        if (Array.isArray(parsedTopics) && typeof parsedTopics[0] === "string" && parsedTopics[0]) {
+          primaryCat = parsedTopics[0];
+        }
+      } catch {}
+      await env.DB.prepare(`
+        UPDATE memes
+        SET curation_status = 'keep',
+            duplicate_of = NULL,
+            topics = ?,
+            tone = ?,
+            humour_mechanisms = ?,
+            tags = ?,
+            category = COALESCE(?, category)
+        WHERE id = ?
+      `).bind(
+        resolvedMeta.topics,
+        resolvedMeta.tone,
+        resolvedMeta.humour_mechanisms,
+        resolvedMeta.topics,
+        primaryCat,
+        memeId
+      ).run();
+    } else if (toState === "excluded") {
+      const legacyCurStatus = options.reason === "duplicate" ? "duplicate" : "excluded";
+      await env.DB.prepare(
+        "UPDATE memes SET curation_status = ?, duplicate_of = ? WHERE id = ?"
+      ).bind(legacyCurStatus, options.duplicateOf || null, memeId).run();
+    } else if (toState === "conflict" || toState === "archive") {
+      await env.DB.prepare(
+        "UPDATE memes SET curation_status = NULL, duplicate_of = NULL WHERE id = ?"
+      ).bind(memeId).run();
+    }
+  } catch {
+    // Minimal test schemas may omit optional legacy metadata mirror columns
+  }
+
   await invalidateCorpusCaches(env);
 }
 
@@ -450,8 +604,8 @@ export async function applyConsensus(
     return { settled: false, outcome: "not_found" };
   }
 
-  if (currentMeme.corpus_status !== "archive" && currentMeme.corpus_status !== "excluded") {
-    // Only archive and excluded memes can have votes applied or re-evaluated
+  if (currentMeme.corpus_status !== "archive" && currentMeme.corpus_status !== "excluded" && currentMeme.corpus_status !== "conflict") {
+    // Only archive, excluded, and conflict memes can have votes applied or re-evaluated
     return { settled: false, outcome: currentMeme.corpus_status };
   }
 
@@ -482,7 +636,8 @@ export async function applyConsensus(
     await transitionMeme(env, memeId, evalResult.outcome, {
       actor: "consensus_engine",
       reason: evalResult.reason,
-      expectedFrom: currentMeme.corpus_status
+      expectedFrom: currentMeme.corpus_status,
+      duplicateOf: evalResult.outcome === "excluded" ? (evalResult.duplicateOf ?? null) : null
     });
     return { settled: true, outcome: evalResult.outcome, split: evalResult.split };
   }
@@ -1168,13 +1323,24 @@ export async function runLegacyDataMigration(env: Env, actor: string = "migratio
   `).run();
   actions.rule3_ai_promoted_archive = Number(r3.meta?.changes) || 0;
 
-  // Ensure meme_curation_final has a keep record for all newly active memes
+  // Reconcile meme_curation_final strictly with 5-state corpus truth:
+  // 1) Active memes must hold corpus_status = 'keep' (fix stale 'excluded' rows from legacy UI/overrides)
+  // 2) Non-active memes (draft/archive/conflict/excluded) must not hold stale meme_curation_final rows
   try {
     await env.DB.prepare(`
-      INSERT OR IGNORE INTO meme_curation_final (meme_id, corpus_status, resolved_at)
-      SELECT id, 'keep', CURRENT_TIMESTAMP
+      INSERT INTO meme_curation_final (meme_id, corpus_status, resolved_by, resolved_at, updated_at)
+      SELECT id, 'keep', 'legacy_reconciliation', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
       FROM memes
       WHERE corpus_status = 'active'
+      ON CONFLICT(meme_id) DO UPDATE SET
+        corpus_status = 'keep',
+        updated_at = CURRENT_TIMESTAMP
+      WHERE meme_curation_final.corpus_status != 'keep'
+    `).run();
+
+    await env.DB.prepare(`
+      DELETE FROM meme_curation_final
+      WHERE meme_id IN (SELECT id FROM memes WHERE corpus_status != 'active')
     `).run();
   } catch {}
 

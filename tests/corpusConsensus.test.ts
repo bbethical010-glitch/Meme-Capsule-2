@@ -1,13 +1,22 @@
 import { describe, it, expect } from "vitest";
+import { DatabaseSync } from "node:sqlite";
 import {
   evaluateConsensus,
   isLegalTransition,
+  runLegacyDataMigration,
   CORPUS_STATES,
   VOTE_OPTIONS,
   STATE_METADATA,
   LEGAL_TRANSITIONS,
   type RawJudgeVote
 } from "../functions/_shared/corpus";
+import type { Env } from "../functions/_shared/d1r2";
+import { onRequestPost as approvePost } from "../functions/api/curate/approve";
+import { onRequestPost as savePost } from "../functions/api/curate/save";
+import { onRequestGet as superMemesGet } from "../functions/api/curate/super/memes";
+import { onRequestPost as superResolvePost } from "../functions/api/curate/super/resolve";
+import { onRequestPost as bulkResolvePost } from "../functions/api/curate/super/bulk-resolve";
+import { runMaintenance } from "../workers/curationMaintenance";
 import * as FrontEndCorpus from "../src/types/corpus";
 
 describe("Corpus Constants Equality", () => {
@@ -154,5 +163,478 @@ describe("Corpus evaluateConsensus — Edge Cases & Guards", () => {
     const res = evaluateConsensus(votes);
     expect(res.outcome).toBe("active");
     expect(res.split).toBe("2:0:1");
+  });
+
+  it("routes conflicting duplicate_of targets to conflict while allowing agreed targets", () => {
+    const splitTargets = evaluateConsensus([
+      { user_id: "user-45767420", username: "judge1", corpus_status: "duplicate", duplicate_of: "meme-A" },
+      { user_id: "user-4F3313FB", username: "judge2", corpus_status: "duplicate", duplicate_of: "meme-B" },
+      { user_id: "user-763C7ACC", username: "judge3", corpus_status: "duplicate", duplicate_of: "meme-A" }
+    ]);
+    expect(splitTargets).toEqual({ outcome: "conflict", reason: "split", split: "0:0:3" });
+
+    const twoDupSplit = evaluateConsensus([
+      { user_id: "user-45767420", username: "judge1", corpus_status: "duplicate", duplicate_of: "meme-A" },
+      { user_id: "user-4F3313FB", username: "judge2", corpus_status: "duplicate", duplicate_of: "meme-B" },
+      { user_id: "user-763C7ACC", username: "judge3", corpus_status: "excluded" }
+    ]);
+    expect(twoDupSplit).toEqual({ outcome: "conflict", reason: "split", split: "0:1:2" });
+
+    const agreedTarget = evaluateConsensus([
+      { user_id: "user-45767420", username: "judge1", corpus_status: "duplicate", duplicate_of: "meme-A" },
+      { user_id: "user-4F3313FB", username: "judge2", corpus_status: "duplicate", duplicate_of: "meme-A" },
+      { user_id: "user-763C7ACC", username: "judge3", corpus_status: "duplicate", duplicate_of: "meme-A" }
+    ]);
+    expect(agreedTarget).toEqual({ outcome: "excluded", reason: "duplicate", split: "0:0:3", duplicateOf: "meme-A" });
+  });
+});
+
+function setupConsensusE2EDb() {
+  const sqlite = new DatabaseSync(":memory:");
+  sqlite.exec(`
+    CREATE TABLE memes (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT 'Meme',
+      image_url TEXT,
+      storage_path TEXT,
+      source_link TEXT,
+      category TEXT,
+      tags TEXT,
+      status TEXT NOT NULL DEFAULT 'archived',
+      corpus_status TEXT NOT NULL DEFAULT 'archive',
+      is_active INTEGER NOT NULL DEFAULT 0,
+      uploaded_at TEXT NOT NULL DEFAULT '2026-12-01T10:00:00Z',
+      curation_status TEXT,
+      duplicate_of TEXT,
+      topics TEXT,
+      tone TEXT,
+      humour_mechanisms TEXT,
+      excluded_at TEXT,
+      purge_at TEXT,
+      exclusion_reason TEXT,
+      content_hash TEXT,
+      is_nsfw INTEGER NOT NULL DEFAULT 0,
+      nsfw_flagged_by TEXT
+    );
+    CREATE TABLE cat_users (
+      id TEXT PRIMARY KEY,
+      username TEXT NOT NULL UNIQUE,
+      display_name TEXT NOT NULL,
+      password_hash TEXT NOT NULL DEFAULT 'hash',
+      role TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE cat_sessions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      token TEXT NOT NULL UNIQUE,
+      expires_at TEXT NOT NULL,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE meme_curation (
+      id TEXT PRIMARY KEY,
+      meme_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      user_name TEXT,
+      corpus_status TEXT NOT NULL,
+      duplicate_of TEXT,
+      topics TEXT DEFAULT '[]',
+      tone TEXT,
+      humour_mechanisms TEXT DEFAULT '[]',
+      curator_note TEXT,
+      reviewed_at TEXT,
+      updated_at TEXT,
+      UNIQUE(meme_id, user_id)
+    );
+    CREATE TABLE meme_curation_final (
+      meme_id TEXT PRIMARY KEY,
+      corpus_status TEXT NOT NULL,
+      duplicate_of TEXT,
+      topics TEXT DEFAULT '[]',
+      tone TEXT,
+      humour_mechanisms TEXT DEFAULT '[]',
+      curator_note TEXT,
+      resolved_by TEXT,
+      resolved_at TEXT,
+      updated_at TEXT
+    );
+    CREATE TABLE meme_state_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      meme_id TEXT NOT NULL,
+      from_state TEXT,
+      to_state TEXT NOT NULL,
+      actor TEXT NOT NULL,
+      reason TEXT,
+      at TEXT NOT NULL
+    );
+    CREATE TABLE meme_purge_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      meme_id TEXT NOT NULL,
+      storage_path TEXT,
+      content_hash TEXT,
+      reason TEXT NOT NULL,
+      actor TEXT NOT NULL,
+      detail TEXT,
+      r2_deleted INTEGER DEFAULT 0,
+      purged_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE meme_force_removals (
+      meme_id TEXT PRIMARY KEY,
+      removed_by TEXT,
+      reason TEXT,
+      removed_at TEXT,
+      r2_deleted INTEGER DEFAULT 0
+    );
+    CREATE TABLE ingestion_jobs (
+      job_id TEXT PRIMARY KEY,
+      batch_id TEXT,
+      meme_id TEXT,
+      storage_path TEXT,
+      upload_state TEXT,
+      state TEXT,
+      duplicate_of_job_id TEXT,
+      updated_at TEXT
+    );
+    CREATE TABLE ingestion_ai_evaluations (
+      id TEXT PRIMARY KEY,
+      job_id TEXT,
+      meme_id TEXT,
+      judge_key TEXT,
+      state TEXT,
+      topics TEXT,
+      tone TEXT,
+      humour_mechanisms TEXT,
+      updated_at TEXT
+    );
+    CREATE TABLE ai_curation_predictions (
+      meme_id TEXT PRIMARY KEY,
+      topics TEXT,
+      tone TEXT,
+      humour_mechanisms TEXT
+    );
+    CREATE TABLE corpus_maintenance_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      kind TEXT,
+      started_at TEXT,
+      finished_at TEXT,
+      ok INTEGER,
+      summary_json TEXT
+    );
+    CREATE TABLE ai_judge_processed (meme_id TEXT PRIMARY KEY);
+    CREATE TABLE ai_cat_decisions (meme_id TEXT PRIMARY KEY);
+    CREATE TABLE cat_decisions (meme_id TEXT PRIMARY KEY);
+    CREATE TABLE cat_consensus (meme_id TEXT PRIMARY KEY);
+    CREATE TABLE meme_reports (meme_id TEXT);
+    CREATE TABLE meme_events (meme_id TEXT);
+    CREATE TABLE meme_analytics (meme_id TEXT PRIMARY KEY);
+    CREATE TABLE meme_daily_stats (meme_id TEXT);
+    CREATE TABLE android_analytics_events (meme_id TEXT);
+    CREATE TABLE analytics_events (meme_id TEXT);
+    CREATE TABLE media_operations (meme_id TEXT);
+    CREATE TABLE curation_legacy_later_votes (meme_id TEXT);
+
+    INSERT INTO cat_users (id, username, display_name, role, is_active) VALUES
+      ('user-45767420', 'judge1', 'Judge One', 'judge', 1),
+      ('user-4F3313FB', 'judge2', 'Judge Two', 'judge', 1),
+      ('user-763C7ACC', 'judge3', 'Judge Three', 'judge', 1),
+      ('user-judge4', 'judge4', 'AI Judge', 'judge', 1),
+      ('user-8FBD6EF5', 'superadmin', 'Super Admin', 'superadmin', 1);
+
+    INSERT INTO cat_sessions (id, user_id, token, expires_at) VALUES
+      ('s1', 'user-45767420', 'tok-j1', '2099-01-01T00:00:00Z'),
+      ('s2', 'user-4F3313FB', 'tok-j2', '2099-01-01T00:00:00Z'),
+      ('s3', 'user-763C7ACC', 'tok-j3', '2099-01-01T00:00:00Z'),
+      ('s4', 'user-judge4', 'tok-j4', '2099-01-01T00:00:00Z'),
+      ('sa', 'user-8FBD6EF5', 'tok-sa', '2099-01-01T00:00:00Z');
+  `);
+
+  const deletedR2: string[] = [];
+  const kvStore = new Map<string, string>();
+  const wrap = (sql: string, params: any[] = []) => ({
+    bind: (...next: any[]) => wrap(sql, next),
+    first: async <T = Record<string, unknown>>(col?: string): Promise<T | null> => {
+      const row = (sqlite.prepare(sql).get(...params) as Record<string, unknown> | undefined) ?? null;
+      if (!row) return null;
+      return (col ? row[col] : row) as T;
+    },
+    all: async <T = Record<string, unknown>>() => ({
+      results: sqlite.prepare(sql).all(...params) as T[],
+      success: true,
+      meta: { duration: 0 },
+    }),
+    run: async () => {
+      const info = sqlite.prepare(sql).run(...params);
+      return {
+        results: [],
+        success: true,
+        meta: { changes: Number(info.changes || 0), last_row_id: Number(info.lastInsertRowid || 0), duration: 0 },
+      };
+    },
+  });
+
+  const env = {
+    DB: {
+      prepare: (sql: string) => wrap(sql),
+      batch: async (stmts: any[]) => Promise.all(stmts.map((s) => s.run())),
+      exec: async (sql: string) => {
+        sqlite.exec(sql);
+        return { count: 0, duration: 0 };
+      },
+      dump: async () => new ArrayBuffer(0),
+    } as unknown as D1Database,
+    MEMES_BUCKET: {
+      delete: async (k: string) => { deletedR2.push(k); },
+    } as unknown as R2Bucket,
+    ANALYTICS_KV: {
+      get: async (k: string) => kvStore.get(k) ?? null,
+      put: async (k: string, v: string) => { kvStore.set(k, v); },
+      delete: async (k: string) => { kvStore.delete(k); },
+    } as unknown as KVNamespace,
+    ADMIN_API_TOKEN: "admin-secret",
+  } as Env;
+
+  return { sqlite, env, deletedR2, kvStore };
+}
+
+describe("End-to-End Majority Consensus Workflow (Production Judge IDs)", () => {
+  it("enforces auth, runs 2:1 keep consensus, resolves AI metadata fallback, and blocks stale re-votes", async () => {
+    const { sqlite, env, kvStore } = setupConsensusE2EDb();
+    sqlite.exec(`
+      INSERT INTO memes (id, title, storage_path, status, corpus_status, is_active) VALUES ('m-keep', 'M Keep', 'm/keep.png', 'archived', 'archive', 0);
+      INSERT INTO ingestion_jobs (job_id, meme_id, storage_path, upload_state, state) VALUES ('j-keep', 'm-keep', 'm/keep.png', 'uploaded', 'human_ready');
+      INSERT INTO ingestion_ai_evaluations (id, job_id, meme_id, judge_key, state, topics, tone, humour_mechanisms)
+        VALUES ('e-keep', 'j-keep', 'm-keep', 'judge4', 'succeeded', '["Gaming"]', 'Absurd', '["Irony"]');
+      INSERT INTO meme_curation (id, meme_id, user_id, user_name, corpus_status) VALUES ('c-j4', 'm-keep', 'user-judge4', 'AI Judge', 'excluded');
+    `);
+
+    // Unauthenticated request rejected (401)
+    const unauth = await approvePost({
+      request: new Request("https://example.test/api/curate/approve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ meme_id: "m-keep", corpus_status: "keep" }),
+      }),
+      env,
+    } as any);
+    expect(unauth.status).toBe(401);
+
+    // AI Judge rejected on human voting endpoints (403)
+    const aiBlock = await savePost({
+      request: new Request("https://example.test/api/curate/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer tok-j4" },
+        body: JSON.stringify({ meme_id: "m-keep", corpus_status: "keep" }),
+      }),
+      env,
+    } as any);
+    expect(aiBlock.status).toBe(403);
+
+    // Admin save maps to real cat_users judge1 ('user-45767420'), NOT phantom 'user-judge1'
+    const adminVote = await savePost({
+      request: new Request("https://example.test/api/curate/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer admin-secret" },
+        body: JSON.stringify({ meme_id: "m-keep", corpus_status: "keep", topics: ["Internet Culture"] }),
+      }),
+      env,
+    } as any);
+    expect(adminVote.status).toBe(200);
+    const adminVoteJson = (await adminVote.json()) as any;
+    expect(adminVoteJson.user_id).toBe("user-45767420");
+    expect(adminVoteJson.consensus.outcome).toBe("pending");
+
+    // Judge 2 votes excluded -> still pending (2/3 votes; AI Judge excluded is ignored!)
+    const j2Res = await approvePost({
+      request: new Request("https://example.test/api/curate/approve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer tok-j2" },
+        body: JSON.stringify({ meme_id: "m-keep", corpus_status: "excluded" }),
+      }),
+      env,
+    } as any);
+    expect(((await j2Res.json()) as any).outcome).toBe("pending");
+
+    // Judge 3 votes keep -> 2:1 Keep consensus settles automatically!
+    const j3Res = await approvePost({
+      request: new Request("https://example.test/api/curate/approve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer tok-j3" },
+        body: JSON.stringify({ meme_id: "m-keep", corpus_status: "keep", topics: ["Internet Culture"] }),
+      }),
+      env,
+    } as any);
+    const j3Json = (await j3Res.json()) as any;
+    expect(j3Json.is_final).toBe(true);
+    expect(j3Json.outcome).toBe("finalized");
+    expect(j3Json.corpus_status).toBe("active");
+    expect(j3Json.split).toBe("2:1:0");
+
+    const memeRow = sqlite.prepare("SELECT corpus_status, is_active, curation_status, topics FROM memes WHERE id = 'm-keep'").get() as any;
+    expect(memeRow.corpus_status).toBe("active");
+    expect(memeRow.is_active).toBe(1);
+    expect(memeRow.curation_status).toBe("keep");
+    expect(JSON.parse(memeRow.topics)).toEqual(["Internet Culture"]);
+
+    const finalRow = sqlite.prepare("SELECT corpus_status, topics, tone, humour_mechanisms FROM meme_curation_final WHERE meme_id = 'm-keep'").get() as any;
+    expect(finalRow.corpus_status).toBe("keep");
+    expect(JSON.parse(finalRow.topics)).toEqual(["Internet Culture"]);
+    // Tone & mechanism gracefully fell back from judge4 succeeded eval because humans didn't set tone/mechanism
+    expect(finalRow.tone).toBe("Absurd");
+    expect(JSON.parse(finalRow.humour_mechanisms)).toEqual(["Irony"]);
+    expect(kvStore.has("corpus:epoch:v1")).toBe(true);
+
+    // Late vote blocked after settlement
+    const lateVote = await approvePost({
+      request: new Request("https://example.test/api/curate/approve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer tok-j2" },
+        body: JSON.stringify({ meme_id: "m-keep", corpus_status: "keep" }),
+      }),
+      env,
+    } as any);
+    expect(lateVote.status).toBe(409);
+  });
+
+  it("handles 1:1:1 conflict -> SuperAdmin dashboard display -> arbitration + 2:1 excluded -> edit_vote -> 3:0 purge", async () => {
+    const { sqlite, env, deletedR2 } = setupConsensusE2EDb();
+    sqlite.exec(`
+      INSERT INTO memes (id, title, storage_path, status, corpus_status, is_active) VALUES
+        ('m-split', 'M Split', 'm/split.png', 'archived', 'archive', 0),
+        ('m-excl',  'M Excl',  'm/excl.png',  'archived', 'archive', 0),
+        ('m-purge', 'M Purge', 'm/purge.png', 'archived', 'archive', 0);
+    `);
+
+    const cast = (token: string, meme_id: string, corpus_status: "keep" | "excluded" | "duplicate", extra = {}) =>
+      approvePost({
+        request: new Request("https://example.test/api/curate/approve", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ meme_id, corpus_status, ...extra }),
+        }),
+        env,
+      } as any);
+
+    // 1. 1:1:1 split -> conflict
+    await cast("tok-j1", "m-split", "keep");
+    await cast("tok-j2", "m-split", "excluded");
+    const splitRes = await (await cast("tok-j3", "m-split", "duplicate", { duplicate_of: "m-other" })).json() as any;
+    expect(splitRes.outcome).toBe("arbitration");
+    expect(sqlite.prepare("SELECT corpus_status FROM memes WHERE id = 'm-split'").get()).toEqual({ corpus_status: "conflict" });
+
+    // SuperAdmin /super/memes sees real consensus_status ('conflict'), NOT 'pending'
+    const superList = await (await superMemesGet({
+      request: new Request("https://example.test/api/curate/super/memes?filter=conflict", {
+        headers: { Authorization: "Bearer tok-sa" },
+      }),
+      env,
+    } as any)).json() as any;
+    expect(superList.memes[0].id).toBe("m-split");
+    expect(superList.memes[0].consensus_status).toBe("conflict");
+
+    // SuperAdmin arbitrates conflict -> active with custom topics/tone/note
+    const arbRes = await superResolvePost({
+      request: new Request("https://example.test/api/curate/super/resolve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer tok-sa" },
+        body: JSON.stringify({
+          meme_id: "m-split",
+          corpus_status: "keep",
+          topics: ["Technology", "Gaming"],
+          tone: "Ironic",
+          humour_mechanisms: ["Satire"],
+          curator_note: "Arbitrated keep by SuperAdmin",
+        }),
+      }),
+      env,
+    } as any);
+    expect(arbRes.status).toBe(200);
+    const arbFinal = sqlite.prepare("SELECT corpus_status, topics, tone, curator_note FROM meme_curation_final WHERE meme_id = 'm-split'").get() as any;
+    expect(arbFinal.corpus_status).toBe("keep");
+    expect(JSON.parse(arbFinal.topics)).toEqual(["Technology", "Gaming"]);
+    expect(arbFinal.tone).toBe("Ironic");
+    expect(arbFinal.curator_note).toBe("Arbitrated keep by SuperAdmin");
+
+    // 2. 2:1 excluded -> edit_vote promotes excluded -> active via re-run consensus
+    await cast("tok-j1", "m-excl", "excluded");
+    await cast("tok-j2", "m-excl", "excluded");
+    const exclRes = await (await cast("tok-j3", "m-excl", "keep")).json() as any;
+    expect(exclRes.corpus_status).toBe("excluded");
+
+    const editVoteRes = await (await superResolvePost({
+      request: new Request("https://example.test/api/curate/super/resolve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer tok-sa" },
+        body: JSON.stringify({
+          action: "edit_vote",
+          meme_id: "m-excl",
+          judge_id: "user-4F3313FB",
+          new_vote: "keep",
+        }),
+      }),
+      env,
+    } as any)).json() as any;
+    expect(editVoteRes.consensus).toEqual({ settled: true, outcome: "active", split: "2:1:0" });
+    expect(sqlite.prepare("SELECT corpus_status, is_active FROM memes WHERE id = 'm-excl'").get()).toEqual({ corpus_status: "active", is_active: 1 });
+
+    // 3. 3:0 unanimous exclude -> hard purge (R2 + D1 + purge log)
+    await cast("tok-j1", "m-purge", "excluded");
+    await cast("tok-j2", "m-purge", "excluded");
+    const purgeRes = await (await cast("tok-j3", "m-purge", "excluded")).json() as any;
+    expect(purgeRes.outcome).toBe("purged");
+    expect(deletedR2).toContain("m/purge.png");
+    expect(sqlite.prepare("SELECT id FROM memes WHERE id = 'm-purge'").get()).toBeUndefined();
+    expect(sqlite.prepare("SELECT reason FROM meme_purge_log WHERE meme_id = 'm-purge'").get()).toEqual({ reason: "unanimous_exclude" });
+  });
+
+  it("bulk-resolve, curationMaintenance, and runLegacyDataMigration handle real production judge IDs and ledger contradictions", async () => {
+    const { sqlite, env } = setupConsensusE2EDb();
+    sqlite.exec(`
+      INSERT INTO memes (id, title, storage_path, status, corpus_status, is_active) VALUES
+        ('m-bulk',   'Bulk Meme',  'm/bulk.png',  'archived', 'archive', 0),
+        ('m-maint',  'Maint Meme', 'm/maint.png', 'archived', 'archive', 0),
+        ('m-active-bad', 'Bad Final', 'm/ab.png', 'active', 'active', 1),
+        ('m-draft-bad',  'Draft Final', 'm/db.png', 'archived', 'draft', 0);
+
+      INSERT INTO meme_curation (id, meme_id, user_id, user_name, corpus_status) VALUES
+        ('c1', 'm-bulk',  'user-45767420', 'Judge One',   'keep'),
+        ('c2', 'm-bulk',  'user-4F3313FB', 'Judge Two',   'keep'),
+        ('c3', 'm-bulk',  'user-763C7ACC', 'Judge Three', 'excluded'),
+        ('c4', 'm-maint', 'user-45767420', 'Judge One',   'excluded'),
+        ('c5', 'm-maint', 'user-4F3313FB', 'Judge Two',   'excluded'),
+        ('c6', 'm-maint', 'user-763C7ACC', 'Judge Three', 'keep');
+
+      INSERT INTO meme_curation_final (meme_id, corpus_status, resolved_by) VALUES
+        ('m-active-bad', 'excluded', 'Super Admin'),
+        ('m-draft-bad',  'excluded', 'Batch (Super Admin)');
+    `);
+
+    const bulkRes = await (await bulkResolvePost({
+      request: new Request("https://example.test/api/curate/super/bulk-resolve", {
+        method: "POST",
+        headers: { Authorization: "Bearer tok-sa" },
+      }),
+      env,
+    } as any)).json() as any;
+    expect(bulkRes.resolved).toBe(2);
+    expect(sqlite.prepare("SELECT corpus_status FROM memes WHERE id = 'm-bulk'").get()).toEqual({ corpus_status: "active" });
+    expect(sqlite.prepare("SELECT corpus_status FROM memes WHERE id = 'm-maint'").get()).toEqual({ corpus_status: "excluded" });
+
+    // Put another unsettled 3-vote meme in archive and verify runMaintenance settles it
+    sqlite.exec(`
+      INSERT INTO memes (id, title, storage_path, status, corpus_status, is_active) VALUES ('m-maint2', 'Maint 2', 'm/m2.png', 'archived', 'archive', 0);
+      INSERT INTO meme_curation (id, meme_id, user_id, user_name, corpus_status) VALUES
+        ('cm1', 'm-maint2', 'user-45767420', 'Judge One', 'keep'),
+        ('cm2', 'm-maint2', 'user-4F3313FB', 'Judge Two', 'keep'),
+        ('cm3', 'm-maint2', 'user-763C7ACC', 'Judge Three', 'keep');
+    `);
+    const maintRes = await runMaintenance(env as any);
+    expect(maintRes.settled_archive).toBe(1);
+    expect(sqlite.prepare("SELECT corpus_status FROM memes WHERE id = 'm-maint2'").get()).toEqual({ corpus_status: "active" });
+
+    // runLegacyDataMigration repairs active/excluded ledger contradiction and removes stale draft ledger rows
+    await runLegacyDataMigration(env, "test");
+    expect(sqlite.prepare("SELECT corpus_status FROM meme_curation_final WHERE meme_id = 'm-active-bad'").get()).toEqual({ corpus_status: "keep" });
+    expect(sqlite.prepare("SELECT corpus_status FROM meme_curation_final WHERE meme_id = 'm-draft-bad'").get()).toBeUndefined();
   });
 });

@@ -388,10 +388,12 @@ export default function AdminApp() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Failed to save curation.");
+      const settled = Boolean(data.consensus?.settled);
+      const outcome = data.consensus?.outcome;
       const updatedMeme = {
         ...meme,
-        final_status: curationAction,
-        curation_status: curationAction,
+        final_status: settled ? (outcome === "active" ? "keep" : outcome || curationAction) : meme.final_status,
+        curation_status: settled ? (outcome === "active" ? "keep" : outcome || curationAction) : meme.curation_status,
         topics: curationTopics,
         tone: curationTone,
         humour_mechanisms: curationMechanisms,
@@ -400,7 +402,12 @@ export default function AdminApp() {
       };
       setCollection((prev) => prev.map((m) => (m.id === meme.id ? updatedMeme : m)));
       setInspectedMeme(updatedMeme);
-      setNotice(`Curation decision committed for ${meme.id} (${curationAction.toUpperCase()}).`);
+      if (settled) {
+        setNotice(`Vote saved & 3-judge consensus settled for ${meme.id}: ${String(outcome).toUpperCase()} (${data.consensus?.split || ""}).`);
+        await loadBackend(currentPage, pageSize, { includeStats: true, syncSummary: true, freshSummary: true });
+      } else {
+        setNotice(`Human judge vote recorded for ${meme.id} (${curationAction.toUpperCase()} — ${data.consensus?.split || "pending"} awaiting remaining judges).`);
+      }
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "Error saving curation decision.");
     } finally {

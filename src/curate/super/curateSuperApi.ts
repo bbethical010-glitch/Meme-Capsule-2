@@ -122,6 +122,27 @@ export async function resolveSuperMeme(payload: {
   return handleResponse(res);
 }
 
+export async function editSuperJudgeVote(payload: {
+  meme_id: string;
+  judge_id: string;
+  new_vote: "keep" | "excluded" | "duplicate";
+  duplicate_of?: string | null;
+}): Promise<{
+  success: boolean;
+  action: "edit_vote";
+  meme_id: string;
+  judge_id: string;
+  new_vote: string;
+  consensus: { settled: boolean; outcome: string; split?: string };
+}> {
+  const res = await fetch("/api/curate/super/resolve", {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify({ action: "edit_vote", ...payload })
+  });
+  return handleResponse(res);
+}
+
 export function getSuperExportUrl(filter: string = "all", format: "csv" | "json" = "csv"): string {
   const token = sessionStorage.getItem("curator_token") || "";
   const params = new URLSearchParams({

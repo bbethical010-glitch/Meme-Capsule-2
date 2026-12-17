@@ -226,13 +226,15 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
       // Consensus evaluated strictly from designated human judges
       const humanReviews = memeReviews.filter((r) => ["judge1", "judge2", "judge3"].includes(r.username || ""));
 
-      // Build vote decision list for evaluateConsensus
+      // Build vote decision list for evaluateConsensus (include username so real production judge IDs match!)
       const voteEntries = humanReviews.map((r) => ({
+        user_id: r.user_id,
         userId: r.user_id,
-        decision: (r.corpus_status === "keep" || r.corpus_status === "excluded" || r.corpus_status === "duplicate")
+        username: r.username,
+        corpus_status: (r.corpus_status === "keep" || r.corpus_status === "excluded" || r.corpus_status === "duplicate")
           ? (r.corpus_status as "keep" | "excluded" | "duplicate")
           : ("excluded" as const),
-        duplicateOf: r.duplicate_of || undefined
+        duplicate_of: r.duplicate_of || null
       }));
 
       const consensus = evaluateConsensus(voteEntries);

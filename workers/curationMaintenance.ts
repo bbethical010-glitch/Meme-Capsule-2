@@ -53,16 +53,17 @@ export async function runMaintenance(env: MaintenanceEnv): Promise<{
     errors.push(`Failed querying expired memes: ${err.message || String(err)}`);
   }
 
-  // 2. Settle archive memes with 3 votes
+  // 2. Settle archive memes with 3 designated human votes
   try {
     const settleRes = await env.DB.prepare(`
       SELECT m.id
       FROM memes m
       JOIN (
-        SELECT meme_id, COUNT(DISTINCT user_id) as v_cnt
-        FROM meme_curation
-        WHERE user_id IN ('user-judge1', 'user-judge2', 'user-judge3')
-        GROUP BY meme_id
+        SELECT c.meme_id, COUNT(DISTINCT c.user_id) as v_cnt
+        FROM meme_curation c
+        LEFT JOIN cat_users u ON c.user_id = u.id
+        WHERE (u.username IN ('judge1', 'judge2', 'judge3') OR c.user_id IN ('user-judge1', 'user-judge2', 'user-judge3'))
+        GROUP BY c.meme_id
         HAVING v_cnt >= 3
       ) v ON m.id = v.meme_id
       WHERE m.corpus_status = 'archive'

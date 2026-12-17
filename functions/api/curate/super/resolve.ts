@@ -12,12 +12,17 @@ import { json, type Env } from "../../../_shared/d1r2";
 import { validateSession } from "../../../_shared/catAuth";
 import { ensureCurationTables } from "../../../_shared/curateDb";
 import { transitionMeme, applyConsensus, hasCorpusStatusColumn, type CorpusState, type VoteDecision } from "../../../_shared/corpus";
+import { invalidateCorpusCaches } from "../../../_shared/corpusCache";
 
 interface ResolvePayload {
   action?: "arbitrate" | "edit_vote";
   meme_id?: string;
   target_state?: "active" | "excluded";
   corpus_status?: "keep" | "excluded" | "duplicate";
+  duplicate_of?: string | null;
+  topics?: string[];
+  tone?: string | null;
+  humour_mechanisms?: string[];
   note?: string;
   curator_note?: string | null;
   // For edit_vote:
@@ -66,8 +71,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
     const actor = sessionUser.display_name || sessionUser.username || "Super Admin";
 
-    // 1. EDIT VOTE on EXCLUDED meme
-    if (body.action === "edit_vote" || (memeStatus === "excluded" && body.judge_id && body.new_vote)) {
+    // 1. EDIT VOTE on EXCLUDED / CONFLICT / ARCHIVE meme & re-run consensus
+    if (body.action === "edit_vote" || (["excluded", "conflict", "archive"].includes(memeStatus) && body.judge_id && body.new_vote)) {
       const judgeId = (body.judge_id || "").trim();
       const newVote = body.new_vote;
 
@@ -84,16 +89,19 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       }
 
       const now = new Date().toISOString();
+      const dupTarget = newVote === "duplicate" ? ((body.duplicate_of || "").trim() || null) : null;
       await env.DB.prepare(
-        "UPDATE meme_curation SET corpus_status = ?, updated_at = ? WHERE meme_id = ? AND user_id = ?"
-      ).bind(newVote, now, memeId, judgeId).run();
+        "UPDATE meme_curation SET corpus_status = ?, duplicate_of = ?, updated_at = ? WHERE meme_id = ? AND user_id = ?"
+      ).bind(newVote, dupTarget, now, memeId, judgeId).run();
 
       // Log the vote modification in meme_state_log
       await env.DB.prepare(`
         INSERT INTO meme_state_log (meme_id, from_state, to_state, actor, reason, at)
-        VALUES (?, 'excluded', 'excluded', ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?)
       `).bind(
         memeId,
+        memeStatus,
+        memeStatus,
         actor,
         `Superadmin edited vote for judge ${judgeId}: ${existingVote.corpus_status} -> ${newVote}`,
         now
@@ -101,6 +109,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
       // Re-run consensus evaluation
       const consensusRes = await applyConsensus(env, memeId);
+      await invalidateCorpusCaches(env);
 
       return json({
         success: true,
@@ -121,12 +130,27 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       return json({ error: "target_state must be 'active' or 'excluded' (or corpus_status 'keep'/'excluded')." }, { status: 400 });
     }
 
-    const note = body.note || body.curator_note || "";
+    const note = (body.note || body.curator_note || "").trim();
+    const reason =
+      targetState === "excluded" && body.corpus_status === "duplicate"
+        ? "duplicate"
+        : note
+          ? `superadmin_arbitration: ${note}`
+          : "superadmin_arbitration";
+
     await transitionMeme(env, memeId, targetState, {
       actor,
-      reason: note ? `superadmin_arbitration: ${note}` : "superadmin_arbitration",
-      expectedFrom: memeStatus
+      reason,
+      expectedFrom: memeStatus,
+      duplicateOf: targetState === "excluded" && body.corpus_status === "duplicate" ? ((body.duplicate_of || "").trim() || null) : null,
+      curatorNote: note || null,
+      resolvedMetadata: targetState === "active" ? {
+        topics: Array.isArray(body.topics) ? body.topics.filter(Boolean).slice(0, 3) : undefined,
+        tone: body.tone !== undefined ? ((body.tone || "").trim() || null) : undefined,
+        humour_mechanisms: Array.isArray(body.humour_mechanisms) ? body.humour_mechanisms.filter(Boolean).slice(0, 2) : undefined,
+      } : undefined,
     });
+    await invalidateCorpusCaches(env);
 
     return json({
       success: true,

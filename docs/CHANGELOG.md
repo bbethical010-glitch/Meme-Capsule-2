@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-17
+
+- **Majority-Consensus Algorithm End-to-End Audit & Fixes**:
+  - **Live Judge Identity Resolution (`functions/_shared/corpus.ts`, `super/memes.ts`, `super/bulk-resolve.ts`, `workers/curationMaintenance.ts`)**: Replaced broken hardcoded `user-judge1/2/3` checks with `isDesignatedHumanVote()` / `cat_users.username IN ('judge1', 'judge2', 'judge3')` matching (covering live IDs `user-45767420`, `user-4F3313FB`, `user-763C7ACC`), restoring SuperAdmin consensus calculations, bulk conflict auto-resolve, and cron 3-vote settlement.
+  - **Duplicate Target Splits & Metadata Integrity (`functions/_shared/corpus.ts`, `super/resolve.ts`, `CuratorResolveModal.tsx`)**: Updated `evaluateConsensus()` to send dissenting `duplicate_of` targets (`D >= 2`) to `conflict` arbitration and return `duplicateOf` when agreed; fixed `resolveActiveMetadata()` to count designated human `keep` votes with canonical tie-breaking and `ai_curation_predictions` + `ingestion_ai_evaluations` fallback; fixed `super/resolve.ts` discarding taxonomy/duplicate metadata on `arbitrate`, unlocked `applyConsensus()` on `conflict` memes + added inline `edit_vote` UI pills, and added `invalidateCorpusCaches(env)` to SuperAdmin mutation endpoints.
+  - **Curation Endpoint Auth & Admin Feedback (`save.ts`, `approve.ts`, `AdminApp.tsx`)**: Enforced `401` auth and `403` AI Judge blocks on `/api/curate/save` and `/api/curate/approve`, mapped `ADMIN_API_TOKEN` Admin modal saves to real `judge1` `cat_users.id`, and surfaced real consensus progress in `AdminApp.tsx::handleSaveCuration`.
+  - **Legacy Ledger Reconciliation (`runLegacyDataMigration()` in `functions/_shared/corpus.ts`)**: Updated **"Classify Legacy Corpus"** (`POST /api/admin/corpus/migrate-legacy`) to heal `meme_curation_final` contradictions where live `active` memes held stale `'excluded'` rows or `draft` memes held stale ledger rows (`23` legacy rows identified in live D1 audit).
+
 ## 2026-12-15
 
 - **Cloudflare Free-Tier Optimization Rollout (`OPT-01..OPT-09`, Migration `034_optimization_indexes.sql`, Audit `v1.2.0`)**:

@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import type { SuperMemeItem } from "./curateSuperApi";
-import { resolveSuperMeme } from "./curateSuperApi";
+import { resolveSuperMeme, editSuperJudgeVote } from "./curateSuperApi";
 import {
   CURATION_TOPICS,
   CURATION_TONES,
@@ -52,6 +52,24 @@ export default function CuratorResolveModal({
       if (prev.length >= 2) return [...prev.slice(1), mechId];
       return [...prev, mechId];
     });
+  };
+
+  const handleEditJudgeVote = async (judgeId: string, newVote: CorpusStatus) => {
+    setSaving(true);
+    try {
+      await editSuperJudgeVote({
+        meme_id: meme.id,
+        judge_id: judgeId,
+        new_vote: newVote,
+        duplicate_of: newVote === "duplicate" ? duplicateOf || null : null
+      });
+      onResolved();
+      onClose();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Failed to update judge vote");
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -192,6 +210,34 @@ export default function CuratorResolveModal({
                     >
                       ⚡ ADOPT {j.user_name.toUpperCase()}'S DECISION
                     </button>
+
+                    {(meme.corpus_status === "excluded" || meme.corpus_status === "conflict") &&
+                      j.user_id !== "user-judge4" &&
+                      j.user_name.toLowerCase() !== "ai judge" && (
+                        <div style={{ display: "flex", gap: "4px", marginTop: "6px" }}>
+                          {(["keep", "excluded", "duplicate"] as CorpusStatus[]).map((vOpt) => (
+                            <button
+                              key={vOpt}
+                              type="button"
+                              disabled={saving || j.corpus_status === vOpt}
+                              onClick={() => handleEditJudgeVote(j.user_id, vOpt)}
+                              title="Edit this judge's vote and re-run 3-judge consensus"
+                              style={{
+                                flex: 1,
+                                background: j.corpus_status === vOpt ? "#181818" : "#2d2d2d",
+                                border: "1px solid #444",
+                                color: j.corpus_status === vOpt ? "#666" : "#ddd",
+                                padding: "3px 4px",
+                                fontFamily: "monospace",
+                                fontSize: "10px",
+                                cursor: j.corpus_status === vOpt ? "default" : "pointer"
+                              }}
+                            >
+                              {vOpt === "keep" ? "→Keep" : vOpt === "excluded" ? "→Excl" : "→Dup"}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                   </div>
                 ))}
               </div>
