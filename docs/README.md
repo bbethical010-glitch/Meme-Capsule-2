@@ -39,12 +39,13 @@ Meme Capsule operates across three decoupled codebases:
 - [`OPTIMIZATION_PROPOSALS.md`](./OPTIMIZATION_PROPOSALS.md) — Implementation status & preservation record for `OPT-01`..`OPT-09` (`v1.1.0`).
 - [`MEME_CAPSULE_KNOWLEDGE.md`](./MEME_CAPSULE_KNOWLEDGE.md) — Master product & technical specification, core product FAQs, and multi-codebase architecture.
 - [`PRIVACY_COOKIES_AND_DATA_FLOWS.md`](./PRIVACY_COOKIES_AND_DATA_FLOWS.md) — Exhaustive audit of website cookies, Formspree contact form, GA4 telemetry, AdMob integration, and Google Play Data Safety declarations.
-- [`DATABASE.md`](./DATABASE.md) — Cloudflare D1 SQLite database schemas, additive migrations (`000` through `034`), 5-state corpus rules, and R2 media bucket architecture.
+- [`DATABASE.md`](./DATABASE.md) — Cloudflare D1 SQLite database schemas, additive migrations (`000` through `038`), 5-state corpus rules, and R2 media bucket architecture.
 - [`majority-consensus-curation-walkthrough.md`](./majority-consensus-curation-walkthrough.md) — detailed walkthrough of the three-judge consensus implementation, architecture diagrams, changed-file inventory, and acceptance evidence.
 - [`PROJECT_STRUCTURE.md`](./PROJECT_STRUCTURE.md) — Detailed directory mapping, route mappings, and component hierarchy.
 - [`README_ANALYTICS.md`](./README_ANALYTICS.md) — Analytics tracking SDK, ingestion API, and worker aggregation pipeline.
 - [`ANALYTICS_PRODUCTION_IMPLEMENTATION_PLAN.md`](./ANALYTICS_PRODUCTION_IMPLEMENTATION_PLAN.md) — Phased path from the current analytics foundation to Android integration and production release.
 - [`report.md`](./report.md) — Google Lighthouse audit analysis, Core Web Vitals, accessibility, and backend caching remediation report.
+- [`REPORTS_PREDEPLOYMENT_AUDIT.md`](./REPORTS_PREDEPLOYMENT_AUDIT.md) — Four locally verified fixes, six-phase test results and remaining rollout checks.
 - [`REPORTS_BACKEND_AUDIT.md`](./REPORTS_BACKEND_AUDIT.md) — Deep structural audit of report ingestion, moderation actions, D1 schema parity, risks, and remediation.
 - [`CHANGELOG.md`](./CHANGELOG.md) — Release history and migration milestones.
 - [`CLAUDE.md`](./CLAUDE.md) — Local development, Wrangler commands, and environment settings.
@@ -80,7 +81,14 @@ Meme Capsule operates across three decoupled codebases:
 - The retired Admin Analytics and legacy Admin AI Categorisation views are no longer mounted in `/admin`. Their backend endpoints remain available for retained workers, external producers, or compatibility until separately deprecated.
 - **Moderation Dashboard (`/reports`)**:
   - Token-protected review interface for user-reported content.
-  - One-click meme archiving and addition to `content_blacklist`.
+  - [Destructive review](DATABASE.md#destructive-report-review) checks the selected R2 version and preserves judge evidence. Verify the public base in both Pages and the maintenance Worker.
+  - The desk previews catalog media only. **Permanently Remove** and **Blacklist + Remove** purge the meme and retain the reports. **Mark NSFW** keeps the meme and excludes it from default public delivery.
+  - **Quarantine** and **Restore** control delivery independently of approval. **History** shows decisions for the report and linked meme. **Storage cleanup** lists incomplete removals and offers guarded retries.
+  - **Redaction review** lists closed reports outside the 24-hour retry window with no active hold. Confirm one item at a time. [Review what remains after redaction](DATABASE.md#phase-6-report-privacy-and-monitoring). The desk locks on reload or after 15 idle minutes. Pending age counts follow the current search.
+  - Phase 5 includes **Violent or Dangerous Content** in both ingestion and filtering. Update the backend before releasing the Android client. Confirm delivery using the returned report ID and check the duplicate flag.
+  - Public submissions use [bounded JSON and idempotent retries](DATABASE.md#phase-3-report-submission). Respect HTTP 429 and the `Retry-After` response header.
+  - Start with **Cases by meme** to review pending reports. Filter by reason or status, search by title, meme ID, report number, author or comment, and choose Most devices, Newest first or Oldest first. **Review case** opens the full set of linked reports. **Back to cases** restores the previous filters and page.
+  - Review [migrations 035–038 and storage cleanup](DATABASE.md#report-moderation) before rollout.
 - **Edge Serverless API (`functions/api/`)**:
   - `GET /api/random-meme` & `GET /api/daily-meme` (dual-source delivery with fallback).
   - `POST /api/events` (telemetry queue flusher).

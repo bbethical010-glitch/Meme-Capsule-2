@@ -1,3 +1,5 @@
+import type { ReviewedObject } from "./reportMedia";
+import { runCleanup, scheduleCleanup } from "./moderationCleanup";
 import type { Env } from "./d1r2";
 import { invalidateCorpusCaches, readThroughCorpusCache } from "./corpusCache";
 
@@ -184,14 +186,22 @@ export interface TransitionOptions {
   };
 }
 
+type PurgeTarget = {
+  storage_path: string | null;
+  image_url: string | null;
+  content_hash: string | null;
+};
+
 export interface PurgeOptions {
   actor: string;
   reason: string;
   detail?: string; // e.g. JSON string of votes or context
+  // Report decisions must commit with the purge, before any irreversible R2 operation.
+  moderation?: { reportId: string; target: PurgeTarget; object: ReviewedObject | null; audit: D1PreparedStatement; blacklist: D1PreparedStatement[] };
 }
 
 /**
- * All tables with a meme_id column that MUST be purged when a meme is deleted.
+ * Dependent rows to purge. Retain meme_reports as historical evidence, even for ghost cleanup.
  * Executed in strict foreign-key / dependency order before deleting from `memes`.
  */
 export const DEPENDENT_CHILD_TABLES = [
@@ -203,7 +213,6 @@ export const DEPENDENT_CHILD_TABLES = [
   "cat_decisions",
   "cat_consensus",
   "meme_force_removals",
-  "meme_reports",
   "meme_events",
   "meme_analytics",
   "meme_daily_stats",
@@ -522,24 +531,27 @@ export async function transitionMeme(
 
 /**
  * Destructive full purge (R2 physical object + all D1 dependent child tables + memes row).
- * Always deletes R2 first to prevent resurrection of orphan files.
+ * Standard purges delete R2 first. Report purges commit the decision first and track R2 cleanup.
  * Idempotent. Logs to meme_purge_log.
  */
 export async function purgeMeme(
   env: Env,
   memeId: string,
   options: PurgeOptions
-): Promise<{ success: boolean; r2_deleted: number }> {
-  const memeRow = await env.DB.prepare(
+): Promise<{ success: boolean; r2_deleted: number; cleanupPending?: boolean }> {
+  const moderation = options.moderation;
+  const memeRow = moderation?.target ?? await env.DB.prepare(
     "SELECT id, storage_path, image_url, content_hash FROM memes WHERE id = ?"
-  ).bind(memeId).first<{ id: string; storage_path: string | null; image_url: string | null; content_hash: string | null }>();
+  ).bind(memeId).first<PurgeTarget>();
 
-  const storageKey = memeRow?.storage_path
-    ? memeRow.storage_path.replace(/^\/+/, "")
-    : (memeRow?.image_url ? new URL(memeRow.image_url, "https://dummy").pathname.replace(/^\/+/, "") : null);
+  // A report may delete only the specific object verified during review.
+  let storageKey = moderation ? moderation.object?.key ?? null : memeRow?.storage_path?.replace(/^\/+/, "") || null;
+  if (!moderation && !storageKey && memeRow?.image_url) {
+    storageKey = new URL(memeRow.image_url, "https://dummy").pathname.replace(/^\/+/, "") || null;
+  }
 
   let r2Deleted = 0;
-  if (storageKey && env.MEMES_BUCKET) {
+  if (!moderation && storageKey && env.MEMES_BUCKET) {
     try {
       await env.MEMES_BUCKET.delete(storageKey);
       r2Deleted = 1;
@@ -555,8 +567,38 @@ export async function purgeMeme(
 
   const stmts: D1PreparedStatement[] = [];
 
+  if (moderation) {
+    // Guard the exact reviewed version inside the same D1 batch as deletion.
+    // A missing/changed target yields NULL for the NOT NULL receipt meme_id,
+    // rolling back the entire batch before any storage operation.
+    const target = moderation.target;
+    stmts.push(env.DB.prepare(`
+      INSERT INTO meme_purge_log (meme_id, storage_path, content_hash, reason, actor, r2_deleted, detail)
+      VALUES ((
+        SELECT m.id FROM memes m JOIN meme_reports r ON r.meme_id = m.id
+        WHERE m.id = ? AND r.id = ? AND m.storage_path IS ? AND m.image_url IS ? AND m.content_hash IS ?
+          AND NOT EXISTS (SELECT 1 FROM meme_force_removals f WHERE f.meme_id = m.id)
+      ), ?, ?, ?, ?, 0, ?)
+    `).bind(memeId, moderation.reportId, target.storage_path, target.image_url, target.content_hash,
+      storageKey, target.content_hash, options.reason, options.actor, options.detail || null));
+    if (moderation.object) stmts.push(scheduleCleanup(env, moderation.object, memeId, moderation.reportId));
+    stmts.push(moderation.audit, ...moderation.blacklist);
+    stmts.push(env.DB.prepare(`
+      INSERT INTO moderation_actions(report_id, meme_id, action, actor, previous_status, next_status, note, created_at)
+      SELECT id, meme_id, 'linked_resolution', 'system', status, 'resolved', ?, ?
+      FROM meme_reports WHERE meme_id = ? AND id <> ? AND status = 'pending'
+    `).bind("Removed via report #" + moderation.reportId, Date.now(), memeId, moderation.reportId));
+    // Close pending siblings too, preserving any earlier dismissals and their timestamps.
+    stmts.push(env.DB.prepare(`
+      UPDATE meme_reports SET status = 'resolved', updated_at = MAX(updated_at + 1, ?)
+      WHERE meme_id = ? AND (id = ? OR status = 'pending')
+    `).bind(Date.now(), memeId, moderation.reportId));
+  }
+
   // Delete all dependent child rows
   for (const table of DEPENDENT_CHILD_TABLES) {
+    // The receipt guard above rejects protected rows atomically, even with foreign keys disabled.
+    if (moderation && table === "meme_force_removals") continue;
     stmts.push(
       env.DB.prepare(`DELETE FROM ${table} WHERE meme_id = ?`).bind(memeId)
     );
@@ -567,24 +609,27 @@ export async function purgeMeme(
     env.DB.prepare("DELETE FROM memes WHERE id = ?").bind(memeId)
   );
 
-  // Write immutable purge log
-  stmts.push(
-    env.DB.prepare(`
+  if (!moderation) {
+    stmts.push(env.DB.prepare(`
       INSERT INTO meme_purge_log (meme_id, storage_path, content_hash, reason, actor, r2_deleted, detail, purged_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-    `).bind(
-      memeId,
-      memeRow?.storage_path || null,
-      memeRow?.content_hash || null,
-      options.reason,
-      options.actor,
-      r2Deleted,
-      options.detail || null
-    )
-  );
+    `).bind(memeId, memeRow?.storage_path || null, memeRow?.content_hash || null,
+      options.reason, options.actor, r2Deleted, options.detail || null));
+  }
 
-  await env.DB.batch(stmts);
-  await invalidateCorpusCaches(env);
+  const results = await env.DB.batch(stmts);
+  await invalidateCorpusCaches(env, { moderation: Boolean(moderation) });
+  if (moderation && storageKey) {
+    // R2 cannot join the D1 transaction. Keep the purge receipt at r2_deleted=0
+    // until both storage deletion and its acknowledgement have succeeded.
+    try {
+      const status = await runCleanup(env, results[0].meta.last_row_id);
+      if (status !== "completed") return { success: true, r2_deleted: 0, cleanupPending: true };
+      r2Deleted = 1;
+    } catch {
+      return { success: true, r2_deleted: 0, cleanupPending: true };
+    }
+  }
   return { success: true, r2_deleted: r2Deleted };
 }
 

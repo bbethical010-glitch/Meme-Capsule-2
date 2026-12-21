@@ -154,7 +154,7 @@ Modern internet culture is trapped inside social media feeds (Instagram, TikTok,
 - **Multi-Judge Consensus & SuperAdmin Arbitration:** Three-human majority consensus (`Judges 1–3`) in `/curate` backed by sole advisory AI Judge (`ai-judge` / `user-judge4`), inspectable `/curate/failures` retry modal, and binding SuperAdmin arbitration on splits.
 - **5-State Corpus Restructure v2 (Migrations 029–033):** Strictly enforced mutually exclusive lifecycle (`draft`, `archive`, `active`, `conflict`, `excluded`) governed by `functions/_shared/corpus.ts::transitionMeme()` and `functions/_shared/intake.ts::intakeMeme()`, plus Machine 7 R2 ghost-row reconciliation.
 - **Admin Control Panel & SQL Runner (`/admin`):** Grouped Collection/Curation/Operations navigation, unified 5-state corpus breakdown cards (`CorpusCategoryCards`), dedicated `[EXCLUDED]` filter tab, R2-to-D1 pagination sync, SQL Playground, Push Notifications, rolling 1,000-meme batch Google Drive intake & AI Curator controls (persisted KV+D1 **`⏸ Pause All` / `▶ Resume All`** toggles; paused by default in live D1 with `0` D1 reads on paused polling), Batch Ledger source/purge attribution, and Live Notifications & Automation Logs.
-- **Token-Gated Safety Moderation (`/reports`):** Ingestion of user-flagged content (`POST /api/report`) with one-click soft-archival and `content_blacklist` enforcement.
+- **Token-Gated Safety Moderation (`/reports`):** Ingestion of user-flagged content (`POST /api/report`) with moderator review, NSFW marking and explicit permanent removal.
 - **Multimodal AI Pre-Curator Loop (`/ai-judge`):** Gemini Vision and Python NVIDIA NIM Llama 3.2 11B Vision pipeline categorizing humor mechanisms, topics, and safety.
 
 ### Q7: How is it technically built?
@@ -467,8 +467,8 @@ Registered on the Android WebView as `window.MemeCapsuleAndroid`:
   - Single-entry locked: once submitted, the DOB is saved to `localStorage('meme_capsule_user_dob')` alongside `meme_capsule_dob_confirmed_at` and can never be re-input or edited.
   - Displayed as a verified, locked badge in App Settings under "PRIVACY, LEGAL & ABOUT".
   - Canonical initial onboarding sequence: `Privacy Policy Consent -> Onboarding Guide -> Date of Birth Modal (18+) -> Main Home Deck`.
-- **Reporting Modal (`ReportModal.tsx`):** Users can report inappropriate content (`NSFW`, `Hate Speech`, `Harassment`, `Copyright`).
-- **Immediate Local Suppression:** Submitting a report triggers `POST /api/report` to Cloudflare Pages and immediately adds the meme ID to `localStorage('reported_memes')`. The client filtering loop (`fetchValidMeme()`) permanently drops reported memes from subsequent card drops.
+- **Reporting Modal (Phase 5, local)** offers offensive author, hate speech or harassment, NSFW, violent or dangerous content and other violations. The feed hides matching URLs and stable IDs immediately, including legacy URL blocks. Reporting removes the matching favorite. Unblocking only affects local visibility.
+- **Delivery** uses the installation hash and up to 20 pending reports in local storage. The foreground app retries temporary errors up to eight total attempts within 24 hours and honors Retry-After. A positive server receipt confirms delivery. Duplicates are shown separately. Privacy settings can cancel outstanding retries. Clearing all app data also removes the queue. Expired comments are discarded on the next run if the app was closed.
 
 ### 3.11 Google Play Store In-App Rating & Review Engine (`RatingModal.tsx`)
 To drive organic Google Play Store reviews while honoring the app's Neo-Brutalist design language and respectful UX philosophy:
@@ -1069,13 +1069,27 @@ Token-protected control center (`ADMIN_API_TOKEN`):
 - **SQL Runner & Live Telemetry Logs:** Token-protected raw SQLite execution (`POST /api/admin/sql`) plus centralized `system_event_logs` and `admin_notifications` tabs.
 
 ### 5.7 Token-Gated Safety Moderation & Blacklisting (`/reports`)
-Standalone, token-protected dashboard rendering directly from `functions/reports.ts`:
-- Lists all pending user reports from the mobile app.
-- Previews the reported meme, reason (`NSFW`, `Hate Speech`, `Harassment`, `Copyright`), and reporter details.
-- **Actions:**
-  - *Dismiss:* Clears report as benign.
-  - *Archive Meme:* Sets meme `status = 'archived'` in D1 (soft removal).
-  - *Blacklist Meme:* Sets `status = 'archived'` AND permanently records the meme in `content_blacklist`.
+**Report release fixes verified locally on 2026-12-21.** A disposable Android emulator replayed a lost receipt across cold starts into local Pages and D1 with one persisted report. Four local scheduled dispatches verified bounded cleanup and recovery. The live schema, bindings and hosted staging checks are pending. All twelve release checks now pass under `npm test`. Removal and blacklisting require individual media review, reject public URL and storage conflicts, preserve prior judge evidence by refusing the purge and check the stored version on cleanup. New Drive writes and bulk retry uploads allocate fresh keys. See the backend `docs/REPORTS_PREDEPLOYMENT_AUDIT.md` and `docs/DATABASE.md`. Verify live D1, matching `R2_PUBLIC_URL` on Pages and the maintenance Worker, external writer behavior and staging recovery before deployment. No production change occurred.
+
+- Phase 6 keeps the desk token in memory, removes the legacy session-storage entry and locks on reload, page exit, unauthorized responses or 15 idle minutes. A fresh CSP nonce protects the desk. Queue summaries include the oldest pending time and counts aged at least 24 hours and seven days. Structured ingestion and moderation logs use fixed outcomes and HTTP status.
+- Redaction review requires a resolved or dismissed report at least 24 hours past creation and last update with no active meme hold. General search excludes device IDs. Admins can filter the privacy view by exact X-Report-Device-Hash header. Explicit confirmation and the displayed updated_at guard each irreversible redaction. Submitted metadata is cleared and a decision appended in the same transaction. The category, report and meme IDs, status, timestamps and immutable history remain. There is no automatic deletion or migration beyond 038.
+
+- Phase 5 accepts and filters all five Android report categories, including Violent or Dangerous Content. Release the handler and desk before the client. This change reuses the Phase 3 receipt and duplicate window and requires no additional schema changes.
+
+- Phase 4 opens the authenticated report desk on pending cases grouped by meme ID. Reports without a target stay separate. A case shows matching report and device counts, reasons, time range and hold state. Most devices sorts by distinct submitted IDs, volume and recency. Device IDs are self-reported. This order never triggers an automatic moderation action.
+- Review case opens all linked submissions with one canonical preview. Status changes and notes still target the selected report. The desk masks device IDs and retains the individual reports, quarantine and cleanup views.
+- Migration 038 adds status/time and meme/time indexes on existing columns. The desk requests 25 cases or reports per page with server-side filters and a continuation cursor. Refresh includes new arrivals. Status totals span all pages for the current search and reason.
+
+- Phase 3 hardens public `POST /api/report`. Send JSON up to 8 KiB with an absolute HTTP(S) `meme_url`, `author`, a supported `reason` and a 64-hex `device_id`. The server hashes legacy UUIDv4 identifiers and canonicalizes older reason labels. It uses server receipt time regardless of the optional client timestamp.
+- Migration 037 indexes reports by device and creation time. For 24 hours, retries with the same device, target and category return the original `report_id` and `duplicate: true`. Use the normalized URL for reports without an ID. D1 allows 10 new reports per device in a rolling hour. Per-isolate burst caps are 60 requests per edge IP and 30 valid attempts per device per minute. Respect HTTP 429 and `Retry-After`. Individual devices are self-identified.
+- The admin-token protected desk uses the linked catalog preview. Unlinked reports allow status changes only.
+- Permanent removal retains reports and resolves pending siblings in the D1 purge transaction. R2 cleanup follows. HTTP 202 with `cleanup_pending` means the database decision committed and storage cleanup remains outstanding.
+- Migration 035 supplies the report and typed blacklist tables and indexes. Blacklisting records the meme ID and available content hash. Unified intake checks hash bans.
+- Mark NSFW resolves the selected report and invalidates delivery caches. Random, daily and catalog delivery exclude flagged memes by default.
+- Migration 036 adds reversible `moderation_holds`, append-only `moderation_actions` and leased `moderation_jobs`. Verify 035 and 036 before deploying Pages and the standalone curation maintenance worker. The desk blocks writes if it cannot verify the new tables.
+- Quarantine hides the meme from all public selection queries, including NSFW-inclusive requests. Restore releases only the hold. Neither operation changes curation, the report status or R2 objects. Existing direct links and downloads can still work. Daily and catalog caches check a D1 moderation revision on every read.
+- The desk sends the displayed report timestamp and hold ID for conflict detection. A decision and its history commit together. History records the shared admin role and optional notes, without individual identity claims.
+- The hourly worker retries up to three due cleanup jobs. The Storage cleanup queue supports manual retries with the same reference and R2 version checks. Five failed attempts, shared keys or unverified objects require review. Unfinished receipts survive pruning.
 
 ### 5.8 Multimodal AI Pre-Curator Loop (`/ai-judge` & NVIDIA NIM Llama 3.2 Vision)
 1. **Gemini Vision Pipeline (`/api/ai-judge/classify.ts`):** Multimodal Google Gemini Vision (`gemini-1.5-flash`) analyzes uploaded memes, extracting captions, evaluating humor mechanisms, and proposing tags.
@@ -1159,7 +1173,7 @@ All three codebases share a unified **Neo-Brutalist Cyber-Arcade** design langua
 | **Edge Backend** | Admin Console, Shared 5-State Cards & Notifications (`/admin`)| `[IMPLEMENTED]` | `src/admin/AdminApp.tsx`, `CorpusCategoryCards.tsx`, `AutomationLogsTab.tsx` |
 | **Edge Backend** | Durable Rolling 1k Batches, Drive Bridge & AI Bot | `[IMPLEMENTED · PAUSED BY DEFAULT]` | `drive-bridge.ts`, `bot-status.ts`, `autonomous-curator.yml` (KV+D1 Pause/Resume; `0` D1 reads paused) |
 | **Edge Backend** | Analytics D1 Read Budget Optimization (PR #24) | `[IMPLEMENTED]` | Direct `received_at` indexes, rollup today totals, 300s `ANALYTICS_KV` TTL |
-| **Edge Backend** | Token-Gated Moderation Dashboard (`/reports`)| `[IMPLEMENTED]` | `functions/reports.ts` (Archive & Blacklist actions) |
+| **Edge Backend** | Token-Gated Moderation Dashboard (`/reports`)| `[IMPLEMENTED]` | `functions/reports.ts` (permanent removal and blacklist actions) |
 | **Edge Backend** | Multimodal AI Pre-Curator Loop (`/ai-judge` & `/curate`)| `[IMPLEMENTED]` | Gemini / NVIDIA NIM Vision via `judge4` + `/api/curate/failures` retry modal |
 | **Edge Backend** | Telemetry Recalculation Engine | `[IMPLEMENTED]` | `functions/api/admin/analytics/recalculate.ts` |
 | **Discontinued UI** | Legacy Pastel Landing UI (`App.tsx`) | `[REMOVED]` | Removed from backend repo; default route `/` is `/curate` |
@@ -1291,7 +1305,7 @@ ECOSYSTEM STRUCTURE:
    - Internal Tools (Neo-Brutalist dark theme #121212, Anton/Oswald fonts):
      * /curate & /categorise: Multi-judge consensus curation (3 Human Judges govern consensus; sole active AI Judge `judge4` runs advisory pre-evaluations and Inspectable Failures Modal `/api/curate/failures`), keyset cursors, Layer 0 keyboard shortcuts, and SuperAdmin conflict arbitration.
      * /admin: Grouped Collection/Curation/Operations navigation, 5-state `CorpusCategoryCards`, Add Memes (Drive Automation Control Panel + Manual Bulk Upload), paginated R2 sync + Machine 7 ghost purge (`reconcile-r2`), SQL runner, Push Notifications, and Live Notifications & Automation Logs. Legacy Admin Analytics UI remains retired while Android analytics backend/cron remain active.
-     * /reports: Token-gated moderation dashboard for user-flagged memes (archive / blacklist / mark NSFW).
+     * /reports: Token-gated moderation dashboard for user-flagged memes (permanent removal / blacklist / mark NSFW).
      * /ai-judge: Multimodal vision loop for pre-curation recommendations.
    - Note: Old pastel root landing UI (App.tsx, styles.css) has been REMOVED. Default route / serves <CurateApp />.
 

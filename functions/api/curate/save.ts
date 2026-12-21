@@ -63,7 +63,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       await env.DB.prepare("UPDATE memes SET is_nsfw = ?, nsfw_flagged_by = ? WHERE id = ?")
         .bind(body.is_nsfw ? 1 : 0, flaggedBy, memeId)
         .run();
-      await invalidateCorpusCaches(env);
+      await invalidateCorpusCaches(env, { moderation: true });
       return json({ success: true, meme_id: memeId, is_nsfw: body.is_nsfw, nsfw_flagged_by: flaggedBy });
     }
 

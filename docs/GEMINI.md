@@ -13,7 +13,10 @@ The public end-user mobile experience (Android APK `com.meme.capsule` and promot
 - **Frontend / Internal Workbenches:** React 19, TypeScript, Vite (`/curate`, `/admin`, `/reports`, `/ai-judge`, `/categorise`)
 - **Styling:** Neo-Brutalist CSS (`curate.css`, `admin.css`, `cat.css`, `aiJudge.css`) with bold typography (`Anton`, `Oswald`, `Chivo`)
 - **Backend/API:** Cloudflare Pages Functions (`functions/api/`, `functions/reports.ts`) + Standalone Cron Workers (`workers/`)
-- **Database:** Cloudflare D1 (SQLite) with additive migrations through `034` (`034_optimization_indexes.sql`)
+- **Report removal (local)** requires [individual media review](DATABASE.md#destructive-report-review). Preserve judge evidence, immutable media keys and matching public R2 bases on Pages and the cleanup Worker.
+- **Report privacy (Phase 6, local)** uses [manual redaction](DATABASE.md#phase-6-report-privacy-and-monitoring) with an atomic audit guard. Keep the 24-hour retry window, hold protections, memory-only desk token and nonce policy intact.
+- **Report delivery (Phase 5, local)** uses the [existing receipt and retry contract](DATABASE.md#phase-3-report-submission). Keep the five Android choices in sync with the reason map and desk filters. Deploy backend support for Violent or Dangerous Content before releasing the client.
+- **Database:** Cloudflare D1 (SQLite) with additive migrations through `038` ([report queue](DATABASE.md#phase-4-report-queue), locally verified). Review [quarantine and recovery](DATABASE.md#report-moderation) before deploying Pages and the hourly worker.
 - **Storage:** Cloudflare R2 (`MEMES_BUCKET`) for media assets
 - **Hosting:** Cloudflare Pages
 

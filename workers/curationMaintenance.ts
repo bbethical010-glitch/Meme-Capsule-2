@@ -9,6 +9,7 @@
  */
 
 import { purgeMeme, applyConsensus } from "../functions/_shared/corpus";
+import { recoverModerationJobs } from "../functions/_shared/moderationCleanup";
 import type { Env } from "../functions/_shared/d1r2";
 
 interface MaintenanceEnv extends Env {
@@ -20,6 +21,7 @@ export async function runMaintenance(env: MaintenanceEnv): Promise<{
   settled_archive: number;
   settled_stale_2_0_keep: number;
   pruned_logs: number;
+  moderation_cleanup: Awaited<ReturnType<typeof recoverModerationJobs>>;
   errors: string[];
 }> {
   const startedAt = new Date().toISOString();
@@ -136,6 +138,13 @@ export async function runMaintenance(env: MaintenanceEnv): Promise<{
     errors.push(`Failed querying stale 2:0 Keep memes: ${err.message || String(err)}`);
   }
 
+  let moderationCleanup = { attempted: 0, completed: 0, blocked: 0 };
+  try {
+    moderationCleanup = await recoverModerationJobs(env);
+  } catch {
+    errors.push("Failed processing moderation cleanup jobs");
+  }
+
   // 3. Prune audit logs older than 180 days
   try {
     const pruneState = await env.DB.prepare(`
@@ -143,6 +152,7 @@ export async function runMaintenance(env: MaintenanceEnv): Promise<{
     `).run();
     const prunePurge = await env.DB.prepare(`
       DELETE FROM meme_purge_log WHERE purged_at < datetime('now', '-180 days')
+        AND NOT (actor = 'moderation_report' AND r2_deleted = 0 AND length(COALESCE(storage_path, '')) > 0)
     `).run();
     prunedLogs = (pruneState.meta?.changes || 0) + (prunePurge.meta?.changes || 0);
   } catch (err: any) {
@@ -156,6 +166,7 @@ export async function runMaintenance(env: MaintenanceEnv): Promise<{
     settled_archive: settledArchive,
     settled_stale_2_0_keep: settledStaleTwoZeroKeep,
     pruned_logs: prunedLogs,
+    moderation_cleanup: moderationCleanup,
     errors
   });
 
@@ -174,6 +185,7 @@ export async function runMaintenance(env: MaintenanceEnv): Promise<{
     settled_archive: settledArchive,
     settled_stale_2_0_keep: settledStaleTwoZeroKeep,
     pruned_logs: prunedLogs,
+    moderation_cleanup: moderationCleanup,
     errors
   };
 }

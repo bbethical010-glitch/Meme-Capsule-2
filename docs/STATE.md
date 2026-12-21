@@ -6,12 +6,40 @@ architecture: Cloudflare Pages + Functions + D1 (SQLite) + R2 Media CDN + Worker
 deployed_url: https://meme-capsule-eww.pages.dev
 mobile_companion_app: com.meme.capsule (v3.8 / versionCode 29; v3.7 / versionCode 28 on Google Play)
 web_companion_platform: https://memecapsule.wtf
-updated: 2026-12-17
+updated: 2026-12-21
 ---
 
 # Project State: Meme Capsule (Serverless Edge Backend & Curation Engine)
 
 ## 1. Executive Snapshot
+
+### Report fixes verified locally (2026-12-21)
+
+All four [release blockers](REPORTS_PREDEPLOYMENT_AUDIT.md) passed local regression checks. The 287 automated tests include all twelve destructive-action checks. Before deployment verify live D1, the public R2 base in Pages and the maintenance Worker, immutable keys for external uploads, and staging recovery. The [native Android offline and replay smoke test](REPORTS_PREDEPLOYMENT_AUDIT.md#native-offline-recovery) passed on a disposable API 37 emulator. Local scheduled cleanup and recovery also passed. Live checks remain deferred.
+
+### Report privacy and monitoring Phase 6 (2026-12-20, local verification only)
+
+The report desk uses an in-memory token with a 15-minute idle lock, per-response CSP, pending age summaries and [manual redaction](DATABASE.md#phase-6-report-privacy-and-monitoring). Closed reports must be at least 24 hours past creation and last update, with no active hold. The audit history survives redaction. No automatic deletion, new schema or production rollout was performed. Local verification covered 261 backend tests, Chrome with Miniflare and the Android report contract.
+
+### Report delivery Phase 5 (2026-12-20, local verification only)
+
+The Android client distinguishes a local block, pending delivery, a confirmed report, a duplicate and a failed submission. All five client reasons now work with the public handler and the desk filters. Release the backend first. This change uses the existing migrations through 038. Live D1, physical-device delivery and rollout remain unverified.
+
+### Report desk Phase 4 (2026-12-20, local verification only)
+
+The desk opens on pending cases grouped by meme, with a single preview for linked complaints, status totals across pages, search and cursor navigation. The local build, 245 automated tests and Chrome checks against the Cloudflare emulator passed. [Migration 038 and queue behavior](DATABASE.md#phase-4-report-queue) remain unverified in production.
+
+### Report submission Phase 3 (2026-12-19, local verification only)
+
+The public handler validates bounded JSON, normalizes supported client formats, timestamps submissions on receipt, limits bursts and prevents duplicate or excess writes in D1. The [submission contract](DATABASE.md#phase-3-report-submission) includes migration 037. The build and 231 tests passed locally. Production schema and client compatibility remain unverified.
+
+### Report moderation Phase 2 (2026-12-19, local verification only)
+
+The report desk supports quarantine and restore, an append-only history, stale decision checks and a queue for storage retries. The existing hourly worker recovers interrupted removals. The build and 174 automated tests passed, including 45 report tests. Live D1 verification remains blocked by Cloudflare 7403. Neither migration nor service has been deployed as part of this work. See the [rollout sequence](DATABASE.md#report-moderation).
+
+### Report moderation Phase 1 (2026-12-19, local verification only)
+
+The report desk now uses canonical media, keeps linked reports after purges, writes typed bans and refreshes NSFW-sensitive delivery caches. A 202 with `cleanup_pending` requires storage verification. See [the moderation contract](DATABASE.md#report-moderation). Migration 035 is in the repository. Neither a live D1 schema check nor deployment was completed.
 
 This repository serves as the **Serverless Edge Backend, Multi-Judge Curation Engine, Moderation Hub, and Administration Portal** for the Meme Capsule ecosystem. It is deployed on Cloudflare Pages at `https://meme-capsule-eww.pages.dev`.
 

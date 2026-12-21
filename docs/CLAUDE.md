@@ -34,7 +34,10 @@ This file provides guidance to Claude Code when working with code in this reposi
 ### Tech Stack
 - **Frontend / Internal Workbenches**: React 19, TypeScript, Vite 6
 - **Serverless API**: Cloudflare Pages Functions (`functions/api/`, `functions/reports.ts`) + Standalone Cron Workers (`workers/`)
-- **Database**: Cloudflare D1 (SQLite) with additive migrations through `034` (`000_complete_setup.sql` through `034_optimization_indexes.sql`), covering 5-state corpus exclusivity (`corpus.ts`), single-AI-Judge curation (`ai-judge`), Android analytics, notification schedules/rotations, Drive/bot schedules, and `v1.2.0` free-tier covering/partial query indexes
+- **Report removal (local)** requires [individual media review](DATABASE.md#destructive-report-review). Preserve judge evidence, immutable media keys and matching public R2 bases on Pages and the cleanup Worker.
+- **Report privacy (Phase 6, local)** uses [manual redaction](DATABASE.md#phase-6-report-privacy-and-monitoring) with an atomic audit guard. Keep the 24-hour retry window, hold protections, memory-only desk token and nonce policy intact.
+- **Report delivery (Phase 5, local)** uses the [existing receipt and retry contract](DATABASE.md#phase-3-report-submission). Keep the five Android choices in sync with the reason map and desk filters. Deploy backend support for Violent or Dangerous Content before releasing the client.
+- **Database**: Cloudflare D1 (SQLite) with additive migrations through `038` (including [report submission, case review and recovery](DATABASE.md#report-moderation), locally verified), covering 5-state corpus exclusivity (`corpus.ts`), single-AI-Judge curation (`ai-judge`), Android analytics, notification schedules/rotations, Drive/bot schedules, and `v1.2.0` free-tier covering/partial query indexes
 - **Object Storage**: Cloudflare R2 bucket (`memes`, bound as `MEMES_BUCKET`)
 - **Styling**: Neo-Brutalist Vanilla CSS (`curate.css`, `admin.css`, `cat.css`, `aiJudge.css`)
 
@@ -43,7 +46,7 @@ This file provides guidance to Claude Code when working with code in this reposi
 - `functions/`: Cloudflare Pages Functions API endpoints
   - `functions/api/`: Public delivery (`random-meme.ts`, `daily-meme.ts`, `like.ts`, `contact.ts`) and Admin APIs
   - `functions/_shared/`: Native D1/R2 database helpers (`d1r2.ts`), auth (`auth.ts`, `catAuth.ts`), and types
-- `d1/`: D1 schema definitions and migrations (`000` through `034`)
+- `d1/`: D1 schema definitions and migrations (`000` through `038`)
 - `docs/`: Comprehensive project documentation
 - `public/`: Static web assets and manifest
 

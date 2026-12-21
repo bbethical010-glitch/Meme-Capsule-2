@@ -1,7 +1,7 @@
 # Cloudflare Free-Tier Resource Audit & Telemetry Reference
 
-> **Version:** `1.2.1`  
-> **Prepared / Updated:** `2026-12-17` (UTC)  
+> **Version:** `1.2.5`<br>
+> **Prepared / Updated:** `2026-12-21` (UTC)<br>
 > **Baseline Reference:** `Cloudflare_Free_Tier_Report.docx`, `wrangler.toml`, `workers/wrangler.*.toml`, Live Production D1 Telemetry (`2026-12-13` & `2026-12-15`)  
 > **Status:** Authoritative Living Resource Reference (Separate from [`OPTIMIZATION_PROPOSALS.md`](./OPTIMIZATION_PROPOSALS.md))
 
@@ -247,3 +247,58 @@ Following owner approval of `implementation_plan_optimizations_safe_rollout.md` 
 - **Pending Owner Deployment Outside Auto-Built Pages**:
   1. Standalone Cloudflare Workers (`workers/notificationScheduler.ts`, `workers/analyticsAggregator.ts`, `workers/wrangler.notifications.toml`, `workers/wrangler.drive.toml`) do **not** auto-deploy on Pages `git push` and must be deployed via Cloudflare Dashboard / Wrangler (`ANALYTICS_KV` binding + `*/5 * * * *` cron on Notifications; disable cron on Drive worker). Until deployed, `notificationScheduler.ts` remains safely on its previous `* * * * *` deployment with 0 downtime.
   2. Copy-paste updated [`scripts/apps-script/meme-capsule-drive-sync.gs`](../scripts/apps-script/meme-capsule-drive-sync.gs) to `script.google.com` when ready to enable Drive REST v3 `md5Checksum` + client `SHA-256` pre-checks.
+
+### v1.2.2 — Report moderation Phase 1, 2026-12-19 12:06 UTC (local)
+
+**[Calculated from source]** The desk replaces submitted previews with a single indexed left join for up to 250 reports. A report purge replaces linked report deletions with a status update and adds one successful R2 acknowledgement write. Blacklisting adds up to two indexed inserts. Verification checks the schema once per compatible database binding instance and adds one indexed hash lookup per verified upload. R2 sync checks each new candidate against the partial cleanup index before reading bytes. No extra cron, R2 listing or polling was added.
+
+Moderation advances the cache epoch once. Failed epoch writes can trigger up to four public KV deletes. Catalog HTTP revalidation can increase Worker invocations, while warm KV and ETag responses still avoid catalog D1 reads. No production usage measurements or savings claims. Local D1, R2 and KV emulation passed. Live schema and regional propagation remain unverified.
+
+### v1.2.3 — Report integrity, 2026-12-19 12:21 UTC (local)
+
+**[CALCULATED — Code Trace]** Phase 1 relied on KV epochs for public cache hits and manual recovery for incomplete deletions. Phase 2 adds one indexed latest-decision lookup to each daily or catalog request, including 304 responses, plus indexed hold probes during public selection. Cold bindings verify up to three schemas with PRAGMA. Cache hits continue to skip the full selection query. KV keys, TTLs and epoch writes remain unchanged. The cached revision protects against stale KV while preserving emergency key eviction for other flag writers.
+
+A decision inserts one history row plus one per automatically resolved sibling. Quarantine and restore add one hold mutation each. A bucket purge adds one job, one claim, one completion update and two R2 HEAD operations on the normal path. A retry adds at most one HEAD and one delete, plus indexed receipt and reference checks. These are logical operations before index maintenance. Migration builds two partial reference indexes on memes and backfills unfinished report receipts. Account for index build and ongoing write costs.
+
+The existing hourly schedule adds 24 due-job queries per day and handles up to 72 scheduled attempts per day. Immediate and explicit retries are additional. There is no extra scheduled invocation or browser polling. Local SQLite query plans used the partial delivery, due-job and media reference indexes. Local emulation confirmed recovery after a simulated R2 failure.
+
+**[UNVERIFIED RUNTIME]** Production latency, row counts, quota headroom and backlog size are unknown. Monitor the worker summary, blocked jobs, D1 reads on warm hits and KV errors. Version checks reduce risk from key reuse but concurrent object replacement between HEAD and delete remains possible. No live migration or deployment occurred.
+
+### v1.2.4 — Public report submission, 2026-12-19 12:30 UTC (local)
+
+**[CALCULATED — Code Trace]** Phase 2 inserted every truthy submission. Phase 3 bounds JSON buffering to 8 KiB and rejects invalid or burst-limited requests before D1. An accepted report uses one conditional insert with two recent-device index probes and one extra index entry. A duplicate or exhausted device quota writes no report row and adds a second statement to retrieve the original ID or compute the retry delay. Migration 037 builds one index over existing reports. No new KV operations, R2 requests, scheduled runs or outbound services are involved.
+
+**[MEASURED — Local]** SQLite query plans used `idx_reports_device_created` for both probes. Miniflare stored one row for 12 concurrent identical requests. When 13 distinct requests competed for nine remaining slots, nine were admitted and four were throttled. The D1 quota still applied after resetting the in-memory limiter in tests.
+
+**[UNVERIFIED RUNTIME]** Production row costs, burst rates, false positives on shared networks and client versions remain unmeasured. Isolate burst counters reset on eviction or restart. Rotating device identifiers or using distributed clients can circumvent individual limits. Observe 400, 413, 415 and 429 rates and D1 budgets after rollout. Confirm the index before deployment to avoid scanning historical submissions.
+
+### v1.2.5 — Report desk, 2026-12-20 16:56 UTC (local)
+
+**[CALCULATED — Code Trace]** Previously the desk fetched 250 reports and filtered only that page. It now displays up to 25 cases or reports per page and requests one extra row to determine whether another page exists. The first page uses an ID ceiling lookup, status totals and a page query. Continuation requests reuse counts and the cursor ceiling. A case review also looks up its representative report. These figures exclude schema checks. Search waits 350 ms after typing stops. There is no background polling, new cron, KV write or bucket operation. Migration 038 builds two composite indexes and adds two index entries per new report. A status change also updates the status index.
+
+**[MEASURED — Local]** On 10,000 synthetic pending reports across 1,000 memes, SQLite initially scanned the matching status range twice in the case page query. The final plan grouped it once and used indexed lookups for reason counts on the selected page. A separate summary query counts matching reports when requested. Chrome and Miniflare verified paging, filtering and single-preview review with 323 synthetic reports.
+
+**[UNVERIFIED RUNTIME]** Grouping, distinct counts and literal search can read many matching rows even on a short page. Total Worker requests may rise as moderators page and filter. Measure D1 rows read, duration, index maintenance and search volume in production before estimating savings. Device counts reflect submitted identifiers and may be influenced by abuse.
+
+### v1.2.6 — Android report delivery, 2026-12-20 17:16 UTC (local)
+
+**[CALCULATED — Code trace]** The earlier app attempted one POST even when offline and displayed success regardless of the result. A foreground queue now retries transient failures with backoff, up to eight attempts per submission over 24 hours. Retry-After pauses the device queue. The violence category previously returned 400 before D1. It now uses the existing admission query, duplicate check and insert path. No migration, polling endpoint, cron, KV or R2 operation was added.
+
+**[MEASURED — Local]** Five distinct client labels each produced one SQLite row after an initial request and replay. Replaying an unlinked submission after losing its receipt retained one row. The eleventh distinct report from one device within an hour returned 429 and left ten rows.
+
+**[UNVERIFIED RUNTIME]** Retries can increase Worker requests and D1 reads during outages. The receipt check limits duplicate writes within the existing window. Production volume, latency and native network behavior remain unmeasured.
+
+### v1.2.7 — Report privacy and operations, 2026-12-20 17:27 UTC (local)
+
+**[CALCULATED — Code trace]** Previous queue summaries counted statuses. The same query now computes the oldest pending timestamp and two age counts. The privacy queue uses the existing cursor, status/time and device/time indexes and checks the hold table. One manual redaction reads the target then batches one history insert and one report update, including index maintenance. The first redaction for a database binding also checks report columns. Fixed-label outcome logs replace the need for new per-attempt D1 counter writes. No cron, polling, KV, R2 or additional service binding was added.
+
+**[MEASURED — Local]** With 10,000 synthetic reports, an initial individual queue request with totals issued three statements after schema checks. The status summary scanned the covering status/time index and counted 3,333 pending reports. The exact hash privacy query used the device/time index and returned 67 eligible matches across all pages. Chrome and Miniflare tested a confirmed redaction, cancellation and session locking with 323 reports.
+
+**[UNVERIFIED RUNTIME]** Broad privacy queries can scan many closed reports and probe holds for each candidate. Additional aggregations increase CPU work. Monitor actual D1 reads, CPU, log sampling and volume before estimating costs. No live traffic, deletion or deployment was used.
+
+### v1.2.8 — Destructive report review, 2026-12-21 09:09 UTC (local)
+
+- [CALCULATED] The original action used a PATCH, one scheduling HEAD and a cleanup HEAD. Each individual R2 review adds one authenticated request, one D1 join by report ID and one Class B GET streaming the object. Confirmation moves the scheduling HEAD to version verification. Cleanup retains its HEAD. A cancellation consumes only the review work. Queue reads add no bucket calls.
+- [CALCULATED] Each report purge replaces the judge evidence DELETE with an indexed existence check inside the receipt insert. No new tables, cron runs, polling, KV writes or extra PUTs. Fresh upload keys prevent replacement during cleanup. An interrupted upload can leave an orphan that requires reconciliation.
+- [MEASURED locally] All twelve release tests passed. Synthetic Workers blocked ambiguous targets and shared media and completed a verified retry. The default suite checks that browsing the queue makes zero review GETs.
+- [UNVERIFIED] Live operation counts, bandwidth, configuration, backlog and external writers. The extra transfer scales with selected media size. A missing public base blocks deletion. Older destructive clients require a refresh.

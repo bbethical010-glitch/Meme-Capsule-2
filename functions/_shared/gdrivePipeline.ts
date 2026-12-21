@@ -1076,7 +1076,7 @@ export async function runAutonomousDrivePulse(
               claimedBytes = bytes.byteLength;
               batchId = activeBatchId;
               touchedBatchIds.add(activeBatchId);
-              tempR2Path = `ingestion/${activeBatchId}/${sha256.slice(0, 16)}-${r2SafeFilename}`;
+              tempR2Path = `ingestion/${activeBatchId}/${sha256.slice(0, 16)}-${crypto.randomUUID()}-${r2SafeFilename}`;
 
               const putObj = await env.MEMES_BUCKET.put(tempR2Path, bytes, {
                 httpMetadata: { contentType: sniffedMime },

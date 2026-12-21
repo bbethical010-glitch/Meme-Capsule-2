@@ -2,7 +2,7 @@
 
 ## Current Storage
 
-The project uses Cloudflare R2 + D1 as its production edge database and storage layer. The repository includes additive migrations through `034` (`000_complete_setup.sql` through `034_optimization_indexes.sql`), covering the 5-state corpus restructure (`029`), single-AI-Judge transition (`027`), Android analytics (`015`–`021`), notification schedules/rotations (`021`–`024`, `026`, `030`), durable bulk-ingestion state (`025`, `028`), autonomous Drive pipeline config/ledger/bot schedules (`031`–`033`), and covering/partial query optimization indexes (`034`); verify live schema (`PRAGMA table_info(<table>)`) or apply pending migrations before deploying code that reads new columns.
+The project uses Cloudflare R2 + D1 as its production edge database and storage layer. The repository includes additive migrations through `038` (`000_complete_setup.sql` through `038_report_queue.sql`), covering the 5-state corpus restructure (`029`), single-AI-Judge transition (`027`), Android analytics (`015`–`021`), notification schedules/rotations (`021`–`024`, `026`, `030`), durable bulk-ingestion state (`025`, `028`), autonomous Drive pipeline config/ledger/bot schedules (`031`–`033`), and covering/partial query optimization indexes (`034`); verify live schema (`PRAGMA table_info(<table>)`) or apply pending migrations before deploying code that reads new columns.
 
 Current storage layers:
 
@@ -91,11 +91,12 @@ Only records with `status = 'active'`, `is_active = 1`, and `is_nsfw = 0` (unles
 - `meme_id`: ID of the reported meme (if known).
 - `meme_url`: URL of the reported meme.
 - `meme_title`: Title of the reported meme.
-- `author`: Name or identifier of the reporting user.
+- `author`: Submitted content author or source label.
 - `source`: Source of the report (e.g. "Meme Capsule").
 - `reason`: Primary reason for the report.
 - `details`: Optional extra details provided by the user.
-- `device_id`: Device identifier of the reporting user.
+- `device_id`: Installation hash on current submissions. Redaction clears this field.
+- `moderator_notes`: Legacy note field. Current decisions use the append-only action log.
 - `status`: State of the report (`pending`, `resolved`, `dismissed`).
 - `created_at`: Creation timestamp.
 - `updated_at`: Last updated timestamp.
@@ -310,20 +311,99 @@ Routes:
 
 ## Report moderation
 
-The token-protected `/reports` dashboard supports report status changes
-(`pending`, `resolved`, and `dismissed`) plus destructive moderation actions for
-reports linked to a `meme_id`:
+> **Live verification pending, 2026-12-21.** Read the [predeployment audit](REPORTS_PREDEPLOYMENT_AUDIT.md) before rollout. The [schema check](../scripts/report-schema-preflight.sql) covers the purge dependencies and report schema after migration. Zero findings alone cannot establish safe deletion.
 
-- **Remove Meme** archives the row in `memes` and sets `is_active = 0`.
-- **Blacklist + Remove** inserts the meme into the existing `content_blacklist`
-  table, then archives it and resolves the report.
-- **Mark NSFW** sets `is_nsfw = 1` and `nsfw_flagged_by = 'report'` on the meme without removing it from circulation (non-destructive moderation action for `NSFW` reports), resolving the report.
+Migration [035](../d1/migrations/035_report_moderation.sql) reproduces the report and typed blacklist tables on clean databases after migration 029. It adds indexes for linked reports and outstanding R2 cleanup. It does not rewrite incompatible legacy tables. Before rollout, compare `PRAGMA table_info` for `meme_reports`, `content_blacklist`, `memes` and `meme_purge_log` against the migrations. Verify the unique constraint on `content_blacklist.value`. An unsupported blacklist shape blocks that action.
 
-Destructive actions use the meme ID stored on the report rather than trusting a
-browser-supplied target. The dashboard requires `ADMIN_API_TOKEN` and asks for
-confirmation before removing or blacklisting content.
+### Destructive report review
 
-Public routes (`/api/random-meme`, `/api/daily-meme`, `/api/memes/random`, and `/api/catalog`) never use the admin token. Random delivery requires active `memes` state, `corpus_status = 'active'`, an authoritative `meme_curation_final` row with `corpus_status = 'keep'`, and a non-archived category. By default, NSFW content (`is_nsfw = 1`) is strictly excluded using the non-NULL indexed filter `AND m.is_nsfw = 0` (`idx_memes_delivery_random`, zero `TEMP B-TREE` sort). Clients can request NSFW-inclusive results with `?nsfw=1`; both random endpoints accept up to 100 comma-separated recent IDs through `?exclude=...`. Random selection uses the indexed `random_key` range and wraps at the end of the range; it does not scan rows with `COUNT(*)` or `OFFSET`. The exclusion filter is retried without IDs if it exhausts the eligible pool. Random responses explicitly disable caching. `/api/catalog` returns the lightweight curated index backed by `ANALYTICS_KV` (`corpus:epoch:v1`), weak/strong `ETag` (`304 Not Modified`), and a five-minute public edge cache, while `/api/daily-meme` also caches daily picks in `ANALYTICS_KV` per UTC date + epoch. All unfinalized or excluded memes are excluded at the SQL query level.
+The admin desk now requires an individual review for `archive_meme` and `blacklist_meme`. The change reuses migrations 035–038 and the existing judge ledger.
+
+1. Load the target from the authenticated report view. A nonempty catalog `image_url` takes precedence, matching public delivery. Never use the submitted URL.
+2. Call authenticated `GET /reports?format=json&review=<report_id>`. HTTP 200 streams the stored media with `X-Report-Review` and private, no-store caching. HTTP 204 returns the revision for an external catalog-only target. The desk enables confirmation after loading the preview.
+3. Send `PATCH /reports` with `id`, `action`, `meme_id`, `preview_url`, `expected_updated_at`, `expected_hold` (including explicit null) and the header value as `review_revision`. Refresh older admin clients. A stale or missing review, ambiguous key mapping or protected judge record returns 409. Unverifiable R2 identity returns 503. Resolve stale data before retrying.
+4. A protected judge decision prevents the report purge inside the receipt transaction. Preserve the linked meme and immutable evidence. Other reports can still be reviewed. Jobs persist the verified version without a second snapshot during scheduling.
+5. Configure matching `R2_PUBLIC_URL` values for Pages and the maintenance Worker. A missing or changed mapping blocks deletion of any existing object on initial cleanup and retries. Verify pending legacy jobs against the original key, version and URL. Missing objects can still be acknowledged. Keep media keys immutable across every writer, including external uploads.
+
+### Phase 6 report privacy and monitoring
+
+This local implementation uses migrations 035–038. It adds no columns, tables, scheduled deletion or new bindings. The desk checks the original report fields with `PRAGMA table_info(meme_reports)` before enabling a redaction write.
+
+**Review.** An authenticated `GET /reports?format=json&view=privacy` lists resolved and dismissed reports that meet all conditions. Both creation and last update must be at least 24 hours old. A hold on the linked meme blocks every sibling. The waiting period preserves the ingestion retry window. This view has its own pagination cursors.
+
+**Lookup.** For a verified privacy request, pass the complete 64-hex installation hash in the `X-Report-Device-Hash` request header on the privacy view only. The API rejects partial hashes and other views. Keep hashes out of URLs and logs. General text search no longer matches device IDs. The legacy authenticated list without a view or case filter still returns its original device field.
+
+**Redact.** Authenticated `PATCH /reports` requires a report ID, the version shown during review and explicit confirmation. Do not send a note.
+
+```json
+{"id":42,"action":"redact","expected_updated_at":1797000000000,"confirm_redaction":true}
+```
+
+The D1 batch rechecks eligibility and appends the action together with the metadata update. Stale or ineligible requests return 409. A repeat returns `already_redacted: true` with no second action. Missing required columns prevent the write. The row retains its ID, meme reference, status, timestamps and canonical category. Unknown legacy reasons become Other. Submitted URL, title, author, source and device ID become empty strings. The comment and legacy note become NULL. The desk identifies a redacted row by its empty device and submitted URL. The device no longer contributes to distinct counts. Canonical catalog media, sibling reports, immutable decision notes and purge receipts remain unchanged. Reopening cannot restore erased values.
+
+**Monitor.** With `summary=1`, the `backlog` object includes `oldest_pending_at` in Unix milliseconds or null, `pending_over_24h` and `pending_over_7d`. Both thresholds are inclusive. Counts use the same filtered set as status totals, before paging and status selection. They depend on stored creation times, which older clients could influence.
+
+### Phase 4 report queue
+
+Apply [migration 038](../d1/migrations/038_report_queue.sql) after 037. Verify `PRAGMA index_info(idx_reports_status_time)` and `PRAGMA index_info(idx_reports_meme_time)`. The leading columns are `status` and `meme_id` respectively, followed by `created_at` and `id`. No new table, column or service binding is required.
+
+The authenticated desk starts with pending reports grouped by meme ID. Each missing ID forms a separate case. Counts, reasons and time ranges use matching reports across the full queue. Device counts use distinct submitted identifiers and do not verify people. Selecting **Review case** opens all linked submissions with one catalog preview, including submissions outside the original filters. The existing decision scope and stale-write checks still apply.
+
+| GET `/reports?format=json` option | Behavior |
+| --- | --- |
+| `view=cases` | Returns `cases` with a representative report ID, count, distinct devices, pending count, reason breakdown, first and latest times, hold and canonical media. |
+| `view=privacy` | Lists reports eligible for [manual redaction](#phase-6-report-privacy-and-monitoring). |
+| `view=reports` | Returns individual reports with a device suffix. Add `case_id=<representative report ID>` to restrict to the linked meme or one unlinked report. Omitting both options preserves the legacy full-device response. |
+| `status`, `reason`, `q` | Server-side status, category and literal text filters. Known older category labels map to the current names. Search includes catalog metadata, report number, meme ID, author, source, reason and details. Maximum query length is 150 characters. |
+| `summary=1` | Includes total, pending, resolved and dismissed report counts across all pages after applying search, reason and case scope, before the status filter. |
+| `sort` | Cases default to `priority` by distinct devices, then report count, latest time and representative ID. Both queues support `newest` and `oldest`. The flat list defaults to newest. |
+| `limit`, `before` | The desk uses 25 items per page. The API defaults to 100 and caps a page at 250. Pass `next_cursor` as `before` with unchanged filters until null. Quarantine and cleanup retain their numeric cursors. |
+
+Case and individual report cursors include the highest report ID when paging began and a deterministic sort position. Later arrivals wait for refresh. Changes to existing reports can still move them between pages or statuses. Refresh to reconcile concurrent decisions. The original API remains token-protected.
+
+### Phase 3 report submission
+
+Apply [migration 037](../d1/migrations/037_report_ingestion.sql) after 035 and 036 and before deploying the updated Pages handler. Verify `PRAGMA index_info(idx_reports_device_created)` returns `device_id`, then `created_at`. This index keeps both admission checks scoped to recent rows for one device. No columns or new service bindings are required. Existing report rows are unchanged.
+
+`POST /api/report` accepts a UTF-8 JSON object up to 8192 bytes with `Content-Type: application/json`. String fields are trimmed. Oversized fields return HTTP 400. The server binds only the following inputs.
+
+| Field | Contract |
+| --- | --- |
+| `meme_url` | Required absolute HTTP(S) URL without credentials. Maximum 500 characters before and after normalization. Fragments are discarded. The handler never fetches the submitted URL. |
+| `meme_id` | Optional string up to 128 characters. An empty value means an unlinked report. |
+| `author` | Required string up to 100 characters. |
+| `reason` | Required, case-insensitive. Supported categories are NSFW, Hate Speech, Harassment, Hate Speech / Harassment, Copyright, Offensive Author / Username, Violent or Dangerous Content and Other. Legacy Inappropriate / NSFW Content, Copyright Infringement and Other Violation map to their corresponding categories. |
+| `device_id` | Required 64-digit hexadecimal SHA-256 value. Legacy UUIDv4 values are lowercased and hashed before storage. |
+| `meme_title`, `source`, `details` | Optional strings of at most 150, 50 and 300 characters respectively. Defaults are UNTITLED, Meme Capsule and null. |
+| `timestamp` | Optional nonnegative safe integer, discarded after validation. Server time sets both initial timestamps and the initial status is pending. |
+
+The same device, category and meme ID within a rolling 24-hour window return the original ID. URL-only reports match on the normalized URL, including its query string. The original evidence, status and timestamps stay intact, even after resolution. An atomic conditional insert enforces this and the 10-new-reports-per-device rolling hour quota. Both checks use existing report rows. The IP and device burst limits are local to each Worker isolate, at 60 requests per minute per Cloudflare address and 30 valid attempts per minute per device. They apply to retries too. Missing edge IPs skip the IP check. The public endpoint retains cross-origin support and requires no admin token. Client-supplied device IDs are not proof of identity.
+
+Successful submissions return HTTP 200 with `success`, `report_id` and a Boolean `duplicate`. Invalid payloads return 400, oversized bodies 413, unsupported content types 415 and throttled requests 429 with `Retry-After` in seconds. HTTP 500 returns a generic error with a correlation ID.
+
+### Phase 2 rollout and recovery
+
+1. Verify migration 035 as above. Apply [036](../d1/migrations/036_report_integrity.sql) to the same D1 database. Inspect `PRAGMA table_info` on `moderation_holds`, `moderation_actions` and `moderation_jobs`. Confirm both append-only triggers, foreign keys and indexes. Live schema access was unavailable during local validation.
+2. Deploy the updated Pages code and the standalone [hourly maintenance worker](../workers/curationMaintenance.ts) with the same D1 and R2 bindings. Repeat the idempotent 036 backfill if the previous release accepted removals during the rollout. Until all public readers support holds, avoid quarantine actions. Rolling back to a reader without hold checks can expose held content.
+3. Test quarantine and restore on a controlled record. Verify both catalog preferences, daily and random delivery. Inspect the cleanup queue, the authenticated history and the worker's `moderation_cleanup` summary. The desk falls back to read-only if the three new tables cannot be verified.
+
+Each report decision commits with an append-only action row that records the authenticated role, status transition, optional note and time in Unix milliseconds. The admin token is shared. Individual moderator identities are unavailable. Linked resolutions record the system actor. The desk passes `expected_updated_at` and `expected_hold` on PATCH and rejects stale changes with HTTP 409. The two permanent removal actions require both fields and a fresh review revision. All paths check the database snapshot within the transaction. GET `/reports?format=json&history=<report_id>` returns the last 100 decisions for the report or its meme.
+
+`quarantine` creates one hold per meme and `restore` removes it. Both preserve report status, approval, votes, media and NSFW flags. Resolving a report leaves any hold in effect. Holds cascade away when the meme is deleted. Quarantine suppresses public API selection even with NSFW enabled. Direct CDN links and prior downloads may remain accessible. A D1 revision check prevents older KV responses from overriding report decisions.
+
+Permanent removal writes a job keyed by purge receipt in the same transaction when the meme has a bucket key. Immediate execution and the hourly worker share a five-minute lease. The worker takes up to three due jobs per run. Failed operations retry after 1, 2, 4 and 8 hours before blocking on the fifth failure. A missing object can be acknowledged safely. Shared keys, changed versions and existing objects with no verified version require review, including legacy receipts. The R2 version check and delete are separate calls. Drive and bulk upload writers allocate fresh keys for new writes. External writers must also avoid overwriting live keys.
+
+GET `/reports?format=json&view=cleanup` and `view=quarantine` support `before=<next_cursor>`. The authenticated Storage cleanup retry sends `action=retry_cleanup` with the purge receipt as `id`. Verify ownership and references before retrying. The retry cannot override identity checks. After independent removal of an unverified object, retry to confirm absence. Pending receipts remain protected from pruning. Completed jobs expire with their receipts after 180 days. History remains available.
+
+### Existing action contracts
+
+- The authenticated desk joins reports to the catalog. Unlinked or deleted media have no preview or media actions. The original submission remains in D1 until an eligible report is explicitly redacted.
+- **Permanently Remove** (legacy API action `archive_meme`) and **Blacklist + Remove** commit the purge receipt, any bans, report resolution and database removal together. Pending sibling reports close. Previous dismissals remain intact. Reports survive other purge paths as well.
+- **Blacklist + Remove** binds the ID as `type = 'meme_id'` and, when available, the stored hash as `type = 'content_hash'`. Unified intake rejects identical banned bytes. Without a stored hash, an ID-only ban cannot detect a renamed upload.
+- R2 cleanup follows the committed report decision. A 202 response with `cleanup_pending: true` means verification is required. Inspect `meme_purge_log` for `actor = 'moderation_report'`, a nonempty storage path and `r2_deleted = 0`. Verify ownership, current references and object identity before any manual cleanup. Reconcile the receipt only after confirming absence. R2 sync skips these paths. External source URLs do not authorize deletion of unrelated bucket keys.
+- **Mark NSFW** commits the flag and selected report resolution together. Default random, daily and catalog responses require an active, approved, non-archived, safe meme. Explicit `?nsfw=1` or `?nsfw=true` permits NSFW content. Daily and catalog use separate KV keys per preference and invalidate on moderation. Existing client downloads remain outside cache invalidation.
+
+Public routes (`/api/random-meme`, `/api/daily-meme`, `/api/memes/random`, and `/api/catalog`) never use the admin token. Random delivery requires active `memes` state, `corpus_status = 'active'`, an authoritative `meme_curation_final` row with `corpus_status = 'keep'`, and a non-archived category. By default, NSFW content (`is_nsfw = 1`) is strictly excluded using the non-NULL indexed filter `AND m.is_nsfw = 0` (`idx_memes_delivery_random`, zero `TEMP B-TREE` sort). Clients can request NSFW-inclusive results with `?nsfw=1`; both random endpoints accept up to 100 comma-separated recent IDs through `?exclude=...`. Random selection uses the indexed `random_key` range and wraps at the end of the range; it does not scan rows with `COUNT(*)` or `OFFSET`. The exclusion filter is retried without IDs if it exhausts the eligible pool. Random responses explicitly disable caching. `/api/catalog` returns the lightweight curated index backed by `ANALYTICS_KV` (`corpus:epoch:v1`), weak/strong `ETag` (`304 Not Modified`), and a five-minute KV cache with mandatory HTTP revalidation, while `/api/daily-meme` also caches daily picks in `ANALYTICS_KV` per UTC date + epoch. All unfinalized or excluded memes are excluded at the SQL query level.
 
 ## Authoritative Resolution & Active Pool Synchronization
 
