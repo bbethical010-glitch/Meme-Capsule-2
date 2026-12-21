@@ -640,3 +640,66 @@ For non-meme uploads (e.g., random photos, corrupt images, spam):
 - The Admin Scheduled Drops panel provides a status filter, all/recent log toggle, per-run delivery counts/timestamps/errors, schedule and rotation details, and an expandable preview of the exact sent title/body. It clearly identifies historical rows without a snapshot. Zero-target runs are logged as `no_recipients`.
 - Added worker/API tests covering persisted snapshots and detailed partial-delivery log responses. `npm run build` and `npm test` pass.
 - Production D1 and the notification Worker have not been migrated or deployed for this feature. Snapshot previews require Migration 030 and deployment of the updated notification Worker.
+
+## Report moderation Phase 1 — 2026-12-19
+
+The desk now uses catalog metadata and rechecks the displayed preview on submission. The report-specific path through the shared purge routine writes the decision, optional bans and receipt in the same D1 batch. A failed transaction leaves storage untouched. R2 deletion follows the commit. Pending cleanup is visible in the API and desk, and R2 sync skips the affected path. All purge paths retain report records. See [the database notes](DATABASE.md#report-moderation) for limits and rollout steps.
+
+Local validation used synthetic data. The 19 report tests cover the desk script with a simulated DOM, authentication, stale targets, sibling reports, D1 rollback, R2 failures, reupload checks and public cache isolation. Miniflare ran both permanent removal paths against local D1, KV and R2 using schema definitions from the backup and migration 035. The build, full test suite and state-writer check passed. Vite warned about the existing large main bundle. Wrangler returned 7403 for the live metadata check. No production changes were made.
+
+## Report moderation Phase 2 — 2026-12-19
+
+Migration 036, the report desk, shared moderation schema and cleanup helpers, corpus purge and cache code, daily/random/catalog selection and hourly maintenance now support reversible holds, transactional decision history and durable cleanup. The [database guide](DATABASE.md#report-moderation) covers rollout, retry limits and caveats.
+
+Local verification passed with 165 Vitest tests across 16 files and 9 TAP tests via `npm test`. The 45 report tests exercise simulated desk controls, stale decisions, concurrent retry claims, rollback, stale caches, held and restored media, missing and reused objects, legacy receipts, pagination and pruning. Miniflare used local backup table definitions with synthetic records, both migrations, disposable D1, R2 and KV. Both removal paths and manual and hourly recovery passed. Migration 036 was replayed and its table columns checked. `npm run build`, a standalone TypeScript check of the maintenance worker, and `node --import tsx scripts/check-state-writers.ts` passed. Vite still warns about a large main chunk. No live Cloudflare verification or deployment took place.
+
+## Report submission Phase 3 — 2026-12-19
+
+Updated `functions/api/report.ts`, added `functions/_shared/reportIngestion.ts` and [migration 037](../d1/migrations/037_report_ingestion.sql), and extended the report fixtures with independent synthetic installations. The [contract](DATABASE.md#phase-3-report-submission) documents the chosen limits, compatible legacy formats and safe error responses.
+
+Local checks passed with `npm test` (222 Vitest and 9 TAP, including 57 ingestion and 45 moderation cases), `npm run build`, standalone TypeScript checks of both report test files and the maintenance worker, and `node --import tsx scripts/check-state-writers.ts`. Vite retained the large main chunk warning. SQLite verified migration replay and index use. A bundled Worker in Miniflare used disposable D1 with schema definitions from a local backup and synthetic data. Twelve simultaneous retries produced one report. Thirteen further distinct reports consumed the remaining nine hourly slots and returned four 429 responses. Legacy UUID hashing, malformed and oversized bodies, quarantine, restoration, manual and scheduled cleanup, blacklisting and both removal paths passed. The live database, production traffic and companion Android app were outside local verification.
+
+## Report desk Phase 4 — 2026-12-20
+
+The [report desk](../functions/reports.ts) now uses [server-side queue queries](../functions/_shared/reportQueue.ts), the shared reason mapping and [migration 038](../d1/migrations/038_report_queue.sql). The desk groups pending reports by meme, preserves separate unlinked reports and opens a single preview with individual decisions. See the [queue contract](DATABASE.md#phase-4-report-queue).
+
+Local verification passed with 236 Vitest and 9 TAP tests via `npm test`, including 59 report desk and moderation tests and 57 ingestion tests. The production build, separate TypeScript checks for both report test files and the maintenance worker, and `node --import tsx scripts/check-state-writers.ts` passed. Vite retained the existing large main chunk warning. Tests covered tied timestamps, arrivals during pagination, legacy reason aliases, stale search results, read-only access, query plans and replaying migration 038. A 10,000-row SQLite fixture checked grouped query plans.
+
+Local Chrome tests against a bundled Worker and disposable Miniflare D1 loaded 323 reports. They checked next and previous pages, return to the case list, search beyond the previous cutoff, reason and status filters, one preview for three reports, escaped comments, quarantine, restoration, notes, history, cleanup, sorting and logout. Layout checks included 320, 390 and 1280 pixel widths. External requests were intercepted. No live database check or deployment occurred.
+
+## Report delivery Phase 5 — 2026-12-20
+
+The companion Android repository now separates blocking from submission. The app handles receipts, backoff, foreground retries and cancellation in `src/reportDelivery.ts`. Matching by stable ID or URL lives in `src/reportBlocks.ts`. The report dialog describes local storage. Reporting removes matching favorites and filters the active feed, history, restored sessions, packs and fallback candidates. Immediate advancement fixes a race that let a second report select the previous card.
+
+In this repository, `functions/_shared/reportIngestion.ts` and `functions/reports.ts` accept and filter the missing violence category. The ingestion and moderation suites cover the Android label and grouped filter. No new schema work is needed for Phase 5.
+
+- Backend `npm test` passed 238 Vitest checks and 9 consensus tests. `npm run build`, direct report and worker type checks, the state-writer scanner and `git diff --check` passed.
+- Local integration used the companion payload builder and transport with the Pages handler, in-memory SQLite and migrations 035–038. Each of the five UI labels created one row across two submissions. A lost unlinked receipt replayed as a duplicate. The first request above ten distinct reports in an hour returned a one-hour delay.
+- Android `npm run lint`, `npm run test:monetization` (88 tests), test type checks, `npm run build`, `npx cap sync android`, Gradle 8.14.3 `:app:assembleDebug` and `:app:testDebugUnitTest` (47 tests) passed. The Gradle wrapper timed out, so the build used a checksum-verified copy of the same version. Verified the APK archive and matched its report bundle to the local build.
+- The eight report Playwright tests passed twice in headless Chrome at 390 × 844, including 20 repeated open, touch and cancel cycles per run. The four separate monetization browser tests failed both here and on Android commit `3ce6625`. No store changes were made.
+- Native HTTP responses were simulated in unit tests. No physical device, emulator, production report, live D1 check or deployment was used. Roll out the backend first.
+
+## Report privacy and monitoring Phase 6 — 2026-12-20
+
+Scope follows the remaining privacy, browser credential and monitoring items in the [report audit](REPORTS_BACKEND_AUDIT.md). The 15-minute desk idle lock and manual 24-hour minimum age are local implementation choices. There is no automated retention deadline.
+
+- `functions/reports.ts` clears legacy browser credentials, applies a per-response CSP, shows pending age counts and handles redaction review. The D1 batch checks the current version, age, status and hold before saving an audit action and removing metadata.
+- `functions/_shared/reportQueue.ts` defines eligibility, filters privacy lookups by an exact header hash and computes age summaries. `moderationSchema.ts` checks report columns before redaction. `reportIngestion.ts` shares its duplicate window with the desk.
+- `functions/api/report.ts` logs `report_ingestion` outcomes of accepted, duplicate, rejected, limited or failed. Authenticated PATCH requests log `report_moderation` outcomes of completed, cleanup_pending, conflict, rejected or failed. Group by outcome and HTTP status. Count repeated confirmations as requests, not unique decisions. Consult the ledger for unique actions. A separate server error correlation ID helps investigation without logging the payload.
+- `npm test` passed 252 Vitest checks and 9 consensus tests. The two report suites passed 132 checks including stale versions, holds, rollback, redaction replay, exact age boundaries, cursor isolation and inactive tabs. `npm run build`, standalone report and worker type checks, the state-writer scanner and `git diff --check` passed. Vite retains its existing bundle-size warning.
+- Local Chrome and Miniflare tested 323 synthetic reports at widths of 1280, 390 and 320 pixels. Checks covered bad credentials, no persisted token, reload, timeout, logout, cancellation, confirmed redaction, history, filters, queue navigation and CSP. The Android contract check exercised all five reasons, duplicate replay, a lost receipt and rate limiting. A 10,000-row SQLite run checked summary and lookup query plans.
+- Before production use, verify the existing migrations and live schema as described in [DATABASE.md](DATABASE.md#phase-6-report-privacy-and-monitoring). The legacy unscoped authenticated API retains full device identifiers for compatibility. No new columns, remote writes or deployment were performed.
+
+## Report release audit — 2026-12-21
+
+The [six-phase audit](REPORTS_PREDEPLOYMENT_AUDIT.md) followed a lost Android receipt through replay, D1, the desk, public delivery and R2 cleanup in local Workers. The new standalone command `node --import tsx --test scripts/report-release.test.mjs` reproduced four blockers on both destructive actions. Rerun it alongside the normal suite. The [schema preflight](../scripts/report-schema-preflight.sql) passed on the migrated local backup schema. Live verification and deployment remain pending.
+
+## Report release fixes — 2026-12-21
+
+[All four defects](REPORTS_PREDEPLOYMENT_AUDIT.md) were reproduced and fixed locally. The desk uses `reportMedia.ts` for the public preview and a versioned confirmation. The shared purge checks judge evidence within the D1 transaction. Immediate and delayed cleanup verify object mapping and version. The Drive pipeline, Apps Script bridge and bulk upload retries use fresh keys.
+
+Ran `npm test` (287 passed, including all twelve release checks), `npm run build`, targeted TypeScript checks, the state-writer audit, Wrangler Pages build and maintenance dry run. Chromium exercised mobile confirmation, cancellation, a changed object, Android web delivery and the 323-report desk against local Workers. Local D1 used synthetic rows and migrations 035–038 twice. Verify live metadata, storage settings, external key immutability, staging and device behavior before deployment.
+
+## Final local report verification — 2026-12-21
+
+The [predeployment record](REPORTS_PREDEPLOYMENT_AUDIT.md) covers the clean backend build and 287 automated checks, companion build, native offline cold starts, duplicate acknowledgement and backup recovery. Local scheduled events verified the three-job bound, blocked jobs and protection of a restored R2 object. Cloudflare metadata checks were deferred after access errors. No deployment was made.

@@ -50,6 +50,7 @@ const createEnv = (results: Array<D1MemeRow | null>) => {
           };
         },
         all: async <T>() => {
+          if (sql === "PRAGMA table_info(moderation_holds)") return { results: [] };
           calls.push({ sql, values: [] });
           return { results: results as unknown as T[] };
         },
@@ -183,7 +184,7 @@ describe("random meme delivery", () => {
     expect(etag).toMatch(/^"cat-1-[0-9a-f]{16}"$/);
     expect(calls).toHaveLength(1);
 
-    // 2. Repeat request with matching If-None-Match gets 304 Not Modified with 0 D1 calls!
+    // 2. Repeat request with matching If-None-Match gets 304 Not Modified without reloading the catalog rows.
     const res2 = await onRequestCatalogGet({
       request: new Request("https://example.test/api/catalog", {
         headers: { "If-None-Match": etag! },

@@ -6,6 +6,8 @@ import { claimRollingBatchSlot, getActiveRollingBatchSummary, sealRollingBatch }
 import { loadTargetedCorpusLookupIndex } from "../functions/_shared/driveDedup";
 import { ensureDriveAutomationTables, tryAcquireBotLease } from "../functions/_shared/driveConfig";
 import { runAutonomousDrivePulse } from "../functions/_shared/gdrivePipeline";
+import { onRequestPost as upload } from "../functions/api/admin/ingestion/upload";
+import { computeSha256 } from "../functions/_shared/intake";
 import { onRequestPost as driveBridgePost } from "../functions/api/admin/ingestion/drive-bridge";
 import { onRequestGet as botStatusGet, onRequestPost as botStatusPost } from "../functions/api/admin/ingestion/bot-status";
 import { onRequestPost as driveCronPost } from "../functions/api/admin/ingestion/drive-cron";
@@ -23,7 +25,7 @@ const PNG_HEADER = new Uint8Array([
   0x42, 0x60, 0x82,
 ]);
 
-function makePng(tag: number): Uint8Array {
+function makePng(tag: number): Uint8Array<ArrayBuffer> {
   const buf = new Uint8Array(PNG_HEADER.length + 4);
   buf.set(PNG_HEADER, 0);
   buf[PNG_HEADER.length] = (tag >> 24) & 0xff;
@@ -33,7 +35,7 @@ function makePng(tag: number): Uint8Array {
   return buf;
 }
 
-function makeWebp(tag: number): Uint8Array {
+function makeWebp(tag: number): Uint8Array<ArrayBuffer> {
   const buf = new Uint8Array(24);
   new TextEncoder().encodeInto("RIFF", buf.subarray(0, 4));
   new TextEncoder().encodeInto("WEBP", buf.subarray(8, 12));
@@ -373,6 +375,38 @@ afterEach(() => {
 });
 
 describe("Rolling 1,000-Meme Batcher, Apps Script Bridge & Non-Overlapping Bot Timers", () => {
+  it("allocates a fresh object on upload retry and preserves previously reviewed bytes", async () => {
+    const { sqlite, bucket, env, adminToken } = await createTestHarness();
+    const original = makePng(42);
+    const replacement = makePng(43);
+    await bucket.put("reviewed.png", original);
+    const slot = await claimRollingBatchSlot(env.DB, "admin", replacement.length);
+    sqlite.prepare(`INSERT INTO ingestion_jobs
+      (job_id,idempotency_key,batch_id,meme_id,original_filename,title,content_hash,byte_size,
+       mime_type,upload_state,storage_path,created_at,updated_at)
+      VALUES ('retry','retry',?,'new-meme','retry.png','Retry',?,?,'image/png','failed','reviewed.png',1,1)`
+    ).run(slot.batchId, await computeSha256(replacement), replacement.length);
+    const form = new FormData();
+    form.append("job_id", "retry");
+    form.append("batch_id", slot.batchId);
+    form.append("file", new File([replacement], "retry.png", { type: "image/png" }));
+    const request = () => upload({
+      env,
+      request: new Request("https://example.test/api/admin/ingestion/upload", {
+        method: "POST", headers: { "X-Admin-Token": adminToken }, body: form
+      })
+    } as Parameters<typeof upload>[0]);
+    const result = await request();
+    const data = await result.json<{ storage_path: string }>();
+    expect(result.status).toBe(200);
+    expect(data.storage_path).not.toBe("reviewed.png");
+    expect(bucket.objects.get("reviewed.png")).toEqual(original);
+    expect(bucket.objects.get(data.storage_path)).toEqual(replacement);
+    expect((await request()).status).toBe(200);
+    expect(bucket.putCount).toBe(2);
+    sqlite.close();
+  });
+
   it("packs partial arrivals into one rolling batch up to 1,000, seals at 1,000, and spills #1,001 safely into Batch #2", async () => {
     const { sqlite, env } = await createTestHarness();
 
@@ -460,7 +494,7 @@ describe("Rolling 1,000-Meme Batcher, Apps Script Bridge & Non-Overlapping Bot T
     expect(preJson.decisions[1].action).toBe("upload_bytes");
 
     // Helper for multipart upload_one
-    const uploadOne = async (fileId: string, name: string, bytes: Uint8Array, mime = "image/png") => {
+    const uploadOne = async (fileId: string, name: string, bytes: Uint8Array<ArrayBuffer>, mime = "image/png") => {
       const form = new FormData();
       form.append("action", "upload_one");
       form.append("drive_file_id", fileId);

@@ -1,3 +1,4 @@
+import { invalidateCorpusCaches } from "../../_shared/corpusCache";
 import type { PagesFunction } from "../../_shared/pages";
 import { json, type Env } from "../../_shared/d1r2";
 import { requireAiJudgeAuth } from "../../_shared/aiJudgeAuth";
@@ -215,7 +216,10 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         reason: "ai_review_success",
         expectedFrom: "draft"
       });
-    } catch {}
+    } catch {
+      // A successful transition already invalidates the public caches.
+      if (isNsfwPositive) await invalidateCorpusCaches(env, { moderation: true });
+    }
     return json({
       success: true,
       meme_id: memeId,

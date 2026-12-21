@@ -182,13 +182,30 @@ When a user shares a meme to WhatsApp, Instagram, or Discord:
 - **Cloud Sync:** **NONE.** All vault memes and mood boards reside strictly on the user's phone. No cloud account or external database sync is currently performed.
 
 ### 3.6 Content Moderation & In-App Reporting
+
+**Destructive review (local)** — The moderator retrieves the selected R2 media from the authenticated desk with private, no-store caching. The browser releases the temporary object URL when the dialog closes. A revision travels in a response header and the confirmation body. External URL-only targets use the catalog URL and never authorize bucket deletion. Existing judge evidence blocks report purges.
+
+**Report desk Phase 6 (local implementation)** — Report metadata stays available until a moderator confirms [redaction](DATABASE.md#phase-6-report-privacy-and-monitoring) on an eligible closed report. The minimum waiting period is 24 hours from creation and last update. Pending reports and reports linked to held memes are excluded. There is no automatic expiry. Redaction removes the submitted media fields, source, author, comment, legacy note and device identifier. The category, report and meme IDs, timestamps, status, catalog and immutable decision history remain. Never put personal data in decision notes. This operation affects the selected report only and cannot erase information copied to other systems.
+
+The browser keeps the bearer token in memory, removes the previous session-storage key and locks on page exit, reload, an unauthorized response or 15 minutes of inactivity. The lock clears local state. It does not revoke the shared admin credential. A per-response Content Security Policy limits scripts and styles, blocks framing and restricts network requests. Application outcome events contain a fixed event name, outcome and HTTP status. Request infrastructure may separately log URLs. Keep sensitive identifiers out of query strings.
+
+**Android and backend Phase 5 (local implementation)** — The Android app writes the pending payload, including comments and the installation hash, to device local storage before transmission. It limits the queue to 20 reports and retries transient failures up to eight total attempts over 24 hours. Successful, duplicate, terminally failed and cancelled entries leave the queue. Expired entries are cleared when the app next runs. Cancelling retries cannot recall an in-flight request. Unblocking only affects local filtering. Clearing all app data removes both lists.
+
+**Backend Phase 4 (local implementation)** — Case summaries show counts of distinct submitted device identifiers without returning identifiers or comments. Desk detail views show only the last eight characters of each identifier. The original authenticated API without a view or case filter still supports full identifiers for compatibility. Server-side search sends the search term as a query parameter. Avoid including sensitive information in searches. The change leaves report retention unchanged.
+
+**Backend Phase 3 (local implementation)** — The public endpoint requires a device hash and accepts legacy UUIDv4 installations by hashing the lowercase UUID before binding it to D1. Pre-existing rows remain unchanged. The edge IP is used only as a key in a bounded in-memory rate limiter. Its counter expires after a minute and the key may stay in memory until eviction. The handler never writes the address to D1 or KV. It logs a generated request ID and error type on unexpected failure, omitting report contents and database messages. Client timestamps are discarded. See the [submission contract](DATABASE.md#phase-3-report-submission) for deduplication and quotas.
+
+**Backend Phase 2 (local implementation)** — The authenticated desk retains report and meme IDs, the admin role or system actor, decision, status changes, timestamp and optional notes of up to 500 characters. Keep personal data and credentials out of notes. The append-only ledger survives media removal with no automatic expiry. It does not copy device IDs, submission text or tokens. Holds retain the original media and can be reversed. Cleanup jobs store the purge reference, available object version and public URL, retry timing, count and a generic failure reason. Completed jobs expire with the 180-day purge ledger pruning cycle. Pending and blocked jobs remain until reconciled. No new external service receives this information.
+
+**Backend Phase 1 (local implementation)** — Removing media retains the linked report rows, including the original submitted evidence and device identifier. No new retention deadline is imposed. The authenticated desk renders the catalog preview and hides unlinked media. Purge receipts reference the report ID, and a blacklist decision records the meme ID and the content hash when available.
 In compliance with Google Play User Generated Content (UGC) safety requirements:
 - Every meme card exposes a content reporting modal (`ReportModal.tsx`).
 - Submitting a report performs two actions:
-  1. **Immediate Local Blacklist:** The meme URL is committed to `reported_memes` in local storage, guaranteeing it will never be rendered again for that user.
+  1. **Immediate Local Blacklist:** The feed checks `reported_memes` for stable catalog IDs and matching URLs. Older URL-only entries remain valid.
   2. **Upstream Report Transmission:** An HTTP POST request is sent to `/api/report` containing:
-     - `meme_id` (Identifier of flagged item)
-     - `reason` (`NSFW`, `Hate Speech`, `Harassment`, `Copyright`)
+     - `meme_id` (Optional identifier of flagged item)
+     - `meme_url` and `author` (Required), with optional `meme_title` and `source`
+     - `reason` (see [accepted labels](DATABASE.md#phase-3-report-submission))
      - `device_id` (Client-generated SHA-256 hash, see Section 4.2)
      - `details` (Optional user description)
 

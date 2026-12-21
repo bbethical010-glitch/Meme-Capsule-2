@@ -168,3 +168,31 @@
   - Remove/disable cron trigger on `meme-capsule-drive-automation` (`workers/wrangler.drive.toml`).
   - Paste updated [`scripts/apps-script/meme-capsule-drive-sync.gs`](../scripts/apps-script/meme-capsule-drive-sync.gs) in `script.google.com`.
 - **Preservation Decisions (`OPT-09`):** Historical `judge5` (`573` rows) and `meme_force_removals` (`22` rows) were intentionally **retained** per owner data-preservation instructions.
+
+### Moderation correctness — 2026-12-19 (local)
+
+Phase 1 prioritizes canonical previews, retained reports and safe delivery. Migration 035 indexes sibling resolution and pending object cleanup. Keep the existing KV cache and ETag behavior with mandatory HTTP revalidation. Measure catalog request volume, KV invalidation failures and R2 cleanup backlog after rollout before considering further changes. See the [resource audit](CLOUDFLARE_RESOURCE_AUDIT.md).
+
+### Report integrity Phase 2 — 2026-12-19
+
+Keep the D1 revision check on warm delivery requests to prevent stale KV from exposing a held meme. Recovery shares the hourly schedule and limits work to three due jobs. Measure backlog age, D1 warm-hit reads and worker headroom before changing the retry budget. Preserve the version and reference checks on every retry. See [resource audit v1.2.3](CLOUDFLARE_RESOURCE_AUDIT.md).
+
+### Public report submission Phase 3 — 2026-12-19
+
+Migration 037 supports both admission checks with one composite index. Use existing response status telemetry to evaluate limits before changing them. Investigate coordinated abuse separately if clients rotate device IDs. Preserve retry idempotency and avoid per-attempt KV writes or persistent IP collection. See [resource audit v1.2.4](CLOUDFLARE_RESOURCE_AUDIT.md).
+
+### Report desk Phase 4 — 2026-12-20
+
+Keep grouping and filtering on the server so counts include older submissions. Check D1 reads and latency on large active queues before considering a maintained case summary table. Such a table would need reconciliation with intake and each moderation transaction. The current implementation relies on existing report rows and indexed reason lookups. See [resource audit v1.2.5](CLOUDFLARE_RESOURCE_AUDIT.md).
+
+### Android report delivery Phase 5 — 2026-12-20
+
+Keep one active request per app and delay the whole queue on Retry-After. Before changing the 20-item limit or eight-attempt budget, review aggregate rejection and retry traffic without logging report text or installation identifiers. See [resource audit v1.2.6](CLOUDFLARE_RESOURCE_AUDIT.md).
+
+### Report privacy and monitoring Phase 6 — 2026-12-20
+
+Use the existing summary query for backlog ages. Aggregate the fixed outcome events in existing logging tools. Compare privacy review latency and D1 reads with and without the exact device header before proposing new indexes. Keep irreversible redaction manual. Any future automated retention schedule needs an explicit policy for evidence preservation and holds. See [resource audit v1.2.7](CLOUDFLARE_RESOURCE_AUDIT.md).
+
+### Destructive report review — 2026-12-21
+
+Keep the versioned R2 read on explicit destructive review only. Measure review counts, cancellation rate, bytes streamed and blocked jobs before considering additional caching. Keep fresh storage keys and verify the stored URL and version on every retry. Review orphaned uploads separately before any cleanup.

@@ -266,7 +266,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
     // 3. Verified unique image -> Claim atomic rolling batch slot (1..1,000), write R2, call unified intakeMeme()
     const slot = await claimRollingBatchSlot(env.DB, "apps-script-bridge", bytes.byteLength);
-    const r2Path = `ingestion/${slot.batchId}/${sha256.slice(0, 16)}-${r2SafeFilename}`;
+    const r2Path = `ingestion/${slot.batchId}/${sha256.slice(0, 16)}-${crypto.randomUUID()}-${r2SafeFilename}`;
     let didCreateMeme = false;
 
     try {

@@ -1,5 +1,43 @@
 # Changelog
 
+## 2026-12-21 — Local release verification
+
+- Verified native Android offline restart and duplicate receipts, bounded hourly cleanup, synthetic recovery and a clean backend dependency install. [Verification results and remote checks](REPORTS_PREDEPLOYMENT_AUDIT.md) remain separate from deployment approval.
+
+## 2026-12-21 — Report release fixes (local)
+
+- Bound removal and blacklisting to reviewed media, rejected conflicting URL mappings, protected judge evidence, and blocked unverified storage cleanup. Drive and incomplete bulk uploads now write fresh keys.
+- Added the twelve [release checks](REPORTS_PREDEPLOYMENT_AUDIT.md) to the default test command. Live verification remains pending.
+
+## 2026-12-21 — Report predeployment audit (local)
+
+- [Hold the release](REPORTS_PREDEPLOYMENT_AUDIT.md) pending fixes for review identity, judge evidence, shared media and conflicting catalog targets. Added standalone release tests and a read-only database check. Runtime behavior is unchanged.
+
+## 2026-12-20 — Report privacy and monitoring Phase 6 (local)
+
+- Added manual, audited redaction for eligible closed reports. General search no longer matches device IDs. Verified privacy lookups use an exact hash header.
+- Added an idle lock, memory-only admin token, CSP, pending age indicators and status-only outcome metrics. See the [report desk contract](DATABASE.md#phase-6-report-privacy-and-monitoring).
+
+## 2026-12-20 — Report delivery Phase 5 (local)
+
+- Accepted the Android violence category in ingestion and desk filtering. Checked all five categories, lost responses and rate limits with the companion client against local SQLite. The client now hashes the installation ID, queues temporary failures and only confirms a successful receipt.
+
+## 2026-12-20 — Report desk Phase 4 (local)
+
+- Grouped pending complaints by meme and added case review, masked device identifiers, server-side filters, queue-wide report counts and cursor navigation beyond 250 reports. [Migration 038](DATABASE.md#phase-4-report-queue) indexes status and meme timelines.
+
+## 2026-12-19 — Report submission Phase 3 (local)
+
+- Added request validation, server timestamps, duplicate suppression, device and IP limits and safe error responses for `POST /api/report`. [Migration 037](DATABASE.md#phase-3-report-submission) adds one index without changing existing rows.
+
+## 2026-12-19 — Report moderation Phase 2 (local)
+
+- Added reversible quarantine, authenticated action history, stale-decision rejection and version-checked R2 cleanup retries. See the [migration 036 rollout notes](DATABASE.md#report-moderation).
+
+## 2026-12-19 — Report moderation Phase 1 (local)
+
+- Switched the desk to catalog previews. Permanent removal preserves reports and records incomplete R2 cleanup. Typed bans block reuploads by stored content hash. Default public delivery consistently filters NSFW media. See [the rollout notes](DATABASE.md#report-moderation) for migration 035.
+
 ## 2026-12-17
 
 - **Archive 4-Judge Visibility, Consensus Overview, Hold-to-Resolve & >7d 2:0 Keep Settlement**:

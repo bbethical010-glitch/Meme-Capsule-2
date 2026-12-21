@@ -1,3 +1,4 @@
+import { invalidateCorpusCaches } from "../../_shared/corpusCache";
 import type { PagesFunction } from '../../_shared/pages'
 import type { Env } from '../../_shared/d1r2'
 
@@ -99,6 +100,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         resolvedMemeId
       )
       .run()
+    await invalidateCorpusCaches(env, { moderation: true });
   } else {
     await env.DB.prepare(`
       UPDATE memes SET
