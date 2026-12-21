@@ -10,7 +10,7 @@
     "preview": "vite preview --host 127.0.0.1",
     "docs:sync": "node scripts/sync-project-structure.cjs",
     "docs:watch": "node scripts/watch-project.cjs",
-    "test": "vitest run --exclude \"**/*.mjs\" && node tests/curationConsensus.test.mjs",
+    "test": "vitest run --exclude \"**/*.mjs\" && node tests/curationConsensus.test.mjs && node --import tsx --test scripts/report-release.test.mjs",
     "test:ai-judge": "vitest run tests/aiJudgeQueues.test.ts",
     "test:analytics": "vitest run tests/analytics.test.ts",
     "test:ingestion": "vitest run tests/bulkIngestion.test.ts",

@@ -5,6 +5,7 @@
  * on a meme independently of the corpus_status / curation voting flow.
  */
 
+import { invalidateCorpusCaches } from "../../_shared/corpusCache";
 import type { PagesFunction } from "../../_shared/pages";
 import { json, handleD1Error, type Env } from "../../_shared/d1r2";
 import { validateSession } from "../../_shared/catAuth";
@@ -57,6 +58,7 @@ const handleNsfwUpdate: PagesFunction<Env> = async ({ request, env }) => {
       return json({ error: "Failed to update meme NSFW status." }, { status: 500, headers: CORS_HEADERS });
     }
 
+    await invalidateCorpusCaches(env, { moderation: true });
     return json({
       success: true,
       meme_id: memeId,

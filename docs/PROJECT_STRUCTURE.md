@@ -1586,7 +1586,11 @@ meme application/
 │   │   ├── 031_gdrive_autonomy_and_notifications.sql
 │   │   ├── 032_drive_multi_folder_and_dedup.sql
 │   │   ├── 033_bot_schedules_and_rolling_batches.sql
-│   │   └── 034_optimization_indexes.sql
+│   │   ├── 034_optimization_indexes.sql
+│   │   ├── 035_report_moderation.sql
+│   │   ├── 036_report_integrity.sql
+│   │   ├── 037_report_ingestion.sql
+│   │   └── 038_report_queue.sql
 │   ├── schema.sql                                    # SQLite schema for meme metadata
 │   └── seed.sql
 ├── docs                                              # Dedicated project documentation folder
@@ -1624,6 +1628,8 @@ meme application/
 │   ├── PROJECT_STRUCTURE.md                          # This file
 │   ├── README_ANALYTICS.md
 │   ├── README.md                                     # Project overview and setup guide
+│   ├── REPORTS_PREDEPLOYMENT_AUDIT.md                # Report release decision and end-to-end results
+│   ├── REPORTS_BACKEND_AUDIT.md                      # Deep reports backend structure audit
 │   ├── report.md
 │   ├── SECURITY_PRIVACY_COMPLIANCE_AND_SCALING_PLAN.md
 │   ├── STATE.md                                      # Current project state and next actions (in docs/)
@@ -1656,6 +1662,12 @@ meme application/
 │   │   ├── liveAnalytics.ts
 │   │   ├── pages.ts                                  # Cloudflare Pages type definitions
 │   │   ├── rateLimitMemory.ts
+│   │   ├── moderationCleanup.ts
+│   │   ├── moderationSchema.ts
+│   │   ├── reportBlacklist.ts
+│   │   ├── reportIngestion.ts  # Report validation, Android reason aliases and duplicate checks
+│   │   ├── reportMedia.ts  # Catalog matching, individual review and storage version checks
+│   │   ├── reportQueue.ts  # Queue filters, redaction eligibility and pending age summaries
 │   │   └── rollingBatch.ts
 │   ├── api                                           # API route handlers
 │   │   ├── admin                                     # Admin dashboard
@@ -1801,6 +1813,9 @@ meme application/
 │   ├── icon.svg                                      # PWA icon
 │   ├── manifest.webmanifest                          # PWA manifest
 │   └── sw.js                                         # Service worker for offline support
+├── scripts                                           # Selected verification tools
+│   ├── report-release.test.mjs                         # Local destructive moderation checks
+│   └── report-schema-preflight.sql                     # Read-only database readiness check
 ├── src                                               # Frontend source code
 │   ├── admin                                         # Admin dashboard
 │   │   ├── sql-runner
@@ -1914,6 +1929,8 @@ meme application/
 │   ├── notificationDeliveryLog.test.ts
 │   ├── pipelineAuditFixes.test.ts
 │   ├── randomMemeDelivery.test.ts
+│   ├── reportIngestion.test.ts
+│   ├── reportModeration.test.ts
 │   ├── rollingBatchAndBridge.test.ts
 │   └── vault.test.ts
 ├── workers

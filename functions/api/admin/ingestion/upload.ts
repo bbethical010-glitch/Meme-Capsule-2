@@ -157,7 +157,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       WHERE job_id = ?
     `).bind(null, now, jobId).run();
 
-    objectPath = job.storage_path || `ingestion/${batchId}/${job.meme_id}/${actualHash.slice(0, 16)}-${crypto.randomUUID()}-${sanitizeFileName(fileValue.name || job.original_filename)}`;
+    objectPath = `ingestion/${batchId}/${job.meme_id}/${actualHash.slice(0, 16)}-${crypto.randomUUID()}-${sanitizeFileName(fileValue.name || job.original_filename)}`;
     await env.DB.prepare(`
       UPDATE ingestion_jobs
       SET upload_state = 'uploading', storage_path = ?, error_code = NULL,

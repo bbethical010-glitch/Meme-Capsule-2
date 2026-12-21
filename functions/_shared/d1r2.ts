@@ -1,5 +1,6 @@
+import { deliveryRevision, hasHolds } from "./moderationSchema";
 import { dailyFallbackMeme, randomFallbackMeme } from "./fallbackMemes";
-import { readThroughCorpusCache } from "./corpusCache";
+import { dailyCacheKey, readThroughCorpusCache } from "./corpusCache";
 import type { Meme } from "../../src/types";
 
 export type Env = {
@@ -144,11 +145,20 @@ export const normalizeRow = (env: Env, row: D1MemeRow): Meme & { corpus_status?:
   nsfw_flagged_by: row.nsfw_flagged_by ?? null
 });
 
+// Shared by random draws, the daily pick and the public catalog (aliases m/f).
+export const publicMemeEligibility = (includeNsfw: boolean | undefined, checkHolds: boolean) => `
+  m.is_active = 1
+  AND m.status = 'active'
+  AND m.corpus_status = 'active'
+  AND f.corpus_status = 'keep'
+  AND (m.category IS NULL OR LOWER(m.category) != 'archived')
+  ${checkHolds ? "AND NOT EXISTS (SELECT 1 FROM moderation_holds h WHERE h.meme_id = m.id)" : ""}
+  ${includeNsfw ? "" : "AND m.is_nsfw = 0"}`;
+
 export const getRandomMeme = async (
   env: Env,
   options?: { nsfw?: boolean; excludeIds?: string[] }
 ): Promise<Meme | null> => {
-  const nsfwClause = options?.nsfw ? "" : "AND m.is_nsfw = 0";
   const excludeIds = [...new Set(options?.excludeIds || [])].filter(Boolean).slice(0, MAX_RANDOM_EXCLUDE_IDS);
 
   const cryptoRandom = (): number => {
@@ -157,18 +167,14 @@ export const getRandomMeme = async (
     return bytes[0] / 0x1_0000_0000;
   };
   const randomKey = cryptoRandom();
+  const checkHolds = await hasHolds(env.DB);
 
   const pickOne = async (ids: string[]): Promise<D1MemeRow | undefined> => {
     const exclusionClause = ids.length ? `AND m.id NOT IN (${ids.map(() => "?").join(", ")})` : "";
     const baseWhere = `
       FROM memes m
       INNER JOIN meme_curation_final f ON m.id = f.meme_id
-      WHERE m.is_active = 1
-        AND m.status = 'active'
-        AND m.corpus_status = 'active'
-        AND f.corpus_status = 'keep'
-        AND (m.category IS NULL OR LOWER(m.category) != 'archived')
-        ${nsfwClause} ${exclusionClause}`;
+      WHERE ${publicMemeEligibility(options?.nsfw, checkHolds)} ${exclusionClause}`;
     // The threshold is generated locally in [0, 1); all client-controlled IDs stay bound.
     const first = await env.DB.prepare(
       `SELECT m.* ${baseWhere} AND m.random_key >= ${randomKey}
@@ -193,17 +199,17 @@ export const getRandomMeme = async (
 };
 
 export const getDailyMeme = async (env: Env, options?: { nsfw?: boolean }): Promise<Meme | null> => {
-  const nsfwClause = options?.nsfw ? "" : "AND m.is_nsfw = 0";
   const now = new Date();
   const dayStamp = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
   const dayKey = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-${String(now.getUTCDate()).padStart(2, "0")}`;
-  const cacheKey = `public:daily:${dayKey}:${options?.nsfw ? "nsfw" : "safe"}:v1`;
+  const revision = await deliveryRevision(env.DB);
+  const cacheKey = dailyCacheKey(dayKey, options?.nsfw);
 
   return readThroughCorpusCache<Meme | null>(env, cacheKey, 3600, false, async () => {
     const { results } = await env.DB.prepare(
       `SELECT m.* FROM memes m
        INNER JOIN meme_curation_final f ON m.id = f.meme_id
-       WHERE m.corpus_status = 'active' AND f.corpus_status = 'keep' ${nsfwClause}
+       WHERE ${publicMemeEligibility(options?.nsfw, revision !== null)}
        ORDER BY m.uploaded_at DESC LIMIT 50`
     ).all<D1MemeRow>();
 
@@ -212,7 +218,7 @@ export const getDailyMeme = async (env: Env, options?: { nsfw?: boolean }): Prom
     const row = results[Math.floor(dayStamp / 86_400_000) % results.length];
     const meme = normalizeRow(env, row);
     return meme.url ? meme : null;
-  });
+  }, revision);
 };
 
 export const randomMemeOrFallback = async (
