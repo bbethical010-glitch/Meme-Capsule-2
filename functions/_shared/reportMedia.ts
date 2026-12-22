@@ -48,7 +48,7 @@ export function verifiedObjectUrl(env: Env, key: string) {
 }
 
 // null means ambiguous. An external URL with no storage path is catalog-only.
-function targetFor(env: Env, meme: Media) {
+export function targetFor(env: Env, meme: Media) {
   const base = publicBase(env);
   const preview = canonicalUrl(env, meme);
   if (!base || !preview) return null;

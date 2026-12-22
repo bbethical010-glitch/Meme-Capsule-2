@@ -4,28 +4,54 @@ export const CORPUS_EPOCH_KV_KEY = "corpus:epoch:v1";
 export const catalogCacheKey = (nsfw = false) => `public:catalog:${nsfw ? "nsfw" : "safe"}:v2`;
 export const dailyCacheKey = (day: string, nsfw = false) => `public:daily:${day}:${nsfw ? "nsfw" : "safe"}:v2`;
 
-/**
- * Reads the monotonic corpus mutation epoch from Workers KV.
- * Returns "0" cleanly when KV is unbound or not yet initialized.
- */
-export async function getCorpusCacheEpoch(env: Partial<Env>): Promise<string> {
-  if (!env?.ANALYTICS_KV) return "0";
+const CURATION_EPOCH_KV_KEY = "curation:epoch:v1";
+type Invalidation = { moderation?: boolean; privateOnly?: boolean };
+
+// Scope coalescing to a single operation. Concurrent requests never share pending writes.
+const batches = new WeakMap<Partial<Env>, { pending?: Invalidation }>();
+
+export async function withCorpusInvalidationBatch<T, E extends Partial<Env>>(
+  env: E,
+  work: (scoped: E) => Promise<T>
+): Promise<T> {
+  if (!env.ANALYTICS_KV || batches.has(env)) return work(env);
+  const scoped = { ...env };
+  const batch: { pending?: Invalidation } = {};
+  batches.set(scoped, batch);
   try {
-    return (await env.ANALYTICS_KV.get(CORPUS_EPOCH_KV_KEY, "text")) || "0";
-  } catch {
-    return "0";
+    return await work(scoped);
+  } finally {
+    batches.delete(scoped);
+    if (batch.pending) await invalidateCorpusCaches(env, batch.pending);
   }
 }
 
-/**
- * Advances the corpus invalidation epoch in O(1) (`1` KV write total) across
- * Admin Summary, SuperAdmin Summary, Curation Stats, Batches Queue, and Catalog caches.
- */
-export async function invalidateCorpusCaches(env: Partial<Env>, options?: { moderation: boolean }): Promise<void> {
+// Public entries depend only on the delivery epoch. Internal entries must also
+// reflect drafts and pending votes. A failed epoch read bypasses the cache.
+export async function getCorpusCacheEpoch(env: Partial<Env>, privateCache = false): Promise<string | null> {
+  const kv = env.ANALYTICS_KV;
+  if (!kv) return "0";
+  try {
+    const delivery = (await kv.get(CORPUS_EPOCH_KV_KEY, "text")) || "0";
+    if (!privateCache) return delivery;
+    return delivery + "/" + ((await kv.get(CURATION_EPOCH_KV_KEY, "text")) || "0");
+  } catch {
+    return null;
+  }
+}
+
+export async function invalidateCorpusCaches(env: Partial<Env>, options: Invalidation = {}): Promise<void> {
   if (!env?.ANALYTICS_KV) return;
+  const batch = batches.get(env);
+  // Safety changes always invalidate immediately, even inside an import.
+  if (batch && !options.moderation) {
+    if (!batch.pending || !options.privateOnly) batch.pending = options;
+    return;
+  }
+  const key = options.privateOnly && !options.moderation ? CURATION_EPOCH_KV_KEY : CORPUS_EPOCH_KV_KEY;
   try {
     const nextEpoch = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    await env.ANALYTICS_KV.put(CORPUS_EPOCH_KV_KEY, nextEpoch);
+    await env.ANALYTICS_KV.put(key, nextEpoch);
   } catch {
     // A burst of moderation actions can exceed the KV write rate on the epoch key.
     // Evict public entries directly if the epoch write fails. Avoid extra writes on normal ticks.
@@ -58,13 +84,15 @@ export async function readThroughCorpusCache<T>(
     return loader();
   }
 
-  const epochBefore = await getCorpusCacheEpoch(env);
+  const privateCache = !cacheKey.startsWith("public:");
+  const epochBefore = await getCorpusCacheEpoch(env, privateCache);
+  if (epochBefore === null) return loader();
   if (!fresh) {
     try {
       const raw = await kv.get(cacheKey, "text");
       if (raw) {
-        const parsed = JSON.parse(raw) as { epoch?: string; data?: T; revision?: number | null };
-        if (parsed && parsed.epoch === epochBefore && (parsed.revision ?? null) === (deliveryRevision ?? null) && parsed.data !== undefined) {
+        const parsed = JSON.parse(raw) as { epoch?: string; data?: T; revision?: number | null; freshUntil?: number };
+        if (parsed && (parsed.freshUntil ?? Infinity) > Date.now() && parsed.epoch === epochBefore && (parsed.revision ?? null) === (deliveryRevision ?? null) && parsed.data !== undefined) {
           return parsed.data;
         }
       }
@@ -78,10 +106,10 @@ export async function readThroughCorpusCache<T>(
     return data;
   }
   try {
-    const epochAfter = await getCorpusCacheEpoch(env);
+    const epochAfter = await getCorpusCacheEpoch(env, privateCache);
     if (epochAfter === epochBefore) {
-      await kv.put(cacheKey, JSON.stringify({ epoch: epochBefore, data, revision: deliveryRevision }), {
-        expirationTtl: Math.max(15, ttlSeconds),
+      await kv.put(cacheKey, JSON.stringify({ epoch: epochBefore, data, revision: deliveryRevision, freshUntil: Date.now() + ttlSeconds * 1000 }), {
+        expirationTtl: Math.max(60, ttlSeconds),
       });
     }
   } catch {
@@ -89,4 +117,25 @@ export async function readThroughCorpusCache<T>(
   }
 
   return data;
+}
+
+// Keep only numeric pagination totals locally. Search text and page contents
+// never enter KV. A private vote or a delivery change invalidates all totals.
+const totals = new WeakMap<D1Database, Map<string, { epoch: string; until: number; total: number }>>();
+
+export async function cachedPageCount(env: Env, key: string, fresh: boolean, load: () => Promise<number>) {
+  if (!env.ANALYTICS_KV || !key) return load();
+  const epoch = await getCorpusCacheEpoch(env, true);
+  if (epoch === null) return load();
+  let entries = totals.get(env.DB);
+  if (!entries) {
+    entries = new Map();
+    totals.set(env.DB, entries);
+  }
+  const row = entries.get(key);
+  if (!fresh && row && row.epoch === epoch && row.until > Date.now()) return row.total;
+  const total = await load();
+  if (entries.size >= 64) entries.delete(entries.keys().next().value!);
+  entries.set(key, { total, epoch, until: Date.now() + 30000 });
+  return total;
 }

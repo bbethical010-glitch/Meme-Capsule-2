@@ -2,13 +2,14 @@
  * Curation Maintenance Worker
  *
  * Runs hourly on cron trigger (0 * * * *) or via token-protected manual POST.
- * 1. Purges expired excluded memes (purge_at <= now, max 100 per run).
+ * 1. Purges expired excluded memes (purge_at <= now, bounded by the shared D1 budget).
  * 2. Settles archive memes that have 3 votes (heals race conditions).
  * 3. Prunes audit logs older than 180 days.
  * 4. Records runs in corpus_maintenance_runs.
  */
 
-import { purgeMeme, applyConsensus } from "../functions/_shared/corpus";
+import { withCorpusInvalidationBatch } from "../functions/_shared/corpusCache";
+import { purgeExpiredMemes, applyConsensus, archiveVoteTotals } from "../functions/_shared/corpus";
 import { recoverModerationJobs } from "../functions/_shared/moderationCleanup";
 import type { Env } from "../functions/_shared/d1r2";
 
@@ -16,7 +17,12 @@ interface MaintenanceEnv extends Env {
   CURATION_WORKER_TOKEN?: string;
 }
 
-export async function runMaintenance(env: MaintenanceEnv): Promise<{
+export function runMaintenance(env: MaintenanceEnv) {
+  return withCorpusInvalidationBatch(env, executeMaintenance);
+}
+
+async function executeMaintenance(env: MaintenanceEnv): Promise<{
+  deferred: number;
   purged_expired: number;
   settled_archive: number;
   settled_stale_2_0_keep: number;
@@ -31,111 +37,67 @@ export async function runMaintenance(env: MaintenanceEnv): Promise<{
   let prunedLogs = 0;
   const errors: string[] = [];
 
-  // 1. Purge expired excluded memes
+  // Reserve 3 discovery calls, 3 schema checks + queue lookup, up to
+  // 5 calls per cleanup job (including failed acknowledgements), 2 prunes
+  // and the final run record. Each D1 batch counts as one call.
+  const budget = 50 - 3 - 4 - 3 * 5 - 3;
+  const expiredIds: string[] = [];
+  const complete: string[] = [];
+  const stale: string[] = [];
   try {
-    const expiredRes = await env.DB.prepare(`
+    const expired = await env.DB.prepare(`
       SELECT id FROM memes
-      WHERE corpus_status = 'excluded'
-        AND purge_at IS NOT NULL
-        AND purge_at <= datetime('now')
-      LIMIT 100
+      WHERE corpus_status = 'excluded' AND purge_at IS NOT NULL
+        AND purge_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now')
+        AND julianday(purge_at) <= julianday('now')
+        AND NOT EXISTS (SELECT 1 FROM meme_force_removals f WHERE f.meme_id = memes.id)
+      ORDER BY purge_at, id LIMIT 100
     `).all<{ id: string }>();
-
-    for (const row of expiredRes.results || []) {
-      try {
-        await purgeMeme(env, row.id, {
-          actor: "curation_maintenance_worker",
-          reason: "7_day_expiry",
-          detail: "Automated purge after 7-day exclusion grace period elapsed"
-        });
-        purgedExpired++;
-      } catch (err: any) {
-        errors.push(`Purge failed for ${row.id}: ${err.message || String(err)}`);
-      }
-    }
-  } catch (err: any) {
-    errors.push(`Failed querying expired memes: ${err.message || String(err)}`);
+    expiredIds.push(...expired.results.map(row => row.id));
+  } catch (err) {
+    errors.push(`Failed querying expired memes: ${String(err)}`);
   }
 
-  // Resolve real designated human judge IDs once
-  let designatedJudgeIds: string[] = ["user-judge1", "user-judge2", "user-judge3"];
   try {
-    const { results: judgeUsers } = await env.DB.prepare(
-      "SELECT id FROM cat_users WHERE username IN ('judge1', 'judge2', 'judge3')"
-    ).all<{ id: string }>();
-    designatedJudgeIds = Array.from(
-      new Set([...(judgeUsers || []).map((u) => u.id), "user-judge1", "user-judge2", "user-judge3"])
-    );
-  } catch {}
-  const judgePh = designatedJudgeIds.map(() => "?").join(", ");
-
-  // 2. Settle archive memes with 3 designated human votes
-  try {
-    const settleRes = await env.DB.prepare(`
-      SELECT m.id
-      FROM memes m
-      JOIN (
-        SELECT c.meme_id, COUNT(DISTINCT c.user_id) as v_cnt
-        FROM meme_curation c
-        WHERE c.user_id IN (${judgePh})
-          AND c.corpus_status IN ('keep', 'excluded', 'duplicate')
-        GROUP BY c.meme_id
-        HAVING v_cnt >= 3
-      ) v ON m.id = v.meme_id
-      WHERE m.corpus_status = 'archive'
-      LIMIT 50
-    `).bind(...designatedJudgeIds).all<{ id: string }>();
-
-    for (const row of settleRes.results || []) {
-      try {
-        const res = await applyConsensus(env, row.id, { actor: "curation_maintenance_worker" });
-        if (res.settled) settledArchive++;
-      } catch (err: any) {
-        errors.push(`Settle failed for ${row.id}: ${err.message || String(err)}`);
-      }
-    }
-  } catch (err: any) {
-    errors.push(`Failed querying unfinalized archive memes: ${err.message || String(err)}`);
+    const { sql, ids } = await archiveVoteTotals(env.DB);
+    const { results } = await env.DB.prepare(`
+      WITH totals AS MATERIALIZED (${sql})
+      SELECT * FROM (SELECT id, 0 AS stale FROM totals WHERE votes >= 3 ORDER BY latest, id LIMIT 50)
+      UNION ALL
+      SELECT * FROM (SELECT id, 1 AS stale FROM totals
+        WHERE votes = 2 AND keeps = 2 AND latest <= julianday('now', '-7 days')
+        ORDER BY latest, id LIMIT 50)
+    `).bind(...ids).all<{ id: string; stale: number }>();
+    for (const row of results) (row.stale ? stale : complete).push(row.id);
+  } catch (err) {
+    errors.push(`Failed querying archive candidates: ${String(err)}`);
   }
 
-  // 2b. Settle mathematically decided 2:0 Keep archive memes whose 2nd vote is >= 7 days old
-  // Never auto-resolves 0:2 Exclude (3:0 Purge vs 2:1 Soft Exclude) or 1:1 tie splits.
+  // Each settlement takes at most nine calls, including legacy fallbacks.
+  // Reserve a slot for each class when both have work. Committed state
+  // changes remove successes from the next hourly run's candidate set.
+  const candidates = complete.slice(0, stale.length ? 1 : 2).map(id => ({ id, early: false }));
+  candidates.push(...stale.slice(0, 2 - candidates.length).map(id => ({ id, early: true })));
+  const expiryLimit = Math.min(20, budget - 9 * candidates.length - 3); // snapshot, commit, per-object ownership and grouped ack
+  const expiryBatch = expiredIds.slice(0, expiryLimit);
+  const deferred = expiredIds.length - expiryBatch.length + complete.length + stale.length - candidates.length;
   try {
-    const staleKeepRes = await env.DB.prepare(`
-      SELECT m.id
-      FROM memes m
-      JOIN (
-        SELECT
-          c.meme_id,
-          COUNT(DISTINCT c.user_id) AS v_cnt,
-          COUNT(DISTINCT CASE WHEN c.corpus_status = 'keep' THEN c.user_id END) AS keep_cnt,
-          MAX(COALESCE(c.updated_at, c.reviewed_at)) AS last_vote_at
-        FROM meme_curation c
-        WHERE c.user_id IN (${judgePh})
-          AND c.corpus_status IN ('keep', 'excluded', 'duplicate')
-        GROUP BY c.meme_id
-        HAVING v_cnt = 2
-          AND keep_cnt = 2
-          AND last_vote_at IS NOT NULL
-          AND last_vote_at <= datetime('now', '-7 days')
-      ) v ON m.id = v.meme_id
-      WHERE m.corpus_status = 'archive'
-      LIMIT 50
-    `).bind(...designatedJudgeIds).all<{ id: string }>();
-
-    for (const row of staleKeepRes.results || []) {
-      try {
-        const res = await applyConsensus(env, row.id, {
-          allowTwoZeroKeep: true,
-          actor: "curation_maintenance_worker"
-        });
-        if (res.settled) settledStaleTwoZeroKeep++;
-      } catch (err: any) {
-        errors.push(`Stale 2:0 Keep settle failed for ${row.id}: ${err.message || String(err)}`);
+    purgedExpired = await purgeExpiredMemes(env, expiryBatch, errors);
+  } catch (error) {
+    errors.push(`Expiry batch failed: ${String(error)}`);
+  }
+  for (const { id, early } of candidates) {
+    try {
+      const result = await applyConsensus(env, id, {
+        actor: "curation_maintenance_worker", maintenance: true, allowTwoZeroKeep: early
+      });
+      if (result.settled) {
+        if (early) settledStaleTwoZeroKeep++;
+        else settledArchive++;
       }
+    } catch (err) {
+      errors.push(`Settlement failed for ${id}: ${String(err)}`);
     }
-  } catch (err: any) {
-    errors.push(`Failed querying stale 2:0 Keep memes: ${err.message || String(err)}`);
   }
 
   let moderationCleanup = { attempted: 0, completed: 0, blocked: 0 };
@@ -152,6 +114,8 @@ export async function runMaintenance(env: MaintenanceEnv): Promise<{
     `).run();
     const prunePurge = await env.DB.prepare(`
       DELETE FROM meme_purge_log WHERE purged_at < datetime('now', '-180 days')
+        AND reason NOT LIKE 'force_remove:%'
+        AND NOT EXISTS (SELECT 1 FROM moderation_jobs j WHERE j.purge_id = meme_purge_log.id AND j.status <> 'completed')
         AND NOT (actor = 'moderation_report' AND r2_deleted = 0 AND length(COALESCE(storage_path, '')) > 0)
     `).run();
     prunedLogs = (pruneState.meta?.changes || 0) + (prunePurge.meta?.changes || 0);
@@ -162,6 +126,7 @@ export async function runMaintenance(env: MaintenanceEnv): Promise<{
   const finishedAt = new Date().toISOString();
   const ok = errors.length === 0 ? 1 : 0;
   const summaryJson = JSON.stringify({
+    deferred,
     purged_expired: purgedExpired,
     settled_archive: settledArchive,
     settled_stale_2_0_keep: settledStaleTwoZeroKeep,
@@ -181,6 +146,7 @@ export async function runMaintenance(env: MaintenanceEnv): Promise<{
   }
 
   return {
+    deferred,
     purged_expired: purgedExpired,
     settled_archive: settledArchive,
     settled_stale_2_0_keep: settledStaleTwoZeroKeep,

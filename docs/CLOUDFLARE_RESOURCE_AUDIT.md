@@ -1,7 +1,7 @@
 # Cloudflare Free-Tier Resource Audit & Telemetry Reference
 
-> **Version:** `1.2.5`<br>
-> **Prepared / Updated:** `2026-12-21` (UTC)<br>
+> **Version:** `1.2.10`<br>
+> **Prepared / Updated:** `2026-12-22` (UTC)<br>
 > **Baseline Reference:** `Cloudflare_Free_Tier_Report.docx`, `wrangler.toml`, `workers/wrangler.*.toml`, Live Production D1 Telemetry (`2026-12-13` & `2026-12-15`)  
 > **Status:** Authoritative Living Resource Reference (Separate from [`OPTIMIZATION_PROPOSALS.md`](./OPTIMIZATION_PROPOSALS.md))
 
@@ -302,3 +302,131 @@ The existing hourly schedule adds 24 due-job queries per day and handles up to 7
 - [CALCULATED] Each report purge replaces the judge evidence DELETE with an indexed existence check inside the receipt insert. No new tables, cron runs, polling, KV writes or extra PUTs. Fresh upload keys prevent replacement during cleanup. An interrupted upload can leave an orphan that requires reconciliation.
 - [MEASURED locally] All twelve release tests passed. Synthetic Workers blocked ambiguous targets and shared media and completed a verified retry. The default suite checks that browsing the queue makes zero review GETs.
 - [UNVERIFIED] Live operation counts, bandwidth, configuration, backlog and external writers. The extra transfer scales with selected media size. A missing public base blocks deletion. Older destructive clients require a refresh.
+
+## 10. P0 backend changes · v1.2.6 · 2026-12-21 17:54 UTC
+
+**Local verification only.** The [capacity comparison](D1-Capacity-Comparison.md) preserves the earlier projection including candidate P1 work. This release keeps the raw Android indexes, retention settings, cron schedules, judge consensus, notification delivery and app telemetry unchanged. [Release checks and migration 039](DATABASE.md#migration-039-and-p0-release-checks) are pending on Cloudflare.
+
+| Operation | Previous local cost | New local cost | Measurement |
+| --- | ---: | ---: | --- |
+| Expiry check, 90,000 retained events, none expired | 90,001 reads | 2 reads | [MEASURED] Local SQLite cursor replay and D1 emulator. Fifty late expired events took 201 reads and 50 deletes in the new query. |
+| Repeat full aggregation over the historical fixture | 11,147 reads and 5,378 writes | 7,486 reads and 1,160 writes | [MEASURED] Local workerd replay with 1,147 legacy events and 685 older Android events. Time-based score changes can vary. |
+| Warm 25-file Drive bridge precheck, missing shortcodes | 164,294 reads and 60 calls | 3,515 reads and 6 calls | [MEASURED] Historical fixture replay. The old call count exceeds the Free ceiling. The new 100-file request used 4,340 reads and 10 calls. |
+| Drive lookup helper alone, 25 files, 4,000 synthetic ledger records | 165,052 reads before indexing | 275 reads with 039 | [MEASURED] Same batched code on both sides in Miniflare. Excludes bridge overhead. |
+| Second-day history plus 87 regular users on day three | 17,382 Android summary writes | 600 Android summary writes | [CALCULATED] 48 local passes with 45 events per user. Rollup reads rose from 707,032 to 1,267,163 because of complete event-day reconciliation. Expiry reads fell from 500,703 to 96. |
+
+**Trade-offs.** The worker uses event timestamps to find the oldest expired rows. It groups full days affected by late receipts and removes stale groups for today and yesterday in the same D1 batch. It avoids partial oldest-hour updates. The aggregate change counters now count material changes. The run marker still tracks refresh time. Cache invalidation for changed summaries remains in place. A timed-out ranking pass cannot advance its completion marker.
+
+Drive batches preserve per-statement row costs. Lookup failures return an error before ingestion, allowing a retry. The indexes add storage and maintenance writes. Building them on a reduced fixture without historic ledger entries took 18,406 reads and 6,441 writes. A 50-file intake and review replay used 6,213 writes versus 6,013 previously. Budget for the real ledger before release. No new external Worker requests, KV operations, R2 operations or cron triggers were introduced.
+
+**[UNVERIFIED]** Production row distributions, cache hit rates, account usage, remote migration status and full provider integration remain unknown. The Free invocation budget also applies to workflow steps outside duplicate lookup. An index build and actual expiry consume writes. Never treat a projected DAU ceiling as a guaranteed production capacity.
+
+## 11. Backend P1
+
+**v1.2.7 · 2026-12-21 18:15 UTC · local verification only**
+
+P1 targets index maintenance on every Android event, repeated presence reads, historical vote scans and redundant cache invalidation. The baseline in this section includes P0. [The original forecast](D1-Capacity-Comparison.md) used an earlier baseline. [Migration and rollback](DATABASE.md#migration-040-and-p1-release-checks) are pending on remote systems.
+
+| Workload | Before | P1 | Basis |
+|---|---:|---:|---|
+| One new Android event, raw insert only | 13 writes | 9 writes | [MEASURED] Miniflare D1 statement metadata before and after 040. Presence and minute counters cost extra. |
+| 200 accepted events from 200 installations | 400 presence lookups alone | 3 lookups, 9 calls overall | [CALCULATED] Prior two reads per installation. [MEASURED] New handler with D1 batches counted once. A replay accepted zero and still incurred 200 raw writes. |
+| 3,915 events from 87 regular users | 6,003 reads and 53,853 writes | 5,481 reads and 38,193 writes | [CALCULATED] Local SQL replay, 45 events each, same batching. Excludes scheduled jobs and other app endpoints. |
+| SQLite used pages with 89,100 synthetic events | 82,681,856 bytes | 65,794,048 bytes | [MEASURED] Same local snapshot, rebuilt indexes and reapplied 040. Total file pages remained unchanged. Free pages may be reused. |
+| One hourly maintenance pass without eligible items | 17,806 reads | 3,359 reads | [MEASURED] Local workerd replay, two days of 50 imports/day added to the snapshot. Excludes schema probes. With 90 days of completed reviews the P1 pass still used 3,359 reads. |
+| 50 imports, one AI advisory and three human decisions each | 171,725 reads and 6,213 writes | 25,075 reads and 6,363 writes | [MEASURED] Local SQL replay of bridge uploads and decisions, excluding queue screens and scheduled jobs. The added log indexes cost writes. |
+| Same 50 imports and reviews | 350 KV put attempts | 250 KV put attempts | [MEASURED] Instrumented handler calls. At 100 imports P1 attempted 400 private and 100 delivery epoch writes. Cache fills, other applications and unrelated jobs are additional. |
+| 100 eligible scheduled expirations | 211 D1 calls in the earlier unbounded simulation | 6 productive invocations, peak 45 calls | [MEASURED] Separate scenarios. The P1 Miniflare run included 90,000 events, three recovery jobs, both settlement classes and log pruning. Storage and KV were simulated. |
+
+**Dashboard checks.** [MEASURED] Across 90,000 synthetic events, the emulator returned matching payloads after excluding volatile times and identical reads before and after 040. Overview used 1,006 reads for one day, 90,002 for 30 days with Android filtering and 90,002 for 90 days. Trends used 7, retention 92,002, content 180,011, audience 270,004, funnel 90,009, live feed 53, live summary 18 and live health 5. Cold dashboard queries remain costly. No P2 polling changes are included.
+
+**Maintenance.** Archive-first aggregation and a meme-specific metadata lookup avoid the historical Keep scan. The hourly job reserves calls for recovery, logging and pruning. Each pass attempts up to two settlements and up to 20 expired items, with fewer expirations when settlements are due. SuperAdmin bulk resolution serves up to four candidates per request using the existing continuation response. Polling and cron schedules are unchanged. Failed items stay eligible and errors are recorded. Persistent failures near the front of a queue can delay later items.
+
+During testing, 12 independent expirations read 1,080,379 rows on the 90,000-event fixture. Grouping child deletes brought a **20-item** pass to 91,018 reads. The original per-item storage delete remains outside the D1 transaction. D1 rechecks target identity and expiry before removing rows. A changed target or database failure after storage deletion can still require reconciliation. Report decisions keep their separate recovery path. A batch still scans the raw event table once. Ordinary individual purges can still scan it per item.
+
+**Limits and trade-offs.** [CALCULATED] 24 idle passes at the measured rate would read 80,616 rows/day. The 100-import example alone attempts half of the assumed 1,000 daily KV writes. Internal cached reads now use one extra KV lookup per epoch check. Short curation cache lifetimes use a logical freshness deadline within a minimum 60-second KV lifetime. Successful Drive and curation Worker mutations can now issue an epoch write using the approved shared binding. No new cron, third-party requests or storage operations per target were added. More bulk requests may be needed. Rate-limited KV writes and eventual consistency can delay refresh. Public delivery keeps the D1 moderation revision check.
+
+**[UNVERIFIED]** Live account limits, index inventory, external writers, actual row distributions, migration cost, Worker CPU, cache propagation and available quota remain unknown. No production migration or deployment occurred. Concurrent uploads can both pass the quota precheck before the SQL increments, and rollups remain best-effort. These results do not establish a production DAU guarantee.
+
+## 12. Backend P2
+
+**v1.2.8 · 2026-12-22 04:50 UTC · verified locally, pending deployment**
+
+The internal analytics UI used to fetch seven endpoints for every historical tab. Several endpoints scanned all retained events. The LIVE feed cursor could trigger a new request immediately. P2 requests the selected tab, combines related metrics and starts the next timer after completion. The public app and event upload contract are unchanged.
+
+### Local measurements
+
+[MEASURED] Replayed authenticated handlers from `33d46a7` and the working tree against the same disposable Miniflare D1 database with migration 040. The fixture contained 90 UTC days of 1,000 events each, 500 installation hashes, 10 events per session, 10 categories and three event types. It included daily summaries, current minutes and presence records 105 seconds apart. Counts include session authorization and sum D1 result metadata. KV was simulated with a TTL check. Both versions wrote **zero D1 rows** during the measured reads.
+
+| Visit | HTTP requests | D1 calls | D1 rows read | Successful KV puts |
+| --- | ---: | ---: | ---: | ---: |
+| Previous cold historical tab, 30 days selected | 7 | 15 | 752,705 | 7 |
+| P2 cold Overview before scrolling | 2 | 4 | 30,171 | 2 |
+| P2 cold Overview including retention | 3 | 6 | 120,673 | 3 |
+| P2 same three requests with warm cache | 3 | 3 | 6 | 0 |
+| Previous cold LIVE | 3 | 19 | 946 | 0 |
+| P2 cold LIVE | 2 | 11 | 300 | 0 |
+| P2 immediate repeat in same runtime, cursor caught up | 2 | 4 | 6 | 0 |
+
+[CALCULATED] The new initial Overview reads 96.0% fewer rows. Including retention saves 84.0%. The three cold loads above consume 15.05%, 0.60% and 2.41% of an assumed five-million-read day respectively. These compare the actual requests for each visit. The new interface defers work and uses 30 UTC calendar days, while several old queries ignored the selector. Savings vary with tab navigation, cache hits, range and data size.
+
+### What still costs reads
+
+- The enhanced Overview counted distinct users, sessions and funnel stages and derived insights in 30,002 reads. The views chart used 169 reads from daily and minute rollups. Late uploads depend on rollup reconciliation. Audience reuses the Android-only Overview. Content adds 60,012 cold reads in this fixture.
+- Retention added 90,502 reads when visible. Computing first and last retained days preserves the original return-on-or-after definition. Filtering raw rows first would move older users into newer cohorts. One cached result covers all ranges for five minutes, limited to the latest 30 cohort dates. Switching ranges reused it with two authorization reads.
+- Explicit full calendar trends cost 60,002 reads for exact daily distinct users. The UI requests only views. Legacy trends still use the cheaper rollups (673 reads), whose grouped user counts can overlap. Direct calls to the separate Audience, Funnel or Insights endpoints still cost 120,004, 60,002 or 30,002 reads respectively for this 30-day window.
+- P2 compares UTC timestamps precisely for active users and expiry. The previous five-minute query counted 165 installations in this run. Exactly three were recent. LIVE combines insights and summary, authenticates the uncached feed separately and reuses an aggregate for up to 15 seconds within a runtime. The earlier 15-second KV put failed in the TTL-checking fixture. A normal 30-second timer outlasts the new local cache. Budget for cold polls. At 120 cold polls per hour, the example would spend 36,000 reads and 240 HTTP requests. Actual feed volume and time of day affect this figure.
+
+### Other internal screens and release checks
+
+[MEASURED] SQLite tests cover Vault counts with and without job and decision filters, SuperAdmin count reuse, searches, forced refresh and invalidation. Both lists cache up to 64 numeric totals per database and runtime for 30 seconds. Results still fetch each page. SuperAdmin search waits 300 ms. The corpus summary adds grouped counts and independently checks the total on explicit refresh. AI statistics use two statements instead of four. Curation distributions weight repeated metadata groups, reducing transfer when groups repeat. Grouping can add SQL work. The expanded Drive panel shares a single pending-draft count and uses one combined request instead of two. Hidden panels stop polling. No bot cadence changed.
+
+[UNVERIFIED] Production usage, available quota, cache propagation between locations, cold runtime frequency, CPU and real query distributions remain unknown. KV lookups and aggregate writes still consume quota. Repeated manual refresh bypasses caching. Check the [release steps](DATABASE.md#p2-release-checks) before production. [Local verification](walkthrough.md#backend-p2-verification) includes browser, SQL, build and packaging results.
+
+## 13. Combined P0–P2 pre-deployment audit
+
+**2026-12-22 UTC · release on hold**. [Local evidence and release criteria](BACKEND_P0_P1_P2_PREDEPLOYMENT_AUDIT.md) cover the three phases together. A separate stress run measured 78,626 D1 writes for 182 synthetic users' uploads and 3,233,506 reads for 48 passes over a fixed two-day dataset. These measurements do not certify the original daily traffic projection. The audit reproduced unsafe scheduled cleanup, quota and rebuild failures and a ranking limit above 3,500 distinct meme IDs under the simulated 50-call cap.
+
+## 14. Backend safety fixes
+
+**v1.2.9 · 2026-12-22 UTC · local only.** [Fixes and checks](BACKEND_P0_P1_P2_PREDEPLOYMENT_AUDIT.md) supersede the earlier quota, ranking and cleanup findings. Workload definitions match the combined audit unless noted.
+
+| Measured locally | D1 calls | Rows read | Rows written |
+| --- | ---: | ---: | ---: |
+| 87 Android users, 45 events each | 261 | 20,097 | 37,410 |
+| 182 Android users including those 87, 45 events each | 546 | 42,042 | 78,260 |
+| 48 scheduled passes over 16,380 fixed events, four legacy passes, one ranked ID | 456 | 3,261,254 | 265 |
+| Separate initial 4,001-ID ranking run with Android workload present | 15 | 99,965 | 44,007 |
+| 20 expired targets with 90,000 events, 041 emulator run before 042 | 30 | 91,298 | 202 |
+
+**[MEASURED]** Miniflare returned these counters. The 182-user upload case previously used 1,638 calls, 10,008 reads and 78,626 writes. The single atomic batch per request saves calls. Two indexed event-ID checks plus JSON expansion increase reads. No added per-event KV calls or cron schedules. A storage target normally adds a snapshot HEAD, a second HEAD and at most one DELETE. Job records, version checks, trigger guards and acknowledgements increase cleanup costs. Final SQLite replay with both migrations confirmed 42 peak calls and 103 jobs completed. The table's cleanup row costs predate 042 and the schema guard query.
+
+**[CALCULATED]** Uploads for 182 users plus 48 passes used 3,303,296 reads and 78,525 writes. Against the assumed Free envelope in the [combined audit](BACKEND_P0_P1_P2_PREDEPLOYMENT_AUDIT.md#4-d1-and-quota-evidence), this leaves 1,696,704 reads and 21,475 writes before imports, expiry, browsing, moderation and other work. Adding the separate 4,001-ID workload would total 122,532 writes. Avoid stacking a cold ranking rebuild with a high-traffic day or the migration. Actual ranking costs depend on changed rows. Use a measured traffic mix for a DAU forecast.
+
+**[MEASURED]** SQLite used 16,498,688 bytes at 040, 16,506,880 at 041 and 17,739,776 at 042. The original 2,758-row history remains frozen alongside the new copy. **[UNVERIFIED]** Production size, billed migration writes, plan, CPU, KV propagation, direct bucket writers and sustained headroom require staging and account metrics.
+
+## 15. Drive and analytics retirement
+
+**v1.2.10 · 2026-12-22 11:49 UTC · local release candidate**. [Runtime and rollout](ANALYTICS_RETIREMENT.md) replace the analytics traffic assumptions in sections 10–14. The owner requested removal of app analytics pending a redesign. Shared notifications, moderation and curation continue using their existing bindings.
+
+| Workload | Earlier measurement | Current candidate |
+| --- | --- | --- |
+| Android app uploads | 546 requests for 182 synthetic users consumed 42,042 reads and 78,260 writes | [MEASURED] The compiled handlers served 200 repeated Android and legacy requests without accessing any bindings. [CALCULATED] Replaying all 546 would use zero D1 reads or writes on those routes. Client traffic may still incur 546 Worker requests. |
+| Half-hourly scheduled runs | 48 passes over fixed events consumed 3,261,254 reads and 265 writes | [MEASURED] Local config has no cron or bindings. [CALCULATED] After standalone retirement the aggregation schedule costs zero scheduled invocations, D1 and KV operations. Account separately for expiry of retained data. |
+| Manual analytics and LIVE | Dashboard polling, rebuilds, reset, ranking recalculation | [MEASURED] 19 routes returned 410 without service access. No app analytics polling was observed in the local Chrome build. Archived tests drain a 200-event burst in two requests. The release makes none of those feed requests. |
+| Drive changed timestamps | Ten-row prefix limit missed five of 15 synthetic slides | [MEASURED] Both source fixtures matched all slides. A 5,500-row unrelated fixture with 15 and 165 matching filenames required one and three lookup batches respectively in SQLite. The caller only reads data during lookup. The 600-row stress case stopped safely before writing. |
+
+**[MEASURED] Drive query tuning.** A preliminary emulator run with integer fixture IDs, 5,500 unrelated rows and one requested filename matched all 15 and 165 variants, reading 23 and 365 rows respectively with zero writes. The larger case revisited earlier pages. The final code replaces the LIKE filter with explicit lower and upper bounds. SQLite showed indexed `SeekGT` and `IdxGE` operations for both sources. The [post-retirement audit](BACKEND_POST_ANALYTICS_AUDIT.md) supersedes the preliminary measurements with final emulator counts.
+
+**[CALCULATED]** For the previous 182-user scenario, removing uploads and aggregation avoids 3,303,296 reads and 78,525 writes in those two workloads combined, before any replacement historical expiry. Actual headroom still depends on other traffic, retention and the account plan. These figures do not establish a user capacity limit. Normal Drive prechecks keep the original number of batch calls when no prefix fills a page. High-volume prefixes can add up to eight D1 batch calls. Each statement still consumes row budget.
+
+**[UNVERIFIED]** Production request rates, old mobile queue behaviour, retained data expiry, plan and CPU, shared namespace traffic, actual D1 storage and the live trigger list. No schema change or automatic storage reclamation accompanies this release.
+
+## 16. Post-retirement verification
+
+**v1.2.11 · 2026-12-22 12:17 UTC · audit only.** [Release decision and evidence](BACKEND_POST_ANALYTICS_AUDIT.md). The audit made no runtime changes. It retested the final prefix lookup and measured residual cleanup costs after app analytics retirement.
+
+* **[MEASURED]** The final indexed Drive lookup used 21 reads for 15 matches and 171 reads for 165 matches, down from 23 and 365 in the earlier emulator fixture. Neither lookup wrote rows.
+* **[MEASURED]** On 90,000 retained synthetic events a manual removal read 90,158 rows, compared with 157 on the empty fixture. Twelve sequential removals cost 1,081,896 reads and 192 writes. Grouped maintenance completed 100 expirations plus three recovery jobs in six productive invocations using 546,921 reads and 1,044 writes combined.
+* **[CALCULATED]** The 12-item request used the equivalent of 21.64% of a Free D1 read day. At 300-second expiry the notification cache could use 288 KV writes on 288 perfectly spaced ticks. Account for other shared KV writers.
+* **[UNVERIFIED]** Production volumes, account limits, deployment state, historical retention, external bucket writers and staging behaviour remain open. Resolve the four blockers in the linked audit before rollout.

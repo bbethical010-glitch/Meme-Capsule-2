@@ -38,7 +38,7 @@ export default function SuperDashboard({
       setOverview(ovData);
       setPaginatedMemes(memesData);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load superadmin analytics.");
+      setError(err instanceof Error ? err.message : "Failed to load category review.");
     } finally {
       setLoading(false);
     }
@@ -67,7 +67,7 @@ export default function SuperDashboard({
       <header className="cat-topbar">
         <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
           <span className="cat-font-anton cat-text-gold" style={{ fontSize: "20px" }}>
-            MEME CAPSULE — MASTER ANALYTICS
+            MEME CAPSULE — CATEGORY REVIEW
           </span>
           <span style={{ fontSize: "11px", background: "#dd0061", padding: "2px 8px", borderRadius: "2px", color: "#fff", fontWeight: "bold" }}>
             SUPERADMIN CONSOLE
@@ -88,7 +88,7 @@ export default function SuperDashboard({
               cursor: "pointer"
             }}
           >
-            {showForceRemovalAudit ? "BACK TO ANALYTICS" : "FORCE REMOVED AUDIT"}
+            {showForceRemovalAudit ? "BACK TO REVIEW" : "FORCE REMOVED AUDIT"}
           </button>
           <button
             type="button"

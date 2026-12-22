@@ -1,5 +1,7 @@
 # Analytics Staging Verification Runbook
 
+> Historical reference. The current local release retires app analytics. Follow the [retirement guide](ANALYTICS_RETIREMENT.md) before any release.
+
 Use this runbook after the Pages Functions, migration 020, and the analytics
 Worker are deployed to a staging environment. Do not use production tokens or
 real user hashes in staging.

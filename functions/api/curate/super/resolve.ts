@@ -109,7 +109,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
       // Re-run consensus evaluation
       const consensusRes = await applyConsensus(env, memeId);
-      await invalidateCorpusCaches(env);
+      if (!consensusRes.settled) await invalidateCorpusCaches(env, { privateOnly: true });
 
       return json({
         success: true,
@@ -150,7 +150,6 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         humour_mechanisms: Array.isArray(body.humour_mechanisms) ? body.humour_mechanisms.filter(Boolean).slice(0, 2) : undefined,
       } : undefined,
     });
-    await invalidateCorpusCaches(env);
 
     return json({
       success: true,

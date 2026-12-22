@@ -1,6 +1,11 @@
+import { hardRemoveMeme } from "../functions/_shared/forceRemove";
 import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { recoverModerationJobs } from "../functions/_shared/moderationCleanup";
 import { DatabaseSync } from "node:sqlite";
 import {
+  applyConsensus,
+  purgeExpiredMemes,
   evaluateConsensus,
   isLegalTransition,
   runLegacyDataMigration,
@@ -196,6 +201,7 @@ function setupConsensusE2EDb() {
     CREATE TABLE memes (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL DEFAULT 'Meme',
+      random_key REAL,
       image_url TEXT,
       storage_path TEXT,
       source_link TEXT,
@@ -281,11 +287,9 @@ function setupConsensusE2EDb() {
       purged_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     CREATE TABLE meme_force_removals (
-      meme_id TEXT PRIMARY KEY,
-      removed_by TEXT,
-      reason TEXT,
-      removed_at TEXT,
-      r2_deleted INTEGER DEFAULT 0
+      id TEXT PRIMARY KEY, meme_id TEXT UNIQUE, title TEXT, image_url TEXT, storage_path TEXT, r2_key TEXT,
+      removed_by TEXT, removed_by_name TEXT, reason TEXT, r2_deleted INTEGER DEFAULT 0, r2_error TEXT,
+      removed_at TEXT, r2_deleted_at TEXT
     );
     CREATE TABLE ingestion_jobs (
       job_id TEXT PRIMARY KEY,
@@ -355,21 +359,26 @@ function setupConsensusE2EDb() {
       ('sa', 'user-8FBD6EF5', 'tok-sa', '2099-01-01T00:00:00Z');
   `);
 
+  sqlite.exec(readFileSync("d1/migrations/036_report_integrity.sql","utf8"));
+  sqlite.exec(readFileSync("d1/migrations/041_cleanup_guards.sql", "utf8"));
+  sqlite.exec(readFileSync("d1/migrations/042_force_history.sql", "utf8"));
+  const calls = { d1: 0, kvWrites: 0 };
   const deletedR2: string[] = [];
   const kvStore = new Map<string, string>();
   const wrap = (sql: string, params: any[] = []) => ({
     bind: (...next: any[]) => wrap(sql, next),
     first: async <T = Record<string, unknown>>(col?: string): Promise<T | null> => {
+      calls.d1++;
       const row = (sqlite.prepare(sql).get(...params) as Record<string, unknown> | undefined) ?? null;
       if (!row) return null;
       return (col ? row[col] : row) as T;
     },
-    all: async <T = Record<string, unknown>>() => ({
-      results: sqlite.prepare(sql).all(...params) as T[],
-      success: true,
-      meta: { duration: 0 },
-    }),
+    all: async <T = Record<string, unknown>>() => {
+      calls.d1++;
+      return { results: sqlite.prepare(sql).all(...params) as T[], success: true, meta: { duration: 0 } };
+    },
     run: async () => {
+      calls.d1++;
       const info = sqlite.prepare(sql).run(...params);
       return {
         results: [],
@@ -382,25 +391,39 @@ function setupConsensusE2EDb() {
   const env = {
     DB: {
       prepare: (sql: string) => wrap(sql),
-      batch: async (stmts: any[]) => Promise.all(stmts.map((s) => s.run())),
+      batch: async (stmts: any[]) => {
+        const before = calls.d1;
+        sqlite.exec("BEGIN");
+        try {
+          const results = [];
+          for (const stmt of stmts) results.push(await stmt.run());
+          sqlite.exec("COMMIT");
+          return results;
+        } catch (error) {
+          sqlite.exec("ROLLBACK");
+          throw error;
+        } finally { calls.d1 = before + 1; }
+      },
       exec: async (sql: string) => {
         sqlite.exec(sql);
         return { count: 0, duration: 0 };
       },
       dump: async () => new ArrayBuffer(0),
     } as unknown as D1Database,
+    R2_PUBLIC_URL: "https://media.test",
     MEMES_BUCKET: {
+      head: async () => ({ version: "original" }),
       delete: async (k: string) => { deletedR2.push(k); },
     } as unknown as R2Bucket,
     ANALYTICS_KV: {
       get: async (k: string) => kvStore.get(k) ?? null,
-      put: async (k: string, v: string) => { kvStore.set(k, v); },
+      put: async (k: string, v: string) => { calls.kvWrites++; kvStore.set(k, v); },
       delete: async (k: string) => { kvStore.delete(k); },
     } as unknown as KVNamespace,
     ADMIN_API_TOKEN: "admin-secret",
   } as Env;
 
-  return { sqlite, env, deletedR2, kvStore };
+  return { sqlite, env, deletedR2, kvStore, calls };
 }
 
 describe("End-to-End Majority Consensus Workflow (Production Judge IDs)", () => {
@@ -446,6 +469,8 @@ describe("End-to-End Majority Consensus Workflow (Production Judge IDs)", () => 
       env,
     } as any);
     expect(adminVote.status).toBe(200);
+    expect(kvStore.has("curation:epoch:v1")).toBe(true);
+    expect(kvStore.has("corpus:epoch:v1")).toBe(false);
     const adminVoteJson = (await adminVote.json()) as any;
     expect(adminVoteJson.user_id).toBe("user-45767420");
     expect(adminVoteJson.consensus.outcome).toBe("pending");
@@ -644,6 +669,34 @@ describe("End-to-End Majority Consensus Workflow (Production Judge IDs)", () => 
     expect(sqlite.prepare("SELECT corpus_status FROM meme_curation_final WHERE meme_id = 'm-draft-bad'").get()).toBeUndefined();
   });
 
+  it("reuses the Archive count between pages and keeps searches and fresh requests independent", async () => {
+    const { sqlite, env, calls } = setupConsensusE2EDb();
+    sqlite.exec(`
+      INSERT INTO memes (id, title, storage_path, status, corpus_status, is_active, uploaded_at) VALUES
+        ('left', 'First', 'm/a.png', 'archived', 'archive', 0, '2026-12-16'),
+        ('right', 'Second', 'm/b.png', 'archived', 'archive', 0, '2026-12-17');
+    `);
+    async function page(options = "") {
+      calls.d1 = 0;
+      const response = await superMemesGet({
+        request: new Request("https://example.test/api/curate/super/memes?filter=archive&per_page=1" + options, {
+          headers: { Authorization: "Bearer tok-sa" }
+        }),
+        env
+      } as any);
+      expect(response.status).toBe(200);
+      return response.json() as Promise<any>;
+    }
+    expect((await page()).total).toBe(2);
+    expect((await page("&page=2")).memes[0].id).toBe("left");
+    const warm = calls.d1;
+    expect((await page("&fresh=1")).total).toBe(2);
+    expect(calls.d1).toBe(warm + 1);
+    expect((await page("&search=Second")).total).toBe(1);
+    expect((await page()).total).toBe(2);
+    sqlite.close();
+  });
+
   it("separates Human Judges 1-3 from AI Judge in Archive, sorts human votes upfront, computes consensus_breakdown, and safely bulk-resolves 2:0 Keep + >7d stale 2:0 Keep", async () => {
     const { sqlite, env } = setupConsensusE2EDb();
     const oldVoteTs = "2026-10-01T00:00:00.000Z";
@@ -776,5 +829,269 @@ describe("End-to-End Majority Consensus Workflow (Production Judge IDs)", () => 
     } as any)).json() as any;
     expect(bulkKeepRepeat.resolved).toBe(0);
     expect(bulkKeepRepeat.remaining).toBe(0);
+  });
+});
+
+describe("P1 curation backlog and cache budgets", () => {
+  function backlog() {
+    const state = setupConsensusE2EDb();
+    state.sqlite.exec(`
+      WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<100)
+      INSERT INTO memes(id, storage_path, corpus_status, purge_at)
+        SELECT 'old-'||n, 'img/'||n, 'excluded', '2020-01-01' FROM seq;
+      INSERT INTO memes(id) VALUES ('three'), ('stale'), ('fresh'), ('invalid'), ('advisory');
+      INSERT INTO meme_curation(id,meme_id,user_id,corpus_status,updated_at)
+        SELECT m.id || u.id, m.id, u.id, 'keep',
+          CASE WHEN m.id = 'fresh' THEN datetime('now')
+               WHEN m.id = 'invalid' AND u.username='judge1' THEN NULL
+               ELSE strftime('%Y-%m-%dT%H:%M:%fZ','now','-8 days') END
+        FROM memes m CROSS JOIN cat_users u WHERE m.corpus_status='archive'
+          AND (u.username IN ('judge1','judge4') OR (u.username = 'judge2' AND m.id <> 'advisory')
+               OR (u.username = 'judge3' AND m.id = 'three'));
+      INSERT INTO meme_state_log(meme_id,to_state,actor,at) VALUES ('old','active','x','2020-01-01');
+    `);
+    return state;
+  }
+  it("copies the original FK-backed history exactly once and protects both copies", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec(`
+        CREATE TABLE memes(id TEXT PRIMARY KEY, image_url TEXT, storage_path TEXT);
+        CREATE TABLE cat_users(id TEXT PRIMARY KEY);
+        CREATE TABLE meme_purge_log(id INTEGER PRIMARY KEY, storage_path TEXT, r2_deleted INTEGER, reason TEXT, meme_id TEXT, purged_at TEXT);
+        CREATE TABLE moderation_jobs(purge_id INTEGER PRIMARY KEY, public_url TEXT, status TEXT);
+        INSERT INTO cat_users VALUES('judge1');
+        INSERT INTO memes(id) VALUES('original');
+      `);
+      db.exec(readFileSync("d1/migrations/011_force_removals.sql", "utf8"));
+      db.exec("INSERT INTO meme_force_removals(meme_id,removed_by,reason) VALUES('original','judge1','history')");
+      const original = db.prepare("SELECT * FROM meme_force_removals").all();
+      const guards = readFileSync("d1/migrations/041_cleanup_guards.sql", "utf8");
+      const history = readFileSync("d1/migrations/042_force_history.sql", "utf8");
+      db.exec(guards + guards);
+      db.exec(readFileSync("scripts/rollback-041.sql", "utf8"));
+      db.exec(guards + history);
+      expect(() => db.exec(history)).toThrow(/already/i);
+      for (const table of ["meme_force_removals", "meme_force_removals_legacy"]) {
+        expect(db.prepare("SELECT * FROM " + table).all()).toEqual(original);
+        expect(() => db.exec("DELETE FROM " + table)).toThrow("Protected judge evidence");
+        expect(() => db.exec("UPDATE " + table + " SET removed_by='other'")).toThrow("Protected judge evidence");
+      }
+      expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+      expect(db.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok");
+    } finally { db.close(); }
+  });
+
+  it("refuses purges before all database safeguards are installed", async () => {
+    const { env, sqlite, deletedR2 } = backlog();
+    sqlite.exec("DROP TRIGGER cleanup_guard_insert");
+    await expect(purgeExpiredMemes(env, ["old-1"], [])).rejects.toThrow("041 and 042");
+    expect(sqlite.prepare("SELECT * FROM memes WHERE id='old-1'").get()).toBeDefined();
+    expect(deletedR2).toEqual([]);
+  });
+
+  it("keeps both force-removal records after parent deletion, retry and maintenance", async () => {
+    const { env, sqlite, deletedR2 } = backlog();
+    const remove = () => hardRemoveMeme(env, "old-1", "duplicate", "user-45767420", "Judge One");
+    expect(await remove()).toMatchObject({ success: true, r2_deleted: 1, cleanupPending: false });
+    await remove();
+    expect(deletedR2).toEqual(["img/1"]);
+    expect(sqlite.prepare("SELECT * FROM memes WHERE id='old-1'").get()).toBeUndefined();
+    expect(sqlite.prepare("SELECT * FROM meme_force_removals").all()).toMatchObject([{
+      removed_by: "user-45767420", removed_by_name: "Judge One", reason: "force_remove: duplicate",
+      meme_id: "old-1", r2_key: "img/1", r2_deleted: 1
+    }]);
+    expect(sqlite.prepare("SELECT * FROM meme_purge_log").all()).toMatchObject([{
+      actor: "user-45767420", r2_deleted: 1, meme_id: "old-1"
+    }]);
+    expect(() => sqlite.exec("UPDATE meme_force_removals SET reason='changed'")).toThrow("Protected judge evidence");
+    expect(() => sqlite.exec("DELETE FROM meme_purge_log")).toThrow("Protected force removal receipt");
+    expect((await runMaintenance(env)).errors).toEqual([]);
+  });
+
+  it("rolls back the receipt, lease and children without touching storage when the parent delete fails", async () => {
+    const { env, sqlite, deletedR2 } = backlog();
+    sqlite.exec(`
+      INSERT INTO android_analytics_events(meme_id) VALUES ('old-1');
+      CREATE TRIGGER fail BEFORE DELETE ON memes BEGIN SELECT RAISE(ABORT,'rollback'); END;
+    `);
+    await expect(purgeExpiredMemes(env, ["old-1"], [])).rejects.toThrow("rollback");
+    expect(deletedR2).toEqual([]);
+    expect(sqlite.prepare("SELECT meme_id FROM android_analytics_events").get()?.meme_id).toBe("old-1");
+    expect(sqlite.prepare("SELECT * FROM meme_purge_log").get()).toBeUndefined();
+    expect(sqlite.prepare("SELECT * FROM moderation_jobs").get()).toBeUndefined();
+  });
+
+  it("retains judge evidence and blocks cleanup of shared paths and URL-only owners", async () => {
+    const { env, sqlite, deletedR2 } = backlog();
+    sqlite.exec(`
+      INSERT INTO memes(id,storage_path,corpus_status) VALUES ('alias','img/1','active');
+      INSERT INTO memes(id,image_url,corpus_status) VALUES ('url','https://media.test/img/2?x=1','active');
+      INSERT INTO meme_force_removals(meme_id,removed_by,reason) VALUES ('old-3','judge1','reviewed');
+    `);
+    const errors: string[] = [];
+    expect(await purgeExpiredMemes(env, ["old-1","old-2","old-3"], errors)).toBe(2);
+    expect(errors).toHaveLength(3);
+    expect(deletedR2).toEqual([]);
+    expect(sqlite.prepare("SELECT count(*) n FROM moderation_jobs WHERE status='blocked'").get()?.n).toBe(2);
+    expect(sqlite.prepare("SELECT * FROM meme_purge_log WHERE meme_id='old-3'").get()).toBeUndefined();
+    expect(() => sqlite.exec("DELETE FROM memes WHERE id='old-3'")).toThrow("Protected judge evidence");
+    expect(() => sqlite.exec("DELETE FROM meme_force_removals")).toThrow("Protected judge evidence");
+    expect(sqlite.prepare("SELECT * FROM meme_force_removals").get()).toMatchObject({ removed_by: "judge1", reason: "reviewed" });
+  });
+
+  it("rolls back the full force removal when history cannot be written", async () => {
+    const { env, sqlite, deletedR2 } = backlog();
+    sqlite.exec("CREATE TRIGGER fail BEFORE INSERT ON meme_force_removals BEGIN SELECT RAISE(ABORT,'audit offline'); END;");
+    await expect(hardRemoveMeme(env, "old-1", "duplicate", "judge1", "Judge One")).rejects.toThrow("audit offline");
+    expect(deletedR2).toEqual([]);
+    expect(sqlite.prepare("SELECT id FROM memes WHERE id='old-1'").get()).toBeDefined();
+    expect(sqlite.prepare("SELECT * FROM meme_purge_log").get()).toBeUndefined();
+    expect(sqlite.prepare("SELECT * FROM moderation_jobs").get()).toBeUndefined();
+  });
+
+  it("keeps an object replaced between snapshot and cleanup", async () => {
+    const { env, sqlite, deletedR2 } = backlog();
+    let calls = 0;
+    env.MEMES_BUCKET.head = async () => ({ version: ++calls === 1 ? "original" : "new" } as R2Object);
+    await purgeExpiredMemes(env, ["old-1"], []);
+    expect(deletedR2).toEqual([]);
+    expect(sqlite.prepare("SELECT * FROM moderation_jobs").get()).toMatchObject({ status: "blocked", object_version: "original" });
+  });
+
+  it("prevents key reuse while a failed storage delete awaits recovery, then releases it", async () => {
+    const { env, sqlite, deletedR2 } = backlog();
+    const remove = env.MEMES_BUCKET.delete;
+    env.MEMES_BUCKET.delete = async () => { throw Error("storage offline"); };
+    expect(await purgeExpiredMemes(env, ["old-1"], [])).toBe(1);
+    const reuse = "INSERT INTO memes(id,storage_path) VALUES ('reuse','/img/1')";
+    expect(() => sqlite.exec(reuse)).toThrow("Media cleanup pending");
+    expect(() => sqlite.exec("UPDATE memes SET image_url='https://media.test/img/1#f' WHERE id='fresh'"))
+      .toThrow("Media cleanup pending");
+    expect(sqlite.prepare("SELECT status FROM moderation_jobs").get()?.status).toBe("pending");
+    env.MEMES_BUCKET.delete = remove;
+    sqlite.exec("UPDATE moderation_jobs SET next_attempt_at=0");
+    expect(await recoverModerationJobs(env)).toMatchObject({ completed: 1 });
+    expect(await recoverModerationJobs(env)).toMatchObject({ attempted: 0 });
+    expect(deletedR2).toEqual(["img/1"]);
+    sqlite.exec(reuse);
+  });
+
+  it("recovers from a crash immediately after commit and reports pending status on client retry", async () => {
+    const { env, sqlite, deletedR2 } = backlog();
+    const batch = env.DB.batch.bind(env.DB);
+    env.DB.batch = async statements => {
+      await batch(statements);
+      throw Error("lost commit response");
+    };
+    const remove = () => hardRemoveMeme(env, "old-1", "duplicate", "judge1", "Judge One");
+    await expect(remove()).rejects.toThrow("lost commit response");
+    env.DB.batch = batch;
+    expect(deletedR2).toEqual([]);
+    expect(sqlite.prepare("SELECT id FROM memes WHERE id='old-1'").get()).toBeUndefined();
+    expect(await remove()).toMatchObject({ cleanupPending: true, r2_deleted: 0 });
+    expect(sqlite.prepare("SELECT count(*) n FROM meme_purge_log").get()?.n).toBe(1);
+    expect((await recoverModerationJobs(env)).attempted).toBe(0);
+    sqlite.exec("UPDATE moderation_jobs SET next_attempt_at=0");
+    expect((await recoverModerationJobs(env)).completed).toBe(1);
+    expect(await remove()).toMatchObject({ cleanupPending: false, r2_deleted: 1 });
+    expect(sqlite.prepare("SELECT r2_deleted FROM meme_force_removals").get()?.r2_deleted).toBe(1);
+    expect(deletedR2).toEqual(["img/1"]);
+  });
+
+  it("recovers a lost acknowledgement without deleting an absent object twice", async () => {
+    const { env, sqlite, deletedR2 } = backlog();
+    sqlite.exec("CREATE TRIGGER fail BEFORE UPDATE ON meme_purge_log BEGIN SELECT RAISE(ABORT,'offline'); END;");
+    const errors: string[] = [];
+    expect(await purgeExpiredMemes(env, ["old-1"], errors)).toBe(1);
+    expect(errors).toEqual(["Storage acknowledgement pending recovery"]);
+    expect(sqlite.prepare("SELECT status FROM moderation_jobs").get()?.status).toBe("running");
+    expect(sqlite.prepare("SELECT r2_deleted FROM meme_purge_log").get()?.r2_deleted).toBe(0);
+    sqlite.exec("DROP TRIGGER fail; UPDATE moderation_jobs SET next_attempt_at=0");
+    env.MEMES_BUCKET.head = async () => null;
+    expect(await recoverModerationJobs(env)).toMatchObject({ completed: 1 });
+    expect(sqlite.prepare("SELECT r2_deleted FROM meme_purge_log").get()?.r2_deleted).toBe(1);
+    expect(deletedR2).toEqual(["img/1"]);
+  });
+
+  it("shares a 50-call budget, drains 100 expirations over repeated runs and settles only eligible items", async () => {
+    const { env, sqlite, calls, deletedR2 } = backlog();
+    let runs = 0;
+    do {
+      calls.d1 = calls.kvWrites = 0;
+      const result = await runMaintenance(env);
+      expect(result.errors).toEqual([]);
+      expect(calls.d1).toBeLessThanOrEqual(50);
+      expect(calls.kvWrites).toBe(1);
+      if (!runs) {
+        expect(result).toMatchObject({ settled_archive: 1, settled_stale_2_0_keep: 1, pruned_logs: 1 });
+        expect(result.deferred).toBe(100-result.purged_expired);
+      }
+      runs++;
+      if (!result.deferred) break;
+    } while (runs < 15);
+    expect(new Set(deletedR2).size).toBe(100);
+    expect(deletedR2).toHaveLength(100);
+    expect(sqlite.prepare("SELECT count(*) n FROM corpus_maintenance_runs WHERE ok = 1").get()?.n).toBe(runs);
+    expect(sqlite.prepare("SELECT id FROM memes WHERE corpus_status='archive' ORDER BY id").all()
+      .map(r=>r.id)).toEqual(["advisory","fresh","invalid"]);
+    expect((await runMaintenance(env)).purged_expired).toBe(0);
+  });
+  it("rechecks vote age and archive state after discovery, then retries an R2 failure", async () => {
+    const { env, sqlite } = backlog();
+    sqlite.exec("UPDATE meme_curation SET updated_at = datetime('now') WHERE meme_id='stale'");
+    sqlite.exec("UPDATE memes SET corpus_status='conflict' WHERE id='three'");
+    for (const id of ["stale","three"]) {
+      expect((await applyConsensus(env, id, { allowTwoZeroKeep: true, maintenance: true })).settled).toBe(false);
+    }
+    const bucket = env.MEMES_BUCKET;
+    env.MEMES_BUCKET = { head: async () => { throw Error("unavailable"); } } as unknown as R2Bucket;
+    const failed = await runMaintenance(env);
+    expect(failed.errors.length).toBeGreaterThan(0);
+    expect(failed.purged_expired).toBe(0);
+    env.MEMES_BUCKET = bucket;
+    expect((await runMaintenance(env)).purged_expired).toBeGreaterThan(0);
+  });
+  it("filters child cleanup and receipts to unchanged expired targets with successful storage cleanup", async () => {
+    const { env, sqlite } = backlog();
+    sqlite.exec(`
+      INSERT INTO android_analytics_events(meme_id) VALUES ('old-1'),('old-1'),('old-2'),('old-3'),('old-4'),('fresh');
+      INSERT INTO meme_reports(meme_id) VALUES ('old-1');
+    `);
+    const errors: string[] = [];
+    env.MEMES_BUCKET = {
+      head: async (key: string) => {
+        if (key === "img/2") throw Error("storage unavailable");
+        if (key === "img/3") sqlite.exec("UPDATE memes SET storage_path='replacement' WHERE id='old-3'");
+        if (key === "img/4") sqlite.exec("UPDATE memes SET corpus_status='active' WHERE id='old-4'");
+        return { version: "original" };
+      },
+      delete: async (key: string) => { expect(key).toBe("img/1"); },
+    } as unknown as R2Bucket;
+    expect(await purgeExpiredMemes(env, ["old-1","old-2","old-3","old-4","fresh"], errors)).toBe(1);
+    expect(errors).toHaveLength(3);
+    expect(sqlite.prepare("SELECT meme_id, r2_deleted FROM meme_purge_log").all()).toEqual([{meme_id:"old-1", r2_deleted:1}]);
+    expect(sqlite.prepare("SELECT meme_id FROM android_analytics_events ORDER BY meme_id").all().map(r=>r.meme_id))
+      .toEqual(["fresh","old-2","old-3","old-4"]);
+    expect(sqlite.prepare("SELECT meme_id FROM meme_reports").get()?.meme_id).toBe("old-1");
+  });
+
+  it("continues bulk resolution in chunks, with one KV invalidation per chunk", async () => {
+    const { env, sqlite, calls } = setupConsensusE2EDb();
+    sqlite.exec(`
+      INSERT INTO memes(id) VALUES('a'),('b'),('c'),('d'),('e'),('f');
+      INSERT INTO meme_curation(id,meme_id,user_id,corpus_status)
+        SELECT m.id || u.id,m.id,u.id,'keep' FROM memes m CROSS JOIN cat_users u
+        WHERE u.username IN ('judge1','judge2','judge3');
+    `);
+    for (const remaining of [2,0]) {
+      calls.d1 = calls.kvWrites = 0;
+      const res = await bulkResolvePost({ env, request: new Request("https://example.test/", {
+        method: "POST", headers: { Authorization: "Bearer tok-sa" }, body: JSON.stringify({limit:50}),
+      }) } as never);
+      expect(await res.json()).toMatchObject({ remaining, has_more: remaining > 0 });
+      expect(calls.d1).toBeLessThanOrEqual(50);
+      expect(calls.kvWrites).toBe(1);
+    }
   });
 });

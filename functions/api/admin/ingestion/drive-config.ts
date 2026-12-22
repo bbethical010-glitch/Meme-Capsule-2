@@ -5,6 +5,8 @@
  * Service Account override, ledger overview stats, and live folder connection tests.
  */
 
+import { buildBotStatus } from "../../../_shared/botStatus";
+import { getDraftsAwaitingAiCount } from "../../../_shared/rollingBatch";
 import type { PagesFunction } from "../../../_shared/pages";
 import { json, requireAdmin, type Env } from "../../../_shared/d1r2";
 import { validateSession } from "../../../_shared/catAuth";
@@ -71,19 +73,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
       ORDER BY updated_at DESC
       LIMIT 25
     `).all<Record<string, unknown>>().catch(() => ({ results: [] })),
-    env.DB.prepare(`
-      SELECT COUNT(DISTINCT m.id) AS cnt
-      FROM memes m
-      LEFT JOIN ingestion_jobs ij ON m.id = ij.meme_id
-      LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
-      LEFT JOIN ingestion_ai_evaluations aie ON ij.job_id = aie.job_id AND aie.judge_key = 'judge4'
-      WHERE m.corpus_status = 'draft'
-        AND m.content_hash IS NOT NULL
-        AND fr.meme_id IS NULL
-        AND (ij.job_id IS NULL OR ij.upload_state = 'uploaded')
-        AND (ij.duplicate_of_job_id IS NULL OR ij.duplicate_of_job_id LIKE 'replace:%')
-        AND (aie.id IS NULL OR aie.state IN ('pending', 'retry_wait'))
-    `).first<{ cnt: number }>().catch(() => ({ cnt: 0 })),
+    getDraftsAwaitingAiCount(env),
     env.DB.prepare(`
       SELECT COUNT(*) AS cnt FROM admin_notifications WHERE read_at IS NULL
     `).first<{ cnt: number }>().catch(() => ({ cnt: 0 })),
@@ -100,7 +90,10 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
       rejected: Number(ledgerStatsRes?.rejected || 0),
       error: Number(ledgerStatsRes?.error || 0),
     },
-    pending_drafts_for_ai: Number(draftsPendingRes?.cnt || 0),
+    pending_drafts_for_ai: draftsPendingRes,
+    ...(new URL(request.url).searchParams.get("include_bots") === "1"
+      ? { bot_status: await buildBotStatus(env, draftsPendingRes) }
+      : {}),
     unread_notifications: Number(unreadNotifsRes?.cnt || 0),
     recent_files: recentFilesRes.results || [],
   });

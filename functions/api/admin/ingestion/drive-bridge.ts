@@ -52,6 +52,10 @@ const MIME_BY_EXT: Record<string, string> = {
   "image/heic": ".heic",
 };
 
+function unavailableLookup() {
+  return json({ error: "Drive duplicate check unavailable. Retry the same files." }, { status: 503 });
+}
+
 async function isBridgeAuthorized(request: Request, env: Env): Promise<boolean> {
   const adminErr = requireAdmin(request, env);
   if (!adminErr) return true;
@@ -219,7 +223,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     // Saves 100% R2 writes & batch slot rollbacks for byte duplicates.
     const targetedIdx = await loadTargetedCorpusLookupIndex(env.DB, [
       { driveFileId, fileName: origName, md5Checksum, sha256 },
-    ]);
+    ]).catch(() => null);
+    if (!targetedIdx) return unavailableLookup();
     const byteDecision = classifyDriveCandidate(
       { fileName: origName, mimeType: sniffedMime, md5Checksum, sha256, driveFileId },
       targetedIdx
@@ -458,7 +463,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           md5Checksum: c.md5_checksum || null,
           sha256: c.sha256 || null,
         }))
-      ),
+      ).catch(() => null),
       getDraftsAwaitingAiCount(env),
       getActiveRollingBatchSummary(env.DB),
       env.DB.prepare("SELECT enabled, status, lease_expires_at, threshold_trigger FROM bot_schedules WHERE bot_key = 'ai_curator'")
@@ -466,6 +471,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         .catch(() => null),
     ]);
 
+    if (!corpusIdx) return unavailableLookup();
     const decisions = rawCandidates.map((c) => {
       const ledgerHit = corpusIdx.byLedgerFileId.get(c.drive_file_id);
       if (ledgerHit?.status === "relocated") {

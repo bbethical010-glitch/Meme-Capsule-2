@@ -703,3 +703,41 @@ Ran `npm test` (287 passed, including all twelve release checks), `npm run build
 ## Final local report verification — 2026-12-21
 
 The [predeployment record](REPORTS_PREDEPLOYMENT_AUDIT.md) covers the clean backend build and 287 automated checks, companion build, native offline cold starts, duplicate acknowledgement and backup recovery. Local scheduled events verified the three-job bound, blocked jobs and protection of a restored R2 object. Cloudflare metadata checks were deferred after access errors. No deployment was made.
+
+## D1 backend P0 verification · 2026-12-21
+
+The [comparison](D1-Capacity-Comparison.md) is a snapshot of the earlier forecast. The release includes the analytics worker, shared analytics writes and admin recalculation, Drive lookup batching, bridge error handling, the Drive cron flag type, and [additive migration 039](DATABASE.md#migration-039-and-p0-release-checks).
+
+Local verification used `npm test` (277 Vitest, 9 curation and 12 report-release checks), `npm run build`, `node --import tsx scripts/check-state-writers.ts` and separate TypeScript checks for both Worker entry points. The build retained a large-chunk warning. Wrangler built Pages Functions and ran dry runs for both affected Workers. The local D1 emulator ran the index migration twice and tested indexed lookup batches and analytics refreshes. See the [resource audit](CLOUDFLARE_RESOURCE_AUDIT.md) for measured work and remaining gaps.
+
+Regression coverage in `tests/analyticsAggregator.test.ts` includes exact expiry boundaries, 10,001 expired rows, unchanged totals, late arrivals, stale summaries, rollback, hourly pruning, ranking decay and timeout recovery. `tests/rollingBatchAndBridge.test.ts` checks the full candidate list, checksum and filename matches, plans and database failures before R2 writes. Both Drive test adapters now return rows for batched selects.
+
+## Backend P1 verification · 2026-12-21
+
+Local checks passed with 289 Vitest tests, nine Node curation tests and twelve report-release tests. The production build completed with the existing Vite chunk warning. Separate Worker TypeScript checks, the state-writer guard, Wrangler dry runs for analytics, curation and Drive, and Pages Functions bundling passed. The new standalone Worker bindings point at the existing Pages KV namespace.
+
+- `tests/analyticsAggregator.test.ts` covers migration and rollback idempotence, time-range plans, duplicate uploads, overlapping requests, 200 installations and quota reset boundaries.
+- `tests/corpusConsensus.test.ts` covers both settlement classes, real judge identities, AI exclusion, stale vote rechecks, bounded bulk continuation, grouped delete receipts, storage failures and changed targets.
+- `tests/corpusCache.test.ts` covers public/private isolation, revision checks, concurrent operations, short freshness windows, partial failures and immediate moderation eviction.
+- Disposable D1 runs exercised the real handlers with synthetic events, rollback, dashboard reads, scheduled recovery and a 100-item backlog. [Measurements and limitations](CLOUDFLARE_RESOURCE_AUDIT.md#11-backend-p1) and [release checks](DATABASE.md#migration-040-and-p1-release-checks) distinguish local evidence from pending staging and production work.
+
+## Backend P2 verification
+
+**2026-12-22 · local only**
+
+- Updated the Android dashboard, historical and LIVE analytics handlers, analytics Worker expiry, Drive panel, Vault, curation and SuperAdmin totals. See the [audit](CLOUDFLARE_RESOURCE_AUDIT.md#12-backend-p2) for fixture and cost details.
+- Ran `node --import tsx scripts/check-state-writers.ts`, Worker TypeScript checks for analytics, Drive and curation, `npm test` and `npm run build`. Passed 305 Vitest cases, 9 Node consensus cases and 12 report release checks. Vite warned about the 711.79 kB main chunk.
+- Ran Wrangler 4.176.0 Worker dry runs for all three configurations and `wrangler pages functions build functions`. All bundles compiled. No upload.
+- Replayed real handlers in a disposable D1 emulator. Compared cold requests with the previous commit, verified warm reads and checked matching retention cohorts, funnel and insights. SQLite tests exercised mixed timestamp formats and exact boundaries, cache expiry, authorization, search and filter isolation, private invalidation and the combined Drive snapshot.
+- Ran the built interface in headless Chrome with requests intercepted locally and routed to handlers backed by SQLite. Verified two LIVE requests per cycle, no immediate cursor loop, no requests over 91 paused seconds, resume, refresh off, manual refresh, tab and range changes, retention on scroll and session expiry. No page errors.
+- [Remote checks](DATABASE.md#p2-release-checks) remain pending. No remote D1 changes, release or live quota validation.
+
+## Backend safety verification · 22 December 2026
+
+[Six fixes](BACKEND_P0_P1_P2_PREDEPLOYMENT_AUDIT.md) passed 340 automated tests, TypeScript checks, state-writer checks, the production build, three Worker dry runs and Pages compilation. The upgraded in-memory backup preserved all 54 original table digests. The regression suite covers restore races, protected evidence, replacement objects, failed commits and acknowledgements, replay at quota, delayed LIVE events and rollback followed by successful publication of 4,001 rankings. See [migration order and staging gates](DATABASE.md#cleanup-and-history-migrations-041-and-042). No remote migration or deployment occurred.
+
+## Drive carousel matching and analytics retirement · 22 December 2026
+
+[Release guide](ANALYTICS_RETIREMENT.md) and [local audit](BACKEND_P0_P1_P2_PREDEPLOYMENT_AUDIT.md) supersede earlier analytics deployment instructions. Regression tests reproduced the ten-result cutoff and verified indexed continuation in both sources. The archived LIVE consumer now follows up to three pages per visible poll and handles an initially empty feed. Active Pages handlers ignore app uploads and return 410 for reporting and administrative analytics. The retirement Worker has no cron or storage bindings. The privacy deletion endpoint and operational review workflows remain.
+
+The 354 automated tests include the historical contracts. The build, separate archive and Worker type checks, Pages route verification, state-writer scan, three Worker dry runs and local Chrome smoke checks passed. The 5,495-name comparison had no category changes. No APK or production deployment was performed. Preserve historical expiry at cutover and verify client request volume separately.

@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.functions.json",
+  "compilerOptions": { "jsx": "react-jsx", "types": ["@cloudflare/workers-types", "react"], "noEmit": true },
+  "include": ["functions/**/*.ts", "workers/**/*.ts", "src/**/*.ts", "src/**/*.tsx"]
+}

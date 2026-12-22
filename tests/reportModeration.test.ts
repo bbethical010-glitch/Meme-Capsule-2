@@ -140,6 +140,9 @@ beforeEach(async () => {
       VALUES ('m1','Canonical','one.png',1,'active','active');
     INSERT INTO meme_curation_final VALUES ('m1','keep');
   `);
+  sqlite.exec(readFileSync("d1/migrations/011_force_removals.sql", "utf8"));
+  sqlite.exec(readFileSync("d1/migrations/041_cleanup_guards.sql", "utf8"));
+  sqlite.exec(readFileSync("d1/migrations/042_force_history.sql", "utf8"));
   for (const table of DEPENDENT_CHILD_TABLES) {
     sqlite.exec(`CREATE TABLE IF NOT EXISTS ${table} (meme_id TEXT)`);
   }
@@ -660,7 +663,7 @@ describe("reviewed media identity", () => {
   it("preserves a judge record inserted just before the D1 batch", async () => {
     const batch = env.DB.batch.bind(env.DB);
     vi.spyOn(env.DB, "batch").mockImplementationOnce((statements) => {
-      sqlite.exec("INSERT INTO meme_force_removals(meme_id) VALUES('m1')");
+      sqlite.exec("INSERT INTO meme_force_removals(meme_id,removed_by) VALUES('m1','judge1')");
       return batch(statements);
     });
     expect((await patch("blacklist_meme")).status).toBe(409);

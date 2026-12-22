@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { onRequestPost } from "../functions/api/analytics/events";
-import { onRequestPost as eventsPost } from "../functions/api/events";
-import { bustAnalyticsCache, getCached, setCache } from "../functions/_shared/analyticsCache";
+import { onRequestPost } from "../archive/analytics/functions/api/analytics/events";
+import { onRequestPost as eventsPost } from "../archive/analytics/functions/api/events";
+import { bustAnalyticsCache, getCached, setCache } from "../archive/analytics/functions/_shared/analyticsCache";
 import { resetMemoryRateLimitsForTest } from "../functions/_shared/rateLimitMemory";
 
 const token = "phase7-test-token";
@@ -27,12 +27,12 @@ const createDb = (changes = 1) => {
       return {
         bind(...bindings: unknown[]) {
           statements.push({ sql, bindings });
-          return { sql, bindings };
+          return { sql, bindings, async all() { return { results: [] }; } };
         }
       };
     },
-    async batch() {
-      return [{ meta: { changes } }];
+    async batch(stmts: unknown[]) {
+      return stmts.map(() => ({ meta: { changes } }));
     }
   } as unknown as D1Database;
 };
@@ -100,7 +100,7 @@ describe("Android analytics ingestion contract", () => {
     expect((await post({ events: [event({ schema_version: 2 })] })).status).toBe(400);
   });
 
-  it("deduplicates event IDs through INSERT OR IGNORE result accounting", async () => {
+  it("deduplicates event IDs through conflict-aware result accounting", async () => {
     const response = await post({ events: [event()] }, { db: createDb(0) });
     const body = await response.json() as { accepted: number; rejected: number };
 
@@ -128,6 +128,7 @@ describe("Android analytics ingestion contract", () => {
               sql,
               bindings,
               async first() { return null; },
+              async all() { return { results: [] }; },
               async run() { return { meta: { changes: 1 } }; },
             };
           },

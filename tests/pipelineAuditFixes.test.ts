@@ -44,7 +44,7 @@ class MockR2Bucket {
   async head(key: string) {
     const data = this.objects.get(key);
     if (!data) return null;
-    return { key, size: data.length, httpMetadata: { contentType: "image/png" } };
+    return { key, version: "snapshot", size: data.length, httpMetadata: { contentType: "image/png" } };
   }
 
   async get(key: string) {
@@ -210,6 +210,18 @@ function createMockDb(initial: {
       return { results: found ? [{ found: 1 }] : [], meta: { changes: 0 } };
     }
 
+    // Transactional purge statements. SQLite integration tests exercise the guards.
+    if (sql.includes("FROM memes WHERE id IN (") && sql.includes("storage_path, image_url, content_hash")) {
+      return { results: state.memes.filter(m => params.includes(m.id)).map(m => ({ ...m, guards: 12 })), meta: { changes: 0 } };
+    }
+    if (sql.startsWith("DELETE FROM memes WHERE id IN (") && sql.includes("WITH targets")) {
+      const before = state.memes.length;
+      state.memes = state.memes.filter(m => m.id !== params[0]);
+      return { results: [], meta: { changes: before - state.memes.length } };
+    }
+    if (/^(INSERT INTO meme_force_removals|INSERT INTO moderation_jobs|UPDATE moderation_jobs|UPDATE meme_purge_log)/.test(sql)) {
+      return { results: [], meta: { changes: 1 } };
+    }
     // purgeMeme helpers
     if (sql.includes("FROM memes WHERE id = ?") && sql.includes("storage_path")) {
       const found = state.memes.find((m) => m.id === params[0]);
@@ -230,8 +242,8 @@ function createMockDb(initial: {
       return { results: [], meta: { changes: before - state.memes.length } };
     }
     if (sql.startsWith("INSERT INTO meme_purge_log")) {
-      state.meme_purge_log.push({ meme_id: params[0], reason: params[4] });
-      return { results: [], meta: { changes: 1 } };
+      state.meme_purge_log.push({ meme_id: params[4], reason: params[1] });
+      return { results: [], meta: { changes: 1, last_row_id: state.meme_purge_log.length } };
     }
 
     // ingestion_batches insert
@@ -567,6 +579,7 @@ describe("R2 Sync, Force Remove, AI Judge Queue & Blocked Jobs Fixes", () => {
 
     const env = { DB: db, MEMES_BUCKET: bucket as unknown as R2Bucket, ADMIN_API_TOKEN: "secret-admin" } as Env;
 
+    env.R2_PUBLIC_URL = "https://media.test";
     // 1. cat/force-remove (previously crashed with ReferenceError: r2Key is not defined)
     const catRes = await catForceRemovePost({
       request: new Request("https://example.test/api/cat/force-remove", {

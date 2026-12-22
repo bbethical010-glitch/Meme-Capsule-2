@@ -1,9 +1,11 @@
+import { onRequestGet as driveConfigGet } from "../functions/api/admin/ingestion/drive-config";
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import type { Env } from "../functions/_shared/d1r2";
 import { encryptApiKey } from "../functions/_shared/crypto";
 import { claimRollingBatchSlot, getActiveRollingBatchSummary, sealRollingBatch } from "../functions/_shared/rollingBatch";
-import { loadTargetedCorpusLookupIndex } from "../functions/_shared/driveDedup";
+import { classifyDriveCandidate, loadCorpusLookupIndex, loadTargetedCorpusLookupIndex } from "../functions/_shared/driveDedup";
 import { ensureDriveAutomationTables, tryAcquireBotLease } from "../functions/_shared/driveConfig";
 import { runAutonomousDrivePulse } from "../functions/_shared/gdrivePipeline";
 import { onRequestPost as upload } from "../functions/api/admin/ingestion/upload";
@@ -115,6 +117,7 @@ function createSqliteD1(sqlite: DatabaseSync): D1Database {
       meta: { duration: 0 },
     }),
     run: async () => {
+      if (/^\s*SELECT\b/i.test(sql)) return wrap(sql, params).all();
       const info = sqlite.prepare(sql).run(...params);
       return {
         results: [],
@@ -468,6 +471,7 @@ describe("Rolling 1,000-Meme Batcher, Apps Script Bridge & Non-Overlapping Bot T
       )
       .run(purgedSha);
 
+    await ensureDriveAutomationTables(env.DB);
     // Verify targeted precheck finds exact filename match without full-table loading non-matching rows
     const idx = await loadTargetedCorpusLookupIndex(env.DB, [
       { driveFileId: "g-dup-name", fileName: "DfzrkQuom3m_2026-11-16_15-30-08_UTC.jpg" },
@@ -949,5 +953,189 @@ describe("Rolling 1,000-Meme Batcher, Apps Script Bridge & Non-Overlapping Bot T
     expect(driveBatch.curated_purged_items).toBe(1);
     expect(driveBatch.ignored_mime_mismatch_items).toBe(1);
     expect(driveBatch.upload_failed_items).toBe(0);
+  });
+});
+
+describe("Drive precheck query budget", () => {
+  const migration = readFileSync("d1/migrations/039_drive_lookup_indexes.sql", "utf8");
+
+  it("covers the full 100-file request, including names beyond the old 25-prefix cap", async () => {
+    const { env, bridgeToken, sqlite } = await createTestHarness();
+    await ensureDriveAutomationTables(env.DB);
+    sqlite.exec(migration);
+    sqlite.exec(migration);
+    const candidates = Array.from({ length: 100 }, (_, i) => ({
+      drive_file_id: "file-" + i, file_name: "Test_ABC" + i + "_2026-12-12_14-00-00_UTC_2.jpg",
+      md5_checksum: i.toString(16).padStart(32, "0"), sha256: i.toString(16).padStart(64, "0"),
+    }));
+    sqlite.exec(`
+      INSERT INTO memes(id,title,uploaded_at,source_link) VALUES
+        ('slide','a','2026-11-01', 'test_abc99_2026-11-01_12-00-00_UTC_2.PNG'),
+        ('other','b','2026-11-01', 'Test_ABC98_2026-11-01_12-00-00_UTC_1.jpg');
+      INSERT INTO drive_file_ledger(drive_file_id,folder_id,file_name,md5_checksum,status)
+        VALUES ('other-drive','dir','original.jpg','0000000000000000000000000000005F','relocated');
+    `);
+    const batch = vi.spyOn(env.DB, "batch");
+    const response = await driveBridgePost({
+      request: new Request("https://example.test/bridge", {
+        method: "POST", headers: { "X-Bridge-Token": bridgeToken, "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "precheck", candidates }),
+      }), env,
+    } as any);
+    expect(response.status).toBe(200);
+    const { decisions } = await response.json() as any;
+    expect(decisions).toHaveLength(100);
+    expect(decisions[95].action).toBe("skip_confirmed_dup");
+    expect(decisions[98].action).toBe("upload_bytes");
+    expect(decisions[99]).toMatchObject({ action: "skip_confirmed_dup", matched_meme_id: "slide" });
+    expect(batch.mock.calls.length).toBeLessThanOrEqual(9);
+    expect(batch.mock.calls.every(([statements]) => statements.length <= 40)).toBe(true);
+  });
+
+  it.each(["memes", "ingestion_jobs"])("matches every slide across changed timestamps in %s, even beyond the first page", async source => {
+    const { env, sqlite, bridgeToken, bucket } = await createTestHarness();
+    await ensureDriveAutomationTables(env.DB);
+    sqlite.exec(migration);
+    const insert = source === "memes"
+      ? sqlite.prepare("INSERT INTO memes(id,title,uploaded_at,source_link) VALUES (?1,'post','2026-11-01',?2)")
+      : sqlite.prepare(`INSERT INTO ingestion_jobs(job_id,idempotency_key,batch_id,meme_id,original_filename,title,
+          content_hash,byte_size,mime_type,created_at,updated_at)
+        VALUES (?1,?1,'batch',?1,?2,'post',?1,42,'image/jpeg','2026-11-01','2026-11-01')`);
+    const name = (i: number) => "_Test_Ab9_2026-11-16_12-30-00_UTC_" + i + ".JPG";
+    const candidate = (i: number) => ({ fileName: "_test_ab9_2026-12-20_18-10-00_utc_" + i + ".png" });
+    for (let i = 1; i <= 15; i++) insert.run({ "1": "post-" + i, "2": name(i) });
+    const candidates = Array.from({ length: 15 }, (_, i) => candidate(i + 1));
+    const send = () => driveBridgePost({
+      request: new Request("https://example.test/bridge", {
+        method: "POST", headers: { "X-Bridge-Token": bridgeToken, "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "precheck", candidates: candidates.map(({ fileName }, i) =>
+          ({ drive_file_id: "slide-" + i, file_name: fileName, mime_type: "image/png" })) }),
+      }), env,
+    } as never);
+    const result = await send();
+    expect(result.status).toBe(200);
+    const body = await result.json() as { decisions: { action: string; matched_meme_id: string }[] };
+    expect(body.decisions).toHaveLength(15);
+    body.decisions.forEach((d, i) => expect(d).toMatchObject({ action: "skip_confirmed_dup", matched_meme_id: "post-" + (i + 1) }));
+    expect(bucket.putCount).toBe(0);
+    for (let i = 16; i <= 165; i++) insert.run({ "1": "post-" + i, "2": name(i) });
+    const all = await loadCorpusLookupIndex(env.DB);
+    const targeted = await loadTargetedCorpusLookupIndex(env.DB, [candidate(9)]);
+    for (let i = 1; i <= 166; i++) {
+      const actual = classifyDriveCandidate(candidate(i), targeted);
+      expect(actual).toEqual(classifyDriveCandidate(candidate(i), all));
+      expect(actual.matchedMemeId).toBe(i <= 165 ? "post-" + i : null);
+    }
+    const partial = { fileName: "_test_ab9_2026-10-20_18-10-00_UTC.jpg" };
+    expect(classifyDriveCandidate(partial, targeted).category).toBe("uncertain_manual_review");
+  });
+
+  it("fails closed on prefix budget exhaustion without uploading or reserving a Drive file", async () => {
+    const { env, sqlite, bridgeToken, bucket } = await createTestHarness();
+    await ensureDriveAutomationTables(env.DB);
+    sqlite.exec(migration);
+    sqlite.exec(`
+      WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM seq WHERE i < 600)
+      INSERT INTO memes(id,title,uploaded_at,source_link)
+      SELECT 'slide-'||i, 'post', '2026-11-01', 'Album_123_2026-11-16_12-30-00_UTC_'||i||'.jpg' FROM seq;
+    `);
+    const batch = vi.spyOn(env.DB, "batch");
+    const form = new FormData();
+    form.append("drive_file_id", "new");
+    form.append("file_name", "Album_123_2026-12-11_12-30-00_UTC_99.jpg");
+    form.append("file", new Blob([makePng(42)], { type: "image/jpeg" }), "album.jpg");
+    const response = await driveBridgePost({
+      request: new Request("https://example.test/bridge", {
+        method: "POST", headers: { "X-Bridge-Token": bridgeToken }, body: form,
+      }), env,
+    } as never);
+    expect(response.status).toBe(503);
+    expect(batch.mock.calls.length).toBeLessThanOrEqual(11);
+    expect(bucket.putCount).toBe(0);
+    expect(sqlite.prepare("SELECT count(*) AS n FROM drive_file_ledger").get()?.n).toBe(0);
+    expect(sqlite.prepare("SELECT count(*) AS n FROM ingestion_jobs").get()?.n).toBe(0);
+  });
+
+  it.each(["_EndCodeZ", "Mixed9", "Code_9_", "Code_9-"])("bounds a case-insensitive prefix ending in %s", async code => {
+    const { env, sqlite } = await createTestHarness();
+    await ensureDriveAutomationTables(env.DB);
+    sqlite.exec(migration);
+    const insert = sqlite.prepare("INSERT INTO memes(id,title,uploaded_at,source_link) VALUES (?, 'post','2026-11-16',?)");
+    const original = code + "_2026-11-16_12-30-00_UTC_2.jpg";
+    insert.run("post", original);
+    insert.run("other", code.slice(0, -1) + "zz_2026-11-16_12-30-00_UTC_1.jpg");
+    const item = { fileName: code.toUpperCase() + "_2026-12-12_11-20-00_UTC_2.webp" };
+    const index = await loadTargetedCorpusLookupIndex(env.DB, [item]);
+    expect(classifyDriveCandidate(item, index).matchedMemeId).toBe("post");
+    expect(classifyDriveCandidate({ fileName: item.fileName.replace("_2.webp","_1.webp") }, index).matchedMemeId).toBeNull();
+  });
+
+  it("uses indexed prefix, timestamp and checksum probes with literal underscores", async () => {
+    const { env, sqlite } = await createTestHarness();
+    await ensureDriveAutomationTables(env.DB);
+    sqlite.exec(migration);
+    sqlite.exec(`INSERT INTO memes(id,title,uploaded_at,source_link) VALUES
+      ('x','a','2026-11-01', 'TestXABC99_2026-11-01_12-00-00_UTC_2.jpg'),
+      ('y','b','2026-11-01', 'OldName9_2026-11-01_12-00-00_UTC_1.JPG')`);
+    const prepared = vi.spyOn(env.DB, "prepare");
+    const lookup = await loadTargetedCorpusLookupIndex(env.DB, [
+      { fileName: "Test_ABC99_2026-12-12_14-00-00_UTC_2.jpg", md5Checksum: "abcd" },
+      { fileName: "2026-11-01_12-00-00_UTC_1.jpg" },
+    ]);
+    expect(lookup.byRawShortcode.has("testxabc99")).toBe(false);
+    expect(lookup.byTimestampKey.get("2026-11-01_12-00-00_utc_1")?.[0].memeId).toBe("y");
+    const plans = prepared.mock.calls.map(([query]) => {
+      const params = Array.from(query.matchAll(/\?/g), () => "test!_abc99%");
+      return sqlite.prepare("EXPLAIN QUERY PLAN " + query).all(...params).map(row => row.detail).join(" ");
+    });
+    for (const name of ["source_prefix", "filename_prefix", "uploaded_md5", "source_timestamp"]) {
+      expect(plans.some(p => p.includes("SEARCH") && p.includes("idx_drive_" + name))).toBe(true);
+    }
+  });
+
+  it("fails closed on missing batch results or a D1 failure before writing any bytes", async () => {
+    const { env, bucket, bridgeToken, sqlite } = await createTestHarness();
+    await ensureDriveAutomationTables(env.DB);
+    const send = (body: BodyInit) => driveBridgePost({
+      request: new Request("https://example.test/bridge", {
+        method: "POST", headers: { "X-Bridge-Token": bridgeToken }, body,
+      }), env,
+    } as any);
+    const batch = vi.spyOn(env.DB, "batch");
+    batch.mockResolvedValueOnce([]);
+    const failed = await send(JSON.stringify({ action: "precheck", candidates: [{ drive_file_id: "new", file_name: "new.png" }] }));
+    expect(failed.status).toBe(503);
+    batch.mockRejectedValueOnce(new Error("D1 unavailable"));
+    const form = new FormData();
+    form.append("drive_file_id", "new");
+    form.append("file_name", "new.png");
+    form.append("file", new Blob([makePng(23)], { type: "image/png" }), "new.png");
+    expect((await send(form)).status).toBe(503);
+    expect(bucket.putCount).toBe(0);
+    expect(sqlite.prepare("SELECT count(*) AS n FROM drive_file_ledger").get()).toEqual({ n: 0 });
+    expect(sqlite.prepare("SELECT count(*) AS n FROM ingestion_jobs").get()).toEqual({ n: 0 });
+  });
+});
+
+describe("P2 Drive dashboard", () => {
+  it("shares the draft count without writing the pause key or exposing config to a bridge token", async () => {
+    const { env, adminToken, bridgeToken, sqlite } = await createTestHarness();
+    await ensureDriveAutomationTables(env.DB);
+    const store = new MemoryKV();
+    env.ANALYTICS_KV = store as unknown as KVNamespace;
+    const call = (token: string, bots = true) => driveConfigGet({ env, request: new Request(
+      "https://example.test/api/admin/ingestion/drive-config" + (bots ? "?include_bots=1" : ""),
+      { headers: { Authorization: "Bearer " + token } }
+    ) } as never);
+    expect((await call(bridgeToken)).status).toBe(401);
+    const prepare = vi.spyOn(env.DB, "prepare");
+    const data = await (await call(adminToken)).json() as any;
+    expect(data.success).toBe(true);
+    expect(data.bot_status.bots.length).toBeGreaterThan(0);
+    expect(data.pending_drafts_for_ai).toBe(data.bot_status.drafts_awaiting_ai);
+    expect(prepare.mock.calls.filter(([q]) => q.includes("COUNT(DISTINCT m.id)"))).toHaveLength(1);
+    expect(store.store.size).toBe(0);
+    expect(await (await call(adminToken, false)).json()).not.toHaveProperty("bot_status");
+    sqlite.close();
   });
 });

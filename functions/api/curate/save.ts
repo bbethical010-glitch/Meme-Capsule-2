@@ -167,7 +167,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
     // 2. Trigger automatic consensus evaluation & state transition
     const consensusRes = await applyConsensus(env, memeId);
-    await invalidateCorpusCaches(env);
+    if (!consensusRes.settled) await invalidateCorpusCaches(env, { privateOnly: true });
 
     return json({
       success: true,
