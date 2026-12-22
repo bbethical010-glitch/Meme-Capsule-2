@@ -391,12 +391,12 @@ export async function intakeMeme(
     };
   }
 
-  // A report purge commits D1 first. Never re-import the object during cleanup
+  // A purge commits D1 first. Never re-import the object during cleanup
   // or after a storage failure, including legacy rows with no content hash.
   if (options.source === "r2_sync") {
     const pending = await env.DB.prepare(`
       SELECT 1 FROM meme_purge_log
-      WHERE storage_path = ? AND actor = 'moderation_report' AND r2_deleted = 0 LIMIT 1
+      WHERE storage_path = ? AND r2_deleted = 0 LIMIT 1
     `).bind(cleanPath).first();
     if (pending) return { ok: false, rejectReason: "moderation_cleanup_pending" };
   }
@@ -570,7 +570,7 @@ export async function intakeMeme(
   );
 
   await env.DB.batch(stmts);
-  await invalidateCorpusCaches(env);
+  await invalidateCorpusCaches(env, { privateOnly: true });
 
   return {
     ok: true,

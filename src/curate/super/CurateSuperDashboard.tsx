@@ -56,20 +56,23 @@ export default function CurateSuperDashboard({
   const [bulkNotice, setBulkNotice] = useState<string>("");
   const bulkStopRef = useRef<boolean>(false);
 
+  const latestLoad = useRef(0);
   const loadData = useCallback(async (forceFresh = false) => {
+    const loadId = ++latestLoad.current;
     setLoading(true);
     try {
       const summaryPromise = fetchSuperSummary(forceFresh)
         .then((sumRes) => {
-          setSummary(sumRes);
+          if (loadId === latestLoad.current) setSummary(sumRes);
         })
         .catch((err) => {
           console.error("Error fetching super summary:", err);
         });
 
       const effectiveSort = CONSENSUS_FILTER_VALUES.has(filter) ? sortOrder : "";
-      const memesPromise = fetchSuperMemes(filter, page, 20, search, effectiveSort)
+      const memesPromise = fetchSuperMemes(filter, page, 20, search, effectiveSort, forceFresh)
         .then((memesRes) => {
+          if (loadId !== latestLoad.current) return;
           setMemes(memesRes?.memes || []);
           if (memesRes?.human_judges_roster) {
             setHumanJudgesRoster(memesRes.human_judges_roster);
@@ -82,17 +85,18 @@ export default function CurateSuperDashboard({
         });
 
       await Promise.allSettled([summaryPromise, memesPromise]);
-      setLastRefreshed(new Date().toLocaleTimeString());
+      if (loadId === latestLoad.current) setLastRefreshed(new Date().toLocaleTimeString());
     } catch (err) {
       console.error("Error loading superadmin dashboard:", err);
     } finally {
-      setLoading(false);
+      if (loadId === latestLoad.current) setLoading(false);
     }
   }, [filter, page, search, sortOrder]);
 
   useEffect(() => {
-    loadData(false);
-  }, [loadData]);
+    const timer = window.setTimeout(() => void loadData(false), search ? 300 : 0);
+    return () => { window.clearTimeout(timer); latestLoad.current++; };
+  }, [loadData, search]);
 
   // Intercept Ctrl+R / Cmd+R to silently refresh dashboard data without full page reload
   useEffect(() => {
@@ -387,24 +391,7 @@ export default function CurateSuperDashboard({
             {summary?.integrity?.ok ? "✓ INTACT" : "⚠ INTEGRITY DRIFT"}
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              window.location.hash = "#/curate/analytics";
-              window.dispatchEvent(new PopStateEvent("popstate"));
-            }}
-            style={{
-              background: "#f4c300",
-              color: "#111111",
-              border: "1px solid #f4c300",
-              padding: "6px 14px",
-              fontFamily: "Anton",
-              fontSize: "12px",
-              cursor: "pointer"
-            }}
-          >
-            📊 AI ANALYTICS
-          </button>
+
 
           <button
             type="button"

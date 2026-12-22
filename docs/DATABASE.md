@@ -1,8 +1,133 @@
 # Database and Storage Plan
 
+## Current analytics retirement candidate
+
+[Runtime behaviour and cutover](ANALYTICS_RETIREMENT.md) supersede the older analytics release instructions. The carousel fix needs 039's existing indexes. No migration or data wipe is required for this follow-up. Preserve the history tables and privacy deletion audit. Arrange expiry of retained records before clearing the old schedule. The combined backend safety changes still require 041 and 042.
+
+## Cleanup and history migrations 041 and 042
+
+**Local release candidate only.** The original P2 dashboard work needs no migration. The follow-up purge fixes require [041](../d1/migrations/041_cleanup_guards.sql) and [042](../d1/migrations/042_force_history.sql). From a verified 038 installation, check 039 and 040 first and apply only missing steps, in order. Do not replay historical setup scripts. These changes require no APK update.
+
+### Before the migration
+
+1. Verify the actual target, account and remaining daily budget. Use isolated staging first. Take a tested restore point and preserve the original audit export securely. Stop ingestion, moderation, cleanup, cron and direct bucket writers during the cutover. Reconcile open leases with existing receipts.
+2. Compare the live schema to 011, 021, 029 and 036. Stop on drift. Verify the exact 13 columns and keys of the 011 table, unique event IDs, the NOT NULL constraint on `android_live_presence.window_events`, and all cleanup job fields. Inspect dependent views, foreign keys and triggers before renaming anything. Review any nonstandard dependencies with their owners.
+3. Ensure Pages and the curation Worker share DB, bucket, canonical HTTPS `R2_PUBLIC_URL` and the intended KV namespace. Check the actual published URL against the stored key for representative media. Ambiguous mappings stop cleanup. Use immutable, unique keys, a single canonical public origin and no out-of-band overwrites. D1 cannot prevent a direct R2 replacement between the final version check and deletion.
+
+```sql
+PRAGMA table_info(meme_force_removals);
+PRAGMA foreign_key_list(meme_force_removals);
+PRAGMA table_info(meme_purge_log);
+PRAGMA table_info(moderation_jobs);
+PRAGMA table_info(memes);
+PRAGMA table_info(android_live_presence);
+PRAGMA index_list(android_analytics_events);
+SELECT name, type, sql FROM sqlite_schema WHERE sql LIKE '%meme_force_removals%';
+SELECT status, count(*) FROM moderation_jobs GROUP BY status;
+SELECT count(*) AS historical_rows FROM meme_force_removals;
+```
+
+### Ordered cutover
+
+Run each file separately on the confirmed target only at an authorized release. For a disposable local rehearsal with all prerequisites already present, use the following commands.
+
+```sh
+npx wrangler d1 execute meme-capsule-db --local --file=d1/migrations/041_cleanup_guards.sql
+npx wrangler d1 execute meme-capsule-db --local --file=d1/migrations/042_force_history.sql
+```
+
+041 adds a partial index for pending paths, prevents reclaiming a path or canonical URL during cleanup, and guards legacy evidence. **042 runs once.** It renames the original FK-backed table to `meme_force_removals_legacy`, freezes it and copies all 13 fields to a new indexed table under the original name. The new history survives parent deletion and system actors. Identity and attribution are protected. A cleanup acknowledgement updates storage status. Budget for the copy and index writes. If the legacy name already exists, inspect the migration state before proceeding. Never rerun 042 blindly.
+
+```sql
+-- Before writers resume, both differences must be zero.
+SELECT count(*) AS missing FROM (
+  SELECT * FROM meme_force_removals_legacy EXCEPT SELECT * FROM meme_force_removals
+);
+SELECT count(*) AS additional FROM (
+  SELECT * FROM meme_force_removals EXCEPT SELECT * FROM meme_force_removals_legacy
+);
+SELECT name, tbl_name FROM sqlite_schema WHERE type='trigger'
+  AND (name GLOB 'cleanup_guard_*' OR name GLOB 'legacy_force_*'
+       OR name GLOB 'force_history_*' OR name GLOB 'force_receipt_*');
+PRAGMA foreign_key_check;
+PRAGMA integrity_check;
+```
+
+Expect 12 named guards, no foreign-key errors and integrity OK. Verify a restore race, an ignored upload and a changed-timestamp carousel on staging. Release matching Pages, curation, Worker retirement and any pending Drive changes together. Monitor `moderation_jobs` by status, real D1 counters, R2 operations and CPU. The hourly Worker retries up to three due media jobs per pass. Unavailable storage backs off. Changed versions, shared keys and repeated failures need review. Inspect blocked jobs and expired excluded rows with evidence using read-only queries.
+
+```sql
+SELECT j.purge_id, j.status, j.attempts, j.last_error, p.actor, p.meme_id
+FROM moderation_jobs j JOIN meme_purge_log p ON p.id=j.purge_id
+WHERE j.status <> 'completed' ORDER BY j.next_attempt_at LIMIT 50;
+SELECT m.id FROM memes m JOIN meme_force_removals f ON f.meme_id=m.id
+WHERE m.corpus_status='excluded' AND julianday(m.purge_at)<=julianday('now') LIMIT 50;
+```
+
+**Rollback.** Before 042 only, [rollback-041](../scripts/rollback-041.sql) removes its guards after writers stop and jobs drain. After 042 keep both histories and all guards. Disable destructive paths if a rollout fails. Use the verified pre-cutover restore point only while writers remain stopped and no new history exists. Once writes resume, reconcile new receipts, history and object state before a forward repair. Never drop a history table or enable the old storage-first writer as a shortcut. Restoring D1 cannot recover deleted R2 bytes.
+
+## P2 release checks
+
+The original P2 dashboard adds no migration, binding, column or schedule. If upgrading from 038, follow [039](#migration-039-and-p0-release-checks) and [040](#migration-040-and-p1-release-checks) in order. Skip verified migrations.
+
+1. Confirm the target and schema on isolated staging. Verify Android event, summary, presence and minute tables from 015–021, the unique `ingestion_jobs.meme_id` from 025, the unique final decision per meme and corpus state from 029. Check shared KV bindings and the P1 indexes.
+2. Stage the Pages UI and Functions together. Include pending Drive and curation updates. Check status, privacy deletion, category review and affected caches. Follow the [Worker retirement plan](ANALYTICS_RETIREMENT.md).
+3. Record D1 counters, KV usage, Worker requests and CPU. The [previous dashboard fixture](CLOUDFLARE_RESOURCE_AUDIT.md#12-backend-p2) documents historical costs.
+
+## Migration 040 and P1 release checks
+
+[040_backend_usage_indexes.sql](../d1/migrations/040_backend_usage_indexes.sql) changes indexes only. It adds time indexes on `meme_state_log(at)` and `meme_purge_log(purged_at)`. It retires the four timestamp composites from migration 017. It keeps the single event timestamp, unique event ID, user hash, event name, platform/version, consent version and receipt indexes. No APK change, new column, event truncation or retention change is required.
+
+1. Verify the target and backup before release. Confirm database ID ending in `6d09`, account, quota headroom, restore point, and the shared KV namespace. Verify migrations through 038 and [039](#migration-039-and-p0-release-checks) first. If 039 is already applied, only 040 is new for P1. Use an isolated staging target before production.
+2. Inspect the actual schema with these read-only checks. Compare the four index definitions with 017 before removing them. Confirm the other seven existing indexes and review any external SQL using explicit index hints. Stop for unexpected schema differences.
+
+```sql
+PRAGMA table_info(android_analytics_events);
+PRAGMA table_info(android_live_presence);
+PRAGMA table_info(meme_state_log);
+PRAGMA table_info(meme_purge_log);
+PRAGMA table_info(memes);
+PRAGMA table_info(meme_curation);
+PRAGMA index_list(android_analytics_events);
+SELECT name, sql FROM sqlite_schema WHERE type='index'
+  AND tbl_name IN ('android_analytics_events','meme_state_log','meme_purge_log');
+```
+
+3. Apply the following only at the authorized release. Budget for log index construction. The local checks used disposable databases.
+
+```sh
+npx wrangler d1 execute meme-capsule-db --remote --file=d1/migrations/040_backend_usage_indexes.sql
+```
+
+4. Repeat the index checks. Compare representative date ranges, dashboard filters, deletion by user and expiry plans with staging counters. Existing indexes from outside this repository may change the count. Check definitions by name.
+5. Release Pages and the curation Worker together. Update the standalone Drive Worker if used. Curation and Drive now use the existing Pages `ANALYTICS_KV` namespace. Preserve the hourly curation schedule, retired Drive cron, tokens, R2 bindings and verified public URL. Test a pending vote, activation, report hold and restoration against warm caches. Watch `corpus_maintenance_runs.summary_json` for errors and `deferred`, which counts unattempted items in the fetched windows. Confirm subsequent runs drain them. Compare read/write rates, KV failures and dashboard latency through a representative day.
+6. For rollback, restore the previous app and Worker versions with their original bindings. [scripts/rollback-040.sql](../scripts/rollback-040.sql) recreates the four composites and removes the two log indexes. Verify storage and writes before rebuilding large indexes. Older code can run with 040 during rollback. Leave 039 in place for P0. Recheck the same plans and avoid reapplying historical migrations wholesale.
+
+## Migration 039 and P0 release checks
+
+[039_drive_lookup_indexes.sql](../d1/migrations/039_drive_lookup_indexes.sql) is the only new migration for this release. It adds four Drive indexes on existing fields. It uses case-insensitive prefixes for source links and job filenames, a partial lowercase checksum index for uploaded and relocated ledger entries, and a partial expression index for UTC timestamps. Exact matches, slide checks and the final byte and purge checks remain in place. P0 leaves all Android indexes in place. P1 retires four in 040.
+
+### Before deployment
+
+1. Confirm the account, plan and D1 database ID for Pages and both Workers. The local bindings end in `6d09`. Check the schema and available space first. The following command only inspects the target.
+
+```sh
+npx wrangler d1 execute meme-capsule-db --remote --command="PRAGMA table_info(memes); PRAGMA table_info(ingestion_jobs); PRAGMA table_info(drive_file_ledger); PRAGMA index_list(android_analytics_events); PRAGMA index_list(android_analytics_daily_summary); PRAGMA index_list(meme_daily_stats);"
+```
+
+2. Verify `memes.source_link`, `ingestion_jobs.original_filename`, `drive_file_ledger.md5_checksum` and `drive_file_ledger.status`. Confirm the event timestamp index and summary keys from migrations 002, 015, 020 and 021. Check the owner-approved staging database first. At release, run the following against the confirmed target, with allowance for index construction.
+
+```sh
+npx wrangler d1 execute meme-capsule-db --remote --file=d1/migrations/039_drive_lookup_indexes.sql
+npx wrangler d1 execute meme-capsule-db --remote --command="SELECT name, sql FROM sqlite_schema WHERE name IN ('idx_drive_source_prefix','idx_drive_filename_prefix','idx_drive_uploaded_md5','idx_drive_source_timestamp');"
+```
+
+3. Verify all four definitions and check the prefix plans with representative bindings. Deploy Pages and verify the retired upload paths. Update the standalone Drive Worker if used, retaining its existing schedule and pause settings. No APK or Apps Script update is needed.
+4. On staging, replay a known duplicate, a new file and a timestamp-only collision. Check the final byte decision before moving a file. Test changed-timestamp carousels with more than ten slides. Monitor row metrics, queue errors, cache freshness and worker health over a full UTC day.
+5. If totals diverge or the bridge fails, restore the prior Pages and Worker versions. The additive indexes are compatible with earlier code. Avoid a destructive schema rollback.
+
 ## Current Storage
 
-The project uses Cloudflare R2 + D1 as its production edge database and storage layer. The repository includes additive migrations through `038` (`000_complete_setup.sql` through `038_report_queue.sql`), covering the 5-state corpus restructure (`029`), single-AI-Judge transition (`027`), Android analytics (`015`–`021`), notification schedules/rotations (`021`–`024`, `026`, `030`), durable bulk-ingestion state (`025`, `028`), autonomous Drive pipeline config/ledger/bot schedules (`031`–`033`), and covering/partial query optimization indexes (`034`); verify live schema (`PRAGMA table_info(<table>)`) or apply pending migrations before deploying code that reads new columns.
+The project uses Cloudflare R2 + D1 as its production edge database and storage layer. The repository includes migrations through `040` (`000_complete_setup.sql` through `040_backend_usage_indexes.sql`), covering the 5-state corpus restructure (`029`), single-AI-Judge transition (`027`), Android analytics (`015`–`021`), notification schedules/rotations (`021`–`024`, `026`, `030`), durable bulk-ingestion state (`025`, `028`), autonomous Drive pipeline config/ledger/bot schedules (`031`–`033`), and covering/partial query optimization indexes (`034`, `039`, `040`). Verify live schema (`PRAGMA table_info(<table>)`) or apply pending migrations before deploying code that reads new columns.
 
 Current storage layers:
 
@@ -14,7 +139,7 @@ Current storage layers:
 - `functions/api/admin/upload.ts`: admin upload API for sending files to Cloudflare R2.
 - `functions/api/admin/ingestion/`: authenticated batch creation, image upload,
   advisory processing, retry, and status APIs for durable bulk intake.
-- Legacy Admin analytics tables and endpoints remain backend-compatible after the Phase 3 Admin Analytics UI retirement; Android telemetry tables, notification tables, and their workers are not removed by that UI change.
+- Existing analytics tables remain available for privacy handling and historical retention. Application analytics collection and reporting are retired in this candidate.
 
 Local admin changes sync to the public app only in the same browser. This is useful for review, but it is not global production sync.
 
@@ -117,7 +242,7 @@ Created in Migration 011 (`011_force_removals.sql`) to provide an immutable audi
 - `removed_at`: ISO timestamp when removal was executed.
 - `r2_deleted_at`: ISO timestamp when R2 deletion was confirmed.
 
-### Android Analytics Table: `android_analytics_events`
+### Historical Android Analytics Table: `android_analytics_events`
 Migration 015 stores consented, anonymized Android telemetry separately from
 the legacy `meme_events` contract:
 - unique `event_id` for retry-safe ingestion
@@ -126,16 +251,7 @@ the legacy `meme_events` contract:
 - optional country, meme, category, source, screen, and bounded properties JSON
 - `consent_status` constrained to `granted`
 
-Dashboard reads aggregate this table and never expose raw event payloads or
-user hashes.
-
-Ingestion rate-limit and operational counters are stored separately in the
-`ANALYTICS_KV` namespace with expiring keys. These counters do not contain raw
-events, user hashes, client IP addresses, or app tokens.
-
-The scheduled analytics worker deletes expired raw Android events in bounded
-batches. The default retention is 90 days; `ANALYTICS_RAW_RETENTION_DAYS` may
-configure a value from 1 through 365 days.
+The retired Worker previously applied a 90-day default raw retention window, configurable from 1 through 365 days. Preserve the configured expiry policy during cutover. The application no longer adds events to this table.
 
 Migration 017 adds composite indexes on Android event time with platform,
 event name, category, and session to keep Phase 3 dashboard queries
@@ -411,7 +527,7 @@ Human Layer 0 curation is a three-judge majority workflow. Judges 1-3 (identifie
 
 - Fewer than three human votes: retain only the per-judge vote. Do not write `meme_curation_final` or finalize `memes` during individual judging (`2:0` Keep leads become eligible for explicit SuperAdmin Hold-to-Resolve `bulk-resolve` OR automated promotion by `curationMaintenance.ts` once >= 7 days old without a 3rd vote; `0:2` Exclude and `1:1` splits always continue waiting for Judge 3 / SuperAdmin arbitration).
 - 3:0 or 2:1 keep: write `meme_curation_final` as `keep`, set `memes.curation_status='keep'`, `corpus_status='active'`, `status='active'`, `is_active=1`, and mirror resolved `topics`, `tone`, `humour_mechanisms`, `tags=JSON.stringify(topics)`, plus `category=topics[0]` onto `memes`.
-- 3:0 or 2:1 excluded: unanimous `3:0` exclude triggers `purgeMeme()` (removing R2 object + cascading D1 rows + immutable `meme_purge_log` / `meme_force_removals`); `2:1` exclude moves to `corpus_status='excluded'` (`curation_status='excluded'`) and deletes any stale `meme_curation_final` row.
+- 3:0 or 2:1 excluded: unanimous `3:0` exclude triggers `purgeMeme()` (committing a purge receipt and child deletes before version-checked R2 cleanup. Manual force removals also write judge history); `2:1` exclude moves to `corpus_status='excluded'` (`curation_status='excluded'`) and deletes any stale `meme_curation_final` row.
 - Duplicate: `2:1` or `3:0` duplicate sets `memes.curation_status='duplicate'`, `duplicate_of`, and transitions to `corpus_status='excluded'` when the targets agree (`D >= 2` with a unanimous target or majority pair). Differing `duplicate_of` targets route to `conflict` arbitration.
 - Review later: legacy v1 secondary outcome when explicitly stored.
 - 1:1:1 Layer 0 splits and unresolved duplicate targets transition to `corpus_status='conflict'` without a final row and surface in the SuperAdmin arbitration queue (`/api/curate/super/*`). Editing an individual judge vote (`POST /api/curate/super/resolve` `action='edit_vote'`) works across `archive`, `conflict`, and `excluded` and re-runs `applyConsensus()` (including re-evaluating `conflict` memes). SuperAdmin `POST /api/admin/corpus/migrate-legacy` (`runLegacyDataMigration()`) safely reconciles legacy `meme_curation_final` contradictions (`active` missing `'keep'` or non-`active` holding stale ledger rows).
@@ -445,10 +561,7 @@ Recommended use:
 5. Keep the Drive link as an audit/source reference, not the primary public delivery URL.
 
 Google Drive is convenient for collecting content, but R2 is better for serving content to users.
-## Migration 021: live Android analytics
+## Migration 021 · historical LIVE schema
 
 Migration 021 adds the receive-time index plus `android_live_minute`,
-`android_live_hourly`, `android_live_presence`, and `android_pipeline_health`. Minute
-rollups retain 48 hours, hourly rollups retain 35 days, presence retains 48 hours after
-last seen, and health rows are operational metadata. Only presence contains a user hash;
-deletion removes it through the existing verified-deletion endpoint.
+`android_live_hourly`, `android_live_presence`, and `android_pipeline_health`. The prior Worker expired minute rollups after 48 hours, hourly rollups after 35 days and presence after 48 hours. Removing the Worker requires a separate expiry process. Health rows hold operational metadata. Among those four tables only presence contains a user hash. Verified deletion removes that presence record.

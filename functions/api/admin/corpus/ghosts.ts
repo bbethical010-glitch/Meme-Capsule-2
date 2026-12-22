@@ -1,6 +1,5 @@
 import type { PagesFunction } from "../../../_shared/pages";
 import { json, requireAdmin, type Env } from "../../../_shared/d1r2";
-import { hardRemoveMeme } from "../../../_shared/forceRemove";
 
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const adminError = requireAdmin(request, env);
@@ -24,7 +23,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   if (dryRun) {
     return json({
       dry_run: true,
-      candidate_count: ids.length,
+      candidate_count: 0,
+      protected_count: ids.length,
       samples: (candidates.results || []).slice(0, 20),
     });
   }
@@ -33,15 +33,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return json({ error: "confirm_legacy_force_removals is required." }, { status: 400 });
   }
 
-  let purged = 0;
-  for (const id of ids.slice(0, 50)) {
-    await hardRemoveMeme(env, id, "Legacy force-removal ghost cleanup", "superadmin", "SuperAdmin");
-    purged++;
-  }
-
   return json({
-    dry_run: false,
-    purged,
-    remaining: Math.max(0, ids.length - purged),
-  });
+    dry_run: false, purged: 0, remaining: ids.length, protected_count: ids.length,
+    ...(ids.length ? { error: "Protected judge evidence. Legacy force-removal rows cannot be purged." } : {})
+  }, { status: ids.length ? 409 : 200 });
 };

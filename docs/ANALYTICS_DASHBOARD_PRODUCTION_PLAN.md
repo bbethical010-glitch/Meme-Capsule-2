@@ -1,5 +1,7 @@
 # Production Analytics Dashboard Plan
 
+> Historical reference. The current local release retires app analytics. Follow the [retirement guide](ANALYTICS_RETIREMENT.md) before any release.
+
 ## 1. Objective
 
 Build a secure, admin-only analytics cockpit for Meme Capsule that gives internal teams visibility into app engagement, retention, content performance, AI recommendations, funnel health, and curation effectiveness. The dashboard must support both existing internal curation workflows and future Android app telemetry integration without exposing private user data.

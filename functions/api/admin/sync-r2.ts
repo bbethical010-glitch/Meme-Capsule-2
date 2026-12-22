@@ -3,7 +3,7 @@ import { json, requireAdmin, type Env } from "../../_shared/d1r2";
 import { validateSession } from "../../_shared/catAuth";
 import { ensureCurationTables } from "../../_shared/curateDb";
 import { intakeMeme, verifyObject } from "../../_shared/intake";
-import { invalidateCorpusCaches } from "../../_shared/corpusCache";
+import { invalidateCorpusCaches, withCorpusInvalidationBatch } from "../../_shared/corpusCache";
 
 const R2_LIST_LIMIT = 500;
 const MAX_INTAKE_PER_CALL = 6;
@@ -124,7 +124,7 @@ async function loadKnownPathsForKeys(
   }
 }
 
-export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
+export const onRequestPost: PagesFunction<Env> = ({ request, env: bindings }) => withCorpusInvalidationBatch(bindings, async env => {
   const adminError = requireAdmin(request, env);
   if (adminError) {
     const sessionUser = await validateSession(request, env);
@@ -306,10 +306,6 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       }
 
       lastProcessedKey = obj.key;
-    }
-
-    if (added > 0) {
-      await invalidateCorpusCaches(env);
     }
 
     const r2HasMore = stoppedEarly || listed.truncated;
@@ -526,7 +522,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const unverifiedRemaining = Number(remainingRes?.cnt || 0);
 
   if (draftsVerified > 0 || draftsFailed > 0) {
-    await invalidateCorpusCaches(env);
+    await invalidateCorpusCaches(env, { privateOnly: true });
   }
 
   return json({
@@ -548,4 +544,4 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     next_start_after: null,
     duration_ms: Date.now() - startedAt
   });
-};
+});

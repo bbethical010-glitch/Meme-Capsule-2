@@ -35,14 +35,17 @@ Meme Capsule operates across three decoupled codebases:
 
 - [`STATE.md`](./STATE.md) — Current implementation snapshot, active production status, and live endpoints.
 - [`AGENT_RULES.md`](./AGENT_RULES.md) — Mandatory operating guidelines, protected areas, and testing protocols.
-- [`CLOUDFLARE_RESOURCE_AUDIT.md`](./CLOUDFLARE_RESOURCE_AUDIT.md) — Authoritative Cloudflare Free-Tier baseline & measured per-workflow resource audit (`v1.2.0`).
+- [`CLOUDFLARE_RESOURCE_AUDIT.md`](./CLOUDFLARE_RESOURCE_AUDIT.md) — Authoritative Cloudflare Free-Tier baseline & measured per-workflow resource audit (`v1.2.10`).
 - [`OPTIMIZATION_PROPOSALS.md`](./OPTIMIZATION_PROPOSALS.md) — Implementation status & preservation record for `OPT-01`..`OPT-09` (`v1.1.0`).
 - [`MEME_CAPSULE_KNOWLEDGE.md`](./MEME_CAPSULE_KNOWLEDGE.md) — Master product & technical specification, core product FAQs, and multi-codebase architecture.
 - [`PRIVACY_COOKIES_AND_DATA_FLOWS.md`](./PRIVACY_COOKIES_AND_DATA_FLOWS.md) — Exhaustive audit of website cookies, Formspree contact form, GA4 telemetry, AdMob integration, and Google Play Data Safety declarations.
-- [`DATABASE.md`](./DATABASE.md) — Cloudflare D1 SQLite database schemas, additive migrations (`000` through `038`), 5-state corpus rules, and R2 media bucket architecture.
+- [`DATABASE.md`](./DATABASE.md) — Cloudflare D1 SQLite database schemas, migrations (`000` through `042` locally), 5-state corpus rules, and R2 media bucket architecture.
+- [Post-retirement release audit](BACKEND_POST_ANALYTICS_AUDIT.md) — hold deployment pending four fixes, retention checks and staging.
+- [Six backend fixes and test results](BACKEND_P0_P1_P2_PREDEPLOYMENT_AUDIT.md) and [041–042 rollout instructions](DATABASE.md#cleanup-and-history-migrations-041-and-042). Verify on staging before deployment.
+- [Full capacity comparison](D1-Capacity-Comparison.md) preserves the original projections, including P1 assumptions. See [P0 migration and release checks](DATABASE.md#migration-039-and-p0-release-checks), [P1 release checks](DATABASE.md#migration-040-and-p1-release-checks) and [P2 dashboard checks](DATABASE.md#p2-release-checks) for the actual scope.
 - [`majority-consensus-curation-walkthrough.md`](./majority-consensus-curation-walkthrough.md) — detailed walkthrough of the three-judge consensus implementation, architecture diagrams, changed-file inventory, and acceptance evidence.
 - [`PROJECT_STRUCTURE.md`](./PROJECT_STRUCTURE.md) — Detailed directory mapping, route mappings, and component hierarchy.
-- [`README_ANALYTICS.md`](./README_ANALYTICS.md) — Analytics tracking SDK, ingestion API, and worker aggregation pipeline.
+- [Analytics retirement and Drive rollout](ANALYTICS_RETIREMENT.md) — current local candidate. Application analytics designs below are historical.
 - [`ANALYTICS_PRODUCTION_IMPLEMENTATION_PLAN.md`](./ANALYTICS_PRODUCTION_IMPLEMENTATION_PLAN.md) — Phased path from the current analytics foundation to Android integration and production release.
 - [`report.md`](./report.md) — Google Lighthouse audit analysis, Core Web Vitals, accessibility, and backend caching remediation report.
 - [`REPORTS_PREDEPLOYMENT_AUDIT.md`](./REPORTS_PREDEPLOYMENT_AUDIT.md) — Four locally verified fixes, six-phase test results and remaining rollout checks.
@@ -64,7 +67,7 @@ Meme Capsule operates across three decoupled codebases:
   - Permanent Force Remove hotkeys (`Shift+Delete` instant purge, `Shift+X` modal with reason) purging D1 metadata, R2 objects, and logging to `meme_force_removals`.
   - Multi-topic taxonomy tagging, tone labeling, and humour mechanism tagging.
   - Superadmin resolution dashboard for arbitrating conflicting judge votes.
-  - Static analytics preview at `#/curate/analytics` for design review; it uses mock data and is not a production analytics surface.
+  - Former analytics bookmarks open the curator application.
 - **AI Pre-Judge Assisted Loop (`/ai-judge`)**:
   - LLM-assisted batch evaluation of unreviewed memes.
   - Automatic confidence-scored recommendation generation for human approval.
@@ -78,8 +81,9 @@ Meme Capsule operates across three decoupled codebases:
   - Push Notifications control room with FCM composer, live Android preview, device stats, target selection, confirmation, and dispatch logs.
   - Scheduled Drops panel with reusable message templates and recurring timezone-aware delivery schedules.
   - Permanent JSON/CSV/TXT content-library upload with random message selection, file-level delete controls, and in-use schedule protection. Catalog TXT files may use section headings, numbered entries, and two lines per entry.
-- The retired Admin Analytics and legacy Admin AI Categorisation views are no longer mounted in `/admin`. Their backend endpoints remain available for retained workers, external producers, or compatibility until separately deprecated.
+- App event dashboards and aggregation are retired in this candidate. The category-review console and privacy operations remain available.
 - **Moderation Dashboard (`/reports`)**:
+  - [How reports work in Meme Capsule](./REPORTS_QUICK_GUIDE.md) covers reporting in the app, reviewing cases, choosing an action, privacy and troubleshooting.
   - Token-protected review interface for user-reported content.
   - [Destructive review](DATABASE.md#destructive-report-review) checks the selected R2 version and preserves judge evidence. Verify the public base in both Pages and the maintenance Worker.
   - The desk previews catalog media only. **Permanently Remove** and **Blacklist + Remove** purge the meme and retain the reports. **Mark NSFW** keeps the meme and excludes it from default public delivery.
@@ -93,7 +97,7 @@ Meme Capsule operates across three decoupled codebases:
   - `GET /api/random-meme` & `GET /api/daily-meme` (dual-source delivery with fallback).
   - `POST /api/events` (telemetry queue flusher).
   - `POST /api/report` (user safety reporting).
-  - Retained legacy Admin analytics endpoints (`/api/admin/analytics/*`) without an Admin UI tab.
+  - Legacy Admin analytics URLs return HTTP 410.
   - `POST /api/admin/notifications/send` and `GET /api/admin/notifications/stats` (protected FCM HTTP v1 dispatch and device metrics).
 
 ## Admin Dashboard

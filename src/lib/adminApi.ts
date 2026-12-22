@@ -484,6 +484,7 @@ export interface DriveAutomationConfigData {
 }
 
 export interface DriveConfigOverviewResponse {
+  bot_status?: BotStatusOverviewResponse;
   success: boolean;
   config: DriveAutomationConfigData;
   ledger_stats: {
@@ -546,8 +547,9 @@ export interface AdminNotificationItem {
   details_json: string | null;
 }
 
-export const getDriveAutomationOverview = async (adminToken: string) => {
-  const response = await fetch("/api/admin/ingestion/drive-config", {
+export const getDriveAutomationOverview = async (adminToken: string, signal?: AbortSignal) => {
+  const response = await fetch("/api/admin/ingestion/drive-config?include_bots=1", {
+    signal,
     headers: ingestionHeaders(adminToken),
     cache: "no-store"
   });

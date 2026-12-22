@@ -17,7 +17,7 @@ function fixture(t, action) {
   sql.exec(read("d1/schema.sql"));
   sql.exec("CREATE TABLE cat_users(id TEXT PRIMARY KEY)");
   sql.exec(read("d1/migrations/011_force_removals.sql"));
-  for (const name of ["035_report_moderation", "036_report_integrity", "037_report_ingestion", "038_report_queue"]) {
+  for (const name of ["035_report_moderation", "036_report_integrity", "037_report_ingestion", "038_report_queue", "041_cleanup_guards", "042_force_history"]) {
     sql.exec(read("d1/migrations/" + name + ".sql"));
   }
   // Minimal unrelated dependencies for reproducing decisions. Check deployed

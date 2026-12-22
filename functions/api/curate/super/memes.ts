@@ -5,6 +5,7 @@
  * AI Judge advisory decision, consensus tallies, and consensus-bucket filters.
  */
 
+import { cachedPageCount } from "../../../_shared/corpusCache";
 import type { PagesFunction } from "../../../_shared/pages";
 import { json, type Env } from "../../../_shared/d1r2";
 import { validateSession } from "../../../_shared/catAuth";
@@ -159,16 +160,13 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
       `
       : "";
 
-    let baseQuery = `
-      FROM memes m
-      LEFT JOIN meme_curation_final f ON m.id = f.meme_id
-      ${voteJoinSql}
+    let conditions = `
       WHERE NOT EXISTS (SELECT 1 FROM meme_force_removals r WHERE r.meme_id = m.id)
     `;
     const params: (string | number)[] = useVoteJoin ? [...allDesignatedIds] : [];
 
     if (search) {
-      baseQuery += " AND (m.id LIKE ? OR m.title LIKE ?)";
+      conditions += " AND (m.id LIKE ? OR m.title LIKE ?)";
       params.push(`%${search}%`, `%${search}%`);
     }
 
@@ -179,7 +177,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     if (["draft", "archive", "active", "conflict", "conflicts", "excluded"].includes(filter)) {
       const targetState = filter === "conflicts" ? "conflict" : filter;
       if (hasCol) {
-        baseQuery += ` AND (m.corpus_status = ? OR (m.corpus_status IS NULL AND CASE 
+        conditions += ` AND (m.corpus_status = ? OR (m.corpus_status IS NULL AND CASE
           WHEN m.is_active = 1 AND m.status = 'active' THEN 'active'
           WHEN m.curation_status = 'excluded' THEN 'excluded'
           WHEN m.status = 'archived' THEN 'archive'
@@ -189,67 +187,72 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
         params.push(targetState, targetState);
       } else {
         if (targetState === "active") {
-          baseQuery += " AND m.is_active = 1 AND m.status = 'active'";
+          conditions += " AND m.is_active = 1 AND m.status = 'active'";
         } else if (targetState === "excluded") {
-          baseQuery += " AND m.curation_status = 'excluded'";
+          conditions += " AND m.curation_status = 'excluded'";
         } else if (targetState === "archive") {
-          baseQuery += " AND m.status = 'archived' AND (m.curation_status IS NULL OR m.curation_status != 'excluded')";
+          conditions += " AND m.status = 'archived' AND (m.curation_status IS NULL OR m.curation_status != 'excluded')";
         } else if (targetState === "draft") {
-          baseQuery += " AND m.status = 'draft'";
+          conditions += " AND m.status = 'draft'";
         } else {
-          baseQuery += " AND 1=0";
+          conditions += " AND 1=0";
         }
       }
     } else if (isConsensusSubFilter) {
-      baseQuery += ` AND ${archiveCond}`;
+      conditions += ` AND ${archiveCond}`;
       switch (filter) {
         case "has_human_votes":
-          baseQuery += " AND COALESCE(hv.human_cnt, 0) >= 1";
+          conditions += " AND COALESCE(hv.human_cnt, 0) >= 1";
           break;
         case "majority_keep":
-          baseQuery += " AND COALESCE(hv.keep_cnt, 0) >= 2";
+          conditions += " AND COALESCE(hv.keep_cnt, 0) >= 2";
           break;
         case "majority_keep_2_0":
-          baseQuery += " AND COALESCE(hv.human_cnt, 0) = 2 AND COALESCE(hv.keep_cnt, 0) = 2";
+          conditions += " AND COALESCE(hv.human_cnt, 0) = 2 AND COALESCE(hv.keep_cnt, 0) = 2";
           break;
         case "majority_exclude":
-          baseQuery += " AND COALESCE(hv.excl_cnt, 0) >= 2";
+          conditions += " AND COALESCE(hv.excl_cnt, 0) >= 2";
           break;
         case "majority_duplicate":
-          baseQuery += " AND COALESCE(hv.dup_cnt, 0) >= 2";
+          conditions += " AND COALESCE(hv.dup_cnt, 0) >= 2";
           break;
         case "tie_split":
-          baseQuery += " AND COALESCE(hv.human_cnt, 0) = 2 AND COALESCE(hv.keep_cnt, 0) < 2 AND COALESCE(hv.excl_cnt, 0) < 2 AND COALESCE(hv.dup_cnt, 0) < 2";
+          conditions += " AND COALESCE(hv.human_cnt, 0) = 2 AND COALESCE(hv.keep_cnt, 0) < 2 AND COALESCE(hv.excl_cnt, 0) < 2 AND COALESCE(hv.dup_cnt, 0) < 2";
           break;
         case "incomplete_1":
-          baseQuery += " AND COALESCE(hv.human_cnt, 0) = 1";
+          conditions += " AND COALESCE(hv.human_cnt, 0) = 1";
           break;
         case "incomplete_0":
-          baseQuery += " AND COALESCE(hv.human_cnt, 0) = 0";
+          conditions += " AND COALESCE(hv.human_cnt, 0) = 0";
           break;
         case "majority_backlog":
-          baseQuery += " AND COALESCE(hv.human_cnt, 0) >= 3";
+          conditions += " AND COALESCE(hv.human_cnt, 0) >= 3";
           break;
       }
     } else if (filter === "resolved") {
       if (hasCol) {
-        baseQuery += " AND (m.corpus_status IN ('active', 'excluded') OR (m.corpus_status IS NULL AND (m.is_active = 1 OR m.curation_status = 'excluded')))";
+        conditions += " AND (m.corpus_status IN ('active', 'excluded') OR (m.corpus_status IS NULL AND (m.is_active = 1 OR m.curation_status = 'excluded')))";
       } else {
-        baseQuery += " AND (m.is_active = 1 OR m.curation_status = 'excluded')";
+        conditions += " AND (m.is_active = 1 OR m.curation_status = 'excluded')";
       }
     } else if (filter === "unresolved") {
       if (hasCol) {
-        baseQuery += " AND m.corpus_status = 'conflict'";
+        conditions += " AND m.corpus_status = 'conflict'";
       } else {
-        baseQuery += " AND 1=0";
+        conditions += " AND 1=0";
       }
     }
 
-    // Get total count
-    const countRes = await env.DB.prepare(`
-      SELECT COUNT(*) as cnt ${baseQuery}
-    `).bind(...params).first<{ cnt: number }>();
-    const total = countRes?.cnt ?? 0;
+    // Only consensus subfilters need the vote aggregation for counting.
+    // The one-to-one final metadata join is needed on the data page only.
+    const countKey = search ? "" : JSON.stringify(["super", filter, hasCol, allDesignatedIds]);
+    const total = await cachedPageCount(env, countKey, url.searchParams.get("fresh") === "1", async () => {
+      const countParams = useVoteJoin && !isConsensusSubFilter ? params.slice(allDesignatedIds.length) : params;
+      const count = await env.DB.prepare(`
+        SELECT COUNT(*) as cnt FROM memes m ${isConsensusSubFilter ? voteJoinSql : ""} ${conditions}
+      `).bind(...countParams).first<{ cnt: number }>();
+      return count?.cnt ?? 0;
+    });
     const totalPages = Math.max(1, Math.ceil(total / perPage));
 
     const orderByClause = useVoteJoin && sortParam !== "newest" && sortParam !== "oldest"
@@ -309,7 +312,8 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
 
     const query = `
       SELECT ${selectCols}
-      ${baseQuery}
+      FROM memes m LEFT JOIN meme_curation_final f ON m.id = f.meme_id
+      ${voteJoinSql} ${conditions}
       ORDER BY ${orderByClause}
       LIMIT ? OFFSET ?
     `;

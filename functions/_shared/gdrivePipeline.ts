@@ -1,3 +1,4 @@
+import { withCorpusInvalidationBatch } from "./corpusCache";
 import type { Env } from "./d1r2";
 import { getGoogleDriveAuth } from "./googleDriveAuth";
 import { boundError, hasIngestionSchema, refreshBatchStatus, sanitizeFileName } from "./ingestion";
@@ -523,22 +524,25 @@ export async function testDriveFolderConnection(
   };
 }
 
+type DrivePulseOptions = {
+  trigger?: "cron" | "manual_admin" | "auto_runner";
+  mode?: "full" | "ingest_only" | "ai_only";
+  maxFiles?: number;
+  maxAi?: number;
+  force?: boolean;
+  lockOwner?: string;
+};
+
 /**
  * Multi-Bot Autonomous Pipeline Orchestrator (Cloudflare Free-Tier Bounded Micro-Pulses):
  * Bot 1 (driveWatcherBot) -> Bot 2 (dedupSecurityBot) -> Bot 3 (storageBatchPackerBot)
  * -> Bot 4 (driveRelocatorBot) -> Bot 5 (autoAiReviewerBot) -> Bot 6 (watchdogNotifierBot)
  */
-export async function runAutonomousDrivePulse(
-  env: Env,
-  options: {
-    trigger?: "cron" | "manual_admin" | "auto_runner";
-    mode?: "full" | "ingest_only" | "ai_only";
-    maxFiles?: number;
-    maxAi?: number;
-    force?: boolean;
-    lockOwner?: string;
-  } = {}
-): Promise<DrivePulseResult> {
+export function runAutonomousDrivePulse(env: Env, options: DrivePulseOptions = {}): Promise<DrivePulseResult> {
+  return withCorpusInvalidationBatch(env, scoped => executePulse(scoped, options));
+}
+
+async function executePulse(env: Env, options: DrivePulseOptions): Promise<DrivePulseResult> {
   const logs: DrivePulseStepLog[] = [];
   const stepLog = (bot: string, message: string, severity: "info" | "warning" | "error" = "info") => {
     logs.push({ timestamp: new Date().toISOString(), bot, severity, message });

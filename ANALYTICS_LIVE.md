@@ -1,5 +1,7 @@
 # Live analytics
 
+> Historical reference. The current local release retires app analytics. Follow the [retirement guide](docs/ANALYTICS_RETIREMENT.md) before any release.
+
 Live analytics uses additive D1 rollups (`android_live_minute`, `android_live_hourly`,
 `android_live_presence`, and `android_pipeline_health`). Raw events remain append-only and
 responses never expose hashes, sessions, tokens, IPs, or raw properties. Presence is deleted
@@ -23,4 +25,3 @@ and preserves completed daily summaries.
 five minutes; `STALE` means it is over ten minutes or the Worker is over 45 minutes old;
 `SESSION EXPIRED` means authentication returned 401. Investigate the APK queue, consent,
 token rotation, Pages route, D1 migration, and Worker cron in that order.
-

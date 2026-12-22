@@ -1,7 +1,7 @@
 /**
  * POST /api/admin/memes/hard-delete
- * 
- * Permanently deletes memes from D1 metadata and their associated files from R2.
+ *
+ * Remove metadata and report pending cleanup of associated R2 objects.
  */
 
 import type { PagesFunction } from "../../../_shared/pages";
@@ -18,17 +18,21 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       return json({ error: "An array of meme ids is required." }, { status: 400 });
     }
 
-    const ids = body.ids;
+    const ids = [...new Set(body.ids)];
+    const pending: string[] = [];
 
     for (const id of ids) {
-      await hardRemoveMeme(env, id, "Manual admin hard delete", "superadmin", "SuperAdmin");
+      const result = await hardRemoveMeme(env, id, "Manual admin hard delete", "superadmin", "SuperAdmin");
+      if (result.cleanupPending) pending.push(id);
     }
 
-    return json({ 
-      success: true, 
+    return json({
+      success: true,
       deletedCount: ids.length,
       deleted: ids,
-      message: `Successfully hard-deleted ${ids.length} meme(s).` 
+      cleanup_pending: pending.length > 0,
+      pending_ids: pending,
+      message: `Removed ${ids.length} meme(s) from the database. Storage cleanup pending for ${pending.length}.`
     });
 
   } catch (error) {

@@ -39,10 +39,12 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       .first<{ id: string }>();
     if (!meme) {
       const alreadyRemoved = await env.DB.prepare(
-        "SELECT 1 as found FROM meme_purge_log WHERE meme_id = ? LIMIT 1",
-      ).bind(memeId).first<{ found: number }>().catch(() => null);
+        "SELECT storage_path, r2_deleted FROM meme_purge_log WHERE meme_id = ? ORDER BY id DESC LIMIT 1",
+      ).bind(memeId).first<{ storage_path: string | null; r2_deleted: number }>().catch(() => null);
       if (alreadyRemoved) {
-        return json({ success: true, meme_id: memeId, already_removed: true, r2_deleted: true });
+        return json({ success: true, meme_id: memeId, already_removed: true,
+          r2_deleted: Boolean(alreadyRemoved.r2_deleted),
+          cleanup_pending: Boolean(alreadyRemoved.storage_path && !alreadyRemoved.r2_deleted) });
       }
       return json({ error: "Meme not found" }, { status: 404 });
     }
@@ -59,6 +61,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       return json({
         success: true,
         meme_id: memeId,
+        cleanup_pending: Boolean(result.cleanupPending),
         r2_deleted: result.r2_deleted > 0
       });
     } catch (dbErr) {

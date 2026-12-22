@@ -10,20 +10,11 @@ export async function hardRemoveMeme(
   reason: string,
   removedBy: string = "system-consensus",
   removedByName: string = "Consensus Engine"
-): Promise<{ success: boolean; r2_deleted: number }> {
-  // Authoritative full purge through purgeMeme (R2 first, 19 child tables + memes, meme_purge_log audit)
-  const result = await purgeMeme(env, memeId, {
+): Promise<{ success: boolean; r2_deleted: number; cleanupPending?: boolean }> {
+  // Authoritative full purge through purgeMeme (transactional receipt and recoverable storage cleanup)
+  return purgeMeme(env, memeId, {
     actor: removedBy,
     reason: `force_remove: ${reason}`,
     detail: JSON.stringify({ removed_by_name: removedByName })
   });
-
-  console.info("[purge] hard-purged meme", {
-    meme_id: memeId,
-    reason,
-    removed_by: removedBy,
-    r2_deleted: result.r2_deleted
-  });
-
-  return result;
 }

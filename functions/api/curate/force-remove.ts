@@ -1,8 +1,8 @@
 /**
  * POST /api/curate/force-remove
  *
- * Permanently deletes a non-meme / invalid image from R2 storage
- * and all D1 database tables so it completely vanishes from existence.
+ * Remove a non-meme from the catalog, preserve judge history and report
+ * pending cleanup when storage cannot be safely deleted immediately.
  *
  * Triggered by Shift+Delete / Shift+Backspace or the "FORCE REMOVE" button.
  * Non-undoable by design.
@@ -40,7 +40,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     const actorId = sessionUser?.id || "superadmin";
     const actorName = sessionUser?.display_name || "SuperAdmin";
 
-    await hardRemoveMeme(
+    const removal = await hardRemoveMeme(
       env,
       memeId,
       `Manual Force Remove by ${actorName}`,
@@ -51,7 +51,10 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return json({
       success: true,
       meme_id: memeId,
-      message: `Meme ${memeId} permanently removed from R2 storage and database.`
+      cleanup_pending: Boolean(removal.cleanupPending),
+      message: removal.cleanupPending
+        ? "Meme removed from the database. Storage cleanup is pending."
+        : "Meme removal completed."
     });
   } catch (err: unknown) {
     return handleD1Error(err, "Error executing force-remove");

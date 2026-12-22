@@ -19,6 +19,16 @@
 
 ---
 
+## Current backend candidate · 22 December 2026
+
+**Release hold.** The [post-retirement audit](BACKEND_POST_ANALYTICS_AUDIT.md) found discrepancies in storage ownership, public eligibility, cache freshness and bulk removal. Retained Android events still affect cleanup costs. No production changes were made in the audit.
+
+[Analytics retirement and Drive release instructions](ANALYTICS_RETIREMENT.md) supersede the collection, dashboard and aggregation plans below. Application telemetry is absent from the release. Old clients receive a terminal disabled response. Historical deletion, category work and shared cache bindings remain. Retire the old standalone Worker separately after arranging historical expiry. The Android client repository and running services have not been changed. Drive checks follow NOCASE filename pages with a bounded overflow budget. The archived feed follows up to three pages per poll.
+
+## Earlier backend release candidate · 22 December 2026
+
+[Local safety fixes](BACKEND_P0_P1_P2_PREDEPLOYMENT_AUDIT.md) require [migrations 041 and 042](DATABASE.md#cleanup-and-history-migrations-041-and-042). Cleanup claims and receipts commit before deleting version-checked, unshared media. Keep the original FK-backed judge history frozen. New manual force removals retain the judge record and purge receipt. Never treat missing parents as evidence that these records are disposable. Quota, minute increments and incoming Android events commit together. LIVE rebuilds use UTC event time. Legacy ranks and completion markers publish together. Deployment and production verification remain pending.
+
 ## TABLE OF CONTENTS
 
 1. [Meme Capsule — Core Product Questions (Stand-Alone FAQ)](#1-meme-capsule--core-product-questions-stand-alone-faq)
@@ -1316,3 +1326,15 @@ CRITICAL RULES & CONSTRAINTS:
 4. CLEAR CODEBASE BOUNDARIES: Maintain strict separation between Mobile APK, Promo Web, and Edge Backend.
 =========================================================
 ```
+
+### Backend D1 P0 · 2026-12-21 · local changes pending deployment
+
+Meme Capsule backend migration 039 adds four Drive lookup indexes. Apply it after 038 before deploying the batched duplicate checks. The bridge returns 503 for unavailable duplicate checks. Retry unchanged files. Indexed Android expiry keeps the existing 90-day default and 10,000-row limit. Daily, hourly, global and ranking writes skip unchanged values. The aggregation run time remains distinct from each row's last material update. No change to APK contracts, judge roles, analytics consent, raw Android indexes or scheduled cadence. The capacity comparison also models later optimizations. Production usage and release state require separate verification.
+
+### Backend D1 P1 · 2026-12-21 · local changes pending deployment
+
+Apply 040_backend_usage_indexes.sql after 039, following the release checks in docs/DATABASE.md. Four redundant timestamp composites retire and two log time indexes are added. The rollback is scripts/rollback-040.sql. The Android upload contract and raw retention stay unchanged. Presence checks are grouped and increments count accepted events. Curation checks use archive-only human tallies and the same seven-day rule for early 2–0 Keep. Hourly maintenance handles at most two settlements and up to 20 expired targets with grouped deletes. Check errors and deferred counts in the existing run log. Bulk resolution continues via has_more in groups of up to four. Private votes and drafts use curation:epoch:v1. Delivery changes use corpus:epoch:v1 and invalidate both scopes. Moderation still bypasses batching and checks D1 delivery revisions. Curation and Drive Worker configs now share the existing Pages KV binding. Cron schedules are unchanged. Local tests passed. Remote schema, staging, quota and release checks remain pending.
+
+### Backend D1 P2 · 2026-12-22 · local changes pending deployment
+
+Internal analytics loads by tab. Calendar windows are UTC including today. The Overview shares KPIs, distinct session funnel and insights. Daily and minute rollups supply chart views. Retention uses first and last retained dates and loads on visibility. LIVE includes insights in the summary and fetches its feed separately. Pausing LIVE or hiding the tab stops automatic requests. Drive combines configuration and bot status on demand. Vault and SuperAdmin reuse numeric page totals briefly. No new migration, bot schedule, APK or public API change. See [local measurements](CLOUDFLARE_RESOURCE_AUDIT.md#12-backend-p2) and [release checks](DATABASE.md#p2-release-checks).

@@ -215,7 +215,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
       const retriedCount = Number(res.meta?.changes || 0);
       if (retriedCount > 0) {
-        await invalidateCorpusCaches(env);
+        await invalidateCorpusCaches(env, { privateOnly: true });
       }
 
       return json({
@@ -243,7 +243,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
       const retriedCount = Number(res.meta?.changes || 0);
       if (retriedCount > 0) {
-        await invalidateCorpusCaches(env);
+        await invalidateCorpusCaches(env, { privateOnly: true });
       }
 
       return json({

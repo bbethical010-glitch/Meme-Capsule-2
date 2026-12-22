@@ -1,5 +1,7 @@
 # Meme Capsule Analytics 📊
 
+> Historical reference. The current local release retires app analytics. Follow the [retirement guide](ANALYTICS_RETIREMENT.md) before any release.
+
 This document outlines the architecture, deployment, and local development of the Meme Capsule Analytics system.
 
 ## Architecture

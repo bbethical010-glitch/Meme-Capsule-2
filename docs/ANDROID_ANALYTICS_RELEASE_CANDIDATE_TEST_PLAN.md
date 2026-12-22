@@ -1,5 +1,7 @@
 # Android Analytics Release Candidate Test Plan
 
+> Historical reference. The current local release retires app analytics. Follow the [retirement guide](ANALYTICS_RETIREMENT.md) before any release.
+
 This document is for the separate `com.meme.capsule` Android repository. It
 covers the client changes that integrate with the backend analytics contract
 through Phase 7.

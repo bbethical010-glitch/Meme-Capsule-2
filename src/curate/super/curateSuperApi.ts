@@ -103,7 +103,8 @@ export async function fetchSuperMemes(
   page: number = 1,
   perPage: number = 20,
   search: string = "",
-  sort: string = ""
+  sort: string = "",
+  fresh = false
 ): Promise<{
   page: number;
   per_page: number;
@@ -117,6 +118,7 @@ export async function fetchSuperMemes(
     page: String(page),
     per_page: String(perPage),
     ...(search ? { search } : {}),
+    ...(fresh ? { fresh: "1" } : {}),
     ...(sort ? { sort } : {})
   });
 

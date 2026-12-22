@@ -98,6 +98,9 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       throw error;
     }
 
+    // Invalidate cached results on any old instances still serving requests
+    // during cutover. No analytics runtime is needed for a privacy request.
+    await env.ANALYTICS_KV?.put("analytics:epoch", crypto.randomUUID()).catch(() => {});
     return json({
       success: true,
       request_reference: requestReference,
