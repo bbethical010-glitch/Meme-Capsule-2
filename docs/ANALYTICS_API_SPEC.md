@@ -1,5 +1,7 @@
 # Analytics API Specification
 
+> Historical reference. The current local release retires app analytics. Follow the [retirement guide](ANALYTICS_RETIREMENT.md) before any release.
+
 ## 1. Purpose
 
 This API layer manages ingestion and retrieval of product, app, and curation analytics for Meme Capsule. It is designed for security, scale, and predictable internal access.

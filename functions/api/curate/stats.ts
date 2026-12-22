@@ -45,6 +45,7 @@ const MECHANISM_LIST = [
 ];
 
 interface CurationRow {
+  weight: number;
   corpus_status: string;
   topics: string;
   tone: string | null;
@@ -74,16 +75,16 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
       let rows: CurationRow[] = [];
       try {
         const { results } = await env.DB.prepare(
-          "SELECT c.corpus_status, c.topics, c.tone, c.humour_mechanisms FROM meme_curation c LEFT JOIN meme_force_removals fr ON c.meme_id = fr.meme_id WHERE fr.meme_id IS NULL"
+          "SELECT c.corpus_status, c.topics, c.tone, c.humour_mechanisms, COUNT(*) AS weight FROM meme_curation c LEFT JOIN meme_force_removals fr ON c.meme_id = fr.meme_id WHERE fr.meme_id IS NULL GROUP BY c.corpus_status, c.topics, c.tone, c.humour_mechanisms"
         ).all<CurationRow>();
         rows = results || [];
       } catch {
         const { results } = await env.DB.prepare(
-          "SELECT corpus_status, topics, tone, humour_mechanisms FROM meme_curation"
+          "SELECT corpus_status, topics, tone, humour_mechanisms, COUNT(*) AS weight FROM meme_curation GROUP BY corpus_status, topics, tone, humour_mechanisms"
         ).all<CurationRow>();
         rows = results || [];
       }
-      const reviewed = rows.length;
+      const reviewed = rows.reduce((n, row) => n + row.weight, 0);
       const remaining = Math.max(0, total - reviewed);
 
       let kept = 0;
@@ -96,13 +97,13 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
       const mechanismCounts: Record<string, number> = {};
 
       for (const r of rows) {
-        if (r.corpus_status === "keep") kept++;
-        else if (r.corpus_status === "excluded") excluded++;
-        else if (r.corpus_status === "duplicate") duplicates++;
-        else if (r.corpus_status === "review_later") reviewLater++;
+        if (r.corpus_status === "keep") kept += r.weight;
+        else if (r.corpus_status === "excluded") excluded += r.weight;
+        else if (r.corpus_status === "duplicate") duplicates += r.weight;
+        else if (r.corpus_status === "review_later") reviewLater += r.weight;
 
         if (r.tone) {
-          toneCounts[r.tone] = (toneCounts[r.tone] || 0) + 1;
+          toneCounts[r.tone] = (toneCounts[r.tone] || 0) + r.weight;
         }
 
         if (r.topics) {
@@ -110,7 +111,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
             const list = JSON.parse(r.topics);
             if (Array.isArray(list)) {
               for (const t of list) {
-                topicCounts[t] = (topicCounts[t] || 0) + 1;
+                topicCounts[t] = (topicCounts[t] || 0) + r.weight;
               }
             }
           } catch {
@@ -123,7 +124,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
             const list = JSON.parse(r.humour_mechanisms);
             if (Array.isArray(list)) {
               for (const m of list) {
-                mechanismCounts[m] = (mechanismCounts[m] || 0) + 1;
+                mechanismCounts[m] = (mechanismCounts[m] || 0) + r.weight;
               }
             }
           } catch {

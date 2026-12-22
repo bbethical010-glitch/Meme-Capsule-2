@@ -1,3 +1,4 @@
+import { withCorpusInvalidationBatch } from "./corpusCache";
 import type { Env } from "./d1r2";
 import { decryptApiKey } from "./crypto";
 import {
@@ -426,25 +427,28 @@ export async function evaluateMemeBytesWithPresets(
   throw lastError || new VisionEvaluationError("All AI preset candidates failed.", "provider_failed", true);
 }
 
+type AiPulseOptions = {
+  maxItems?: number;
+  batchId?: string;
+  aiFallbackEnabled?: boolean;
+  actor?: string;
+  force?: boolean;
+  skipLease?: boolean;
+  lockOwner?: string;
+  allowWhenPaused?: boolean;
+};
+
 /**
  * Autonomous AI Judge Bot (Bot 5):
  * Picks up verified Draft memes cleanly, evaluates via Judge 4 presets with fallback,
  * saves advisory verdicts, and promotes to 'archive' via transitionMeme().
  * Strictly stops at 'archive' — never sets active/excluded or settles human consensus.
  */
-export async function runBatchAiReviewPulse(
-  env: Env,
-  options: {
-    maxItems?: number;
-    batchId?: string;
-    aiFallbackEnabled?: boolean;
-    actor?: string;
-    force?: boolean;
-    skipLease?: boolean;
-    lockOwner?: string;
-    allowWhenPaused?: boolean;
-  } = {}
-): Promise<BatchAiReviewResult> {
+export function runBatchAiReviewPulse(env: Env, options: AiPulseOptions = {}): Promise<BatchAiReviewResult> {
+  return withCorpusInvalidationBatch(env, scoped => executePulse(scoped, options));
+}
+
+async function executePulse(env: Env, options: AiPulseOptions): Promise<BatchAiReviewResult> {
   const maxItems = Math.max(1, Math.min(5, options.maxItems ?? 2));
   const actor = options.actor || "ai-judge";
   const pulseOwner = `ai-curator-${crypto.randomUUID().slice(0, 8)}`;

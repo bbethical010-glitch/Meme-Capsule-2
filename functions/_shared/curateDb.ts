@@ -163,7 +163,7 @@ export async function ensureCurationTables(db: D1Database): Promise<void> {
       await db.prepare("DELETE FROM cat_judge_ai_presets WHERE user_id = 'user-judge5'").run();
       await db.prepare("DELETE FROM meme_curation WHERE user_id = 'user-judge5' OR user_name = 'Judge Five'").run();
       await db.prepare("DELETE FROM ingestion_ai_evaluations WHERE judge_key = 'judge5'").run();
-      await db.prepare("DELETE FROM meme_force_removals WHERE removed_by = 'user-judge5'").run();
+      // Preserve historical force-removal evidence even for retired accounts.
       await db.prepare("DELETE FROM cat_sessions WHERE user_id = 'user-judge5'").run();
       await db.prepare("DELETE FROM cat_users WHERE id = 'user-judge5' OR username = 'judge5'").run();
     } catch {

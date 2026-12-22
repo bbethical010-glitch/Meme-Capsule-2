@@ -3,7 +3,7 @@ import type { Env } from "./d1r2";
 import { moderationReady } from "./moderationSchema";
 
 const MAX_ATTEMPTS = 5;
-const LEASE_MS = 5 * 60_000;
+export const LEASE_MS = 5 * 60_000;
 
 type Job = {
   attempts: number;
@@ -100,55 +100,58 @@ export async function runCleanup(env: Env, purgeId: number, manual = false) {
     SELECT j.attempts, j.object_version, j.public_url, p.storage_path
     FROM moderation_jobs j JOIN meme_purge_log p ON p.id = j.purge_id
     WHERE j.purge_id = ? AND j.status = 'running' AND j.next_attempt_at = ?
-      AND p.actor = 'moderation_report' AND p.r2_deleted = 0
+      AND (p.actor = 'moderation_report' OR j.report_id IS NULL) AND p.r2_deleted = 0
   `
     )
     .bind(purgeId, lease)
     .first<Job>();
   if (!job) return "unavailable";
 
-  const fail = async (error: string, review = false) => {
-    const status = review || job.attempts >= MAX_ATTEMPTS ? "blocked" : "pending";
-    const next = Date.now() + 3600_000 * 2 ** Math.min(job.attempts - 1, 4);
-    await db
-      .prepare(
-        `
-      UPDATE moderation_jobs SET status = ?, last_error = ?, next_attempt_at = ?, updated_at = ?
-      WHERE purge_id = ? AND status = 'running' AND attempts = ?
-    `
-      )
-      .bind(status, error, next, Date.now(), purgeId, job.attempts)
-      .run();
-    return status;
-  };
+  const outcome = await finishCleanup(env, job, purgeId, lease);
+  if (!outcome.statements.length) return "unavailable";
+  try {
+    const results = await db.batch(outcome.statements);
+    return results.every(r => r.meta.changes) ? outcome.status : "unavailable";
+  } catch {
+    const failure = cleanupFailure(db, job, purgeId, lease, "Acknowledgement failed");
+    await failure.statements[0].run();
+    return failure.status;
+  }
+}
 
+function cleanupFailure(db: D1Database, job: Job, purgeId: number, lease: number, error: string, review = false) {
+  const status = review || job.attempts >= MAX_ATTEMPTS ? "blocked" : "pending";
+  const next = Date.now() + 3600_000 * 2 ** Math.min(job.attempts - 1, 4);
+  return { status, statements: [db.prepare(`
+    UPDATE moderation_jobs SET status = ?, last_error = ?, next_attempt_at = ?, updated_at = ?
+    WHERE purge_id = ? AND status = 'running' AND attempts = ? AND next_attempt_at = ?
+  `).bind(status, error, next, Date.now(), purgeId, job.attempts, lease)] };
+}
+
+// A caller may combine acknowledgements for several independently leased jobs.
+// A crash or a failed acknowledgement leaves the lease recoverable by the cron.
+export async function finishCleanup(env: Env, job: Job, purgeId: number, lease: number) {
+  const db = env.DB;
+  const fail = (error: string, review = false) => cleanupFailure(db, job, purgeId, lease, error, review);
   try {
     const mapped = job.public_url && verifiedObjectUrl(env, job.storage_path) === job.public_url;
-    if (mapped && await hasLiveReference(db, job)) return fail("Storage key is in use", true);
     const object = await env.MEMES_BUCKET.head(job.storage_path);
     if (object) {
       if (!job.object_version || object.version !== job.object_version) {
         return fail("Object version changed or unverified", true);
       }
-      if (!mapped) {
-        return fail("Public storage URL missing or changed", true);
-      }
-      if (Date.now() >= lease) return "unavailable";
+      if (!mapped) return fail("Public storage URL missing or changed", true);
+      if (await hasLiveReference(db, job)) return fail("Storage key is in use", true);
+      if (Date.now() >= lease) return { status: "unavailable", statements: [] };
       await env.MEMES_BUCKET.delete(job.storage_path);
     }
-    // If acknowledgement fails the next attempt can safely observe a missing object.
-    const [done, receipt] = await db.batch([
-      db
-        .prepare(
-          `
+    return { status: "completed", statements: [
+      db.prepare(`
         UPDATE moderation_jobs SET status = 'completed', last_error = NULL, updated_at = ?
-        WHERE purge_id = ? AND status = 'running' AND attempts = ?
-      `
-        )
-        .bind(Date.now(), purgeId, job.attempts),
-      db.prepare(`UPDATE meme_purge_log SET r2_deleted = 1 WHERE id = ? AND changes() = 1`).bind(purgeId)
-    ]);
-    return done.meta.changes && receipt.meta.changes ? "completed" : "unavailable";
+        WHERE purge_id = ? AND status = 'running' AND attempts = ? AND next_attempt_at = ?
+      `).bind(Date.now(), purgeId, job.attempts, lease),
+      db.prepare("UPDATE meme_purge_log SET r2_deleted = 1 WHERE id = ? AND changes() = 1").bind(purgeId)
+    ] };
   } catch {
     return fail("Storage or acknowledgement failed");
   }

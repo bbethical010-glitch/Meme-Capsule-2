@@ -1,5 +1,5 @@
-import type { ReviewedObject } from "./reportMedia";
-import { runCleanup, scheduleCleanup } from "./moderationCleanup";
+import { targetFor, type ReviewedObject } from "./reportMedia";
+import { finishCleanup, LEASE_MS, runCleanup, scheduleCleanup } from "./moderationCleanup";
 import type { Env } from "./d1r2";
 import { invalidateCorpusCaches, readThroughCorpusCache } from "./corpusCache";
 
@@ -193,6 +193,7 @@ type PurgeTarget = {
 };
 
 export interface PurgeOptions {
+  expectedFrom?: CorpusState;
   actor: string;
   reason: string;
   detail?: string; // e.g. JSON string of votes or context
@@ -201,7 +202,7 @@ export interface PurgeOptions {
 }
 
 /**
- * Dependent rows to purge. Retain meme_reports as historical evidence, even for ghost cleanup.
+ * Dependent rows to purge. Retain meme_reports and meme_force_removals as historical evidence, even for ghost cleanup.
  * Executed in strict foreign-key / dependency order before deleting from `memes`.
  */
 export const DEPENDENT_CHILD_TABLES = [
@@ -212,7 +213,6 @@ export const DEPENDENT_CHILD_TABLES = [
   "ai_cat_decisions",
   "cat_decisions",
   "cat_consensus",
-  "meme_force_removals",
   "meme_events",
   "meme_analytics",
   "meme_daily_stats",
@@ -252,25 +252,27 @@ async function resolveActiveMetadata(
     }
   }
 
-  let votesResults: Array<{ topics: string | null; tone: string | null; humour_mechanisms: string | null }> = [];
+  // Fetch the small set for this meme before filtering. A status predicate can
+  // lead SQLite to visit every historical Keep vote on each settlement.
+  type MetadataVote = { corpus_status: string; topics: string | null; tone: string | null; humour_mechanisms: string | null };
+  let votesResults: MetadataVote[];
   try {
     const votes = await env.DB.prepare(`
-      SELECT c.topics, c.tone, c.humour_mechanisms
+      SELECT c.corpus_status, c.topics, c.tone, c.humour_mechanisms
       FROM meme_curation c
       LEFT JOIN cat_users u ON c.user_id = u.id
       WHERE c.meme_id = ?
-        AND c.corpus_status = 'keep'
         AND (u.username IN ('judge1', 'judge2', 'judge3') OR c.user_id IN ('user-judge1', 'user-judge2', 'user-judge3'))
-    `).bind(memeId).all<{ topics: string | null; tone: string | null; humour_mechanisms: string | null }>();
-    votesResults = votes.results || [];
+    `).bind(memeId).all<MetadataVote>();
+    votesResults = votes.results;
   } catch {
     const votes = await env.DB.prepare(`
-      SELECT topics, tone, humour_mechanisms
-      FROM meme_curation
-      WHERE meme_id = ? AND corpus_status = 'keep'
-    `).bind(memeId).all<{ topics: string | null; tone: string | null; humour_mechanisms: string | null }>();
-    votesResults = votes.results || [];
+      SELECT corpus_status, topics, tone, humour_mechanisms
+      FROM meme_curation WHERE meme_id = ? AND user_id IN ('user-judge1','user-judge2','user-judge3')
+    `).bind(memeId).all<MetadataVote>();
+    votesResults = votes.results;
   }
+  votesResults = votesResults.filter(row => row.corpus_status === "keep");
 
   let aiRow: { topics: string | null; tone: string | null; humour_mechanisms: string | null } | null = null;
   try {
@@ -526,45 +528,169 @@ export async function transitionMeme(
     // Minimal test schemas may omit optional legacy metadata mirror columns
   }
 
-  await invalidateCorpusCaches(env);
+  await invalidateCorpusCaches(env, { privateOnly: fromState !== "active" && toState !== "active" });
 }
 
-/**
- * Destructive full purge (R2 physical object + all D1 dependent child tables + memes row).
- * Standard purges delete R2 first. Report purges commit the decision first and track R2 cleanup.
- * Idempotent. Logs to meme_purge_log.
- */
+type StandardTarget = PurgeTarget & { guards: number; id: string; title: string | null; corpus_status: CorpusState };
+type CleanupObject = { key: string; url: string; version: string | null };
+
+async function snapshotObject(env: Env, row: PurgeTarget): Promise<CleanupObject | null> {
+  if (!row.storage_path && !row.image_url) return null;
+  const target = targetFor(env, row);
+  if (!target) throw new Error("Cannot verify storage mapping. Check R2_PUBLIC_URL and media paths.");
+  if (!target.object) return null; // External URL only.
+  const object = await env.MEMES_BUCKET.head(target.object.key);
+  if (object && !object.version) throw new Error("Storage version unavailable");
+  return { ...target.object, version: object?.version ?? null };
+}
+
+// Snapshot before the D1 commit, then recheck state and identity inside it.
+// Storage has no side effects until the receipt, lease and deletion all commit.
+async function purgeStandard(env: Env, ids: string[], options: PurgeOptions, expiryErrors?: string[]) {
+  const unique = [...new Set(ids)];
+  const empty = { deleted: 0, acknowledged: 0, pending: false };
+  if (!unique.length) return empty;
+  if (unique.length > 20) throw new Error("Expiry batch exceeds 20 targets");
+  const expired = expiryErrors ? "AND corpus_status = 'excluded' AND julianday(purge_at) <= julianday('now')" : "";
+  const rows = await env.DB.prepare(`
+    SELECT id, title, storage_path, image_url, content_hash, corpus_status,
+      (SELECT COUNT(*) FROM sqlite_schema WHERE type = 'trigger'
+       AND name IN ('cleanup_guard_insert','cleanup_guard_update','cleanup_guard_evidence',
+                    'cleanup_guard_force_removal','force_history_no_delete','force_history_identity',
+                    'force_history_parent','force_receipt_no_delete','force_receipt_identity','force_receipt_ack',
+                    'legacy_force_frozen_insert','legacy_force_frozen_update')) AS guards
+    FROM memes WHERE id IN (${unique.map(() => "?").join(",")}) ${expired}
+  `).bind(...unique).all<StandardTarget>();
+  if (!rows.results.length && !expiryErrors) {
+    // A caller may have lost the response after D1 committed but before R2
+    // cleanup. Return the saved state without creating another receipt.
+    const prior = await env.DB.prepare(`
+      SELECT storage_path, r2_deleted FROM meme_purge_log WHERE meme_id = ? ORDER BY id DESC LIMIT 1
+    `).bind(unique[0]).first<{ storage_path: string | null; r2_deleted: number }>();
+    return { deleted: 0, acknowledged: prior?.r2_deleted ?? 0, pending: Boolean(prior?.storage_path && !prior.r2_deleted) };
+  }
+  const targets: (StandardTarget & { object: CleanupObject | null; index: number })[] = [];
+  for (const row of rows.results) {
+    if (row.guards !== 12) throw new Error("Purge requires cleanup and history migrations 041 and 042");
+    if (options.expectedFrom && options.expectedFrom !== row.corpus_status) throw new Error("Purge state changed");
+    try {
+      targets.push({ ...row, object: await snapshotObject(env, row), index: -1 });
+    } catch (error) {
+      if (!expiryErrors) throw error;
+      expiryErrors.push(`Purge failed for ${row.id}: ${String(error)}`);
+    }
+  }
+  if (!targets.length) return empty;
+
+  const now = Date.now();
+  const lease = now + LEASE_MS;
+  const batch: D1PreparedStatement[] = [];
+  const protectedRow = "NOT EXISTS (SELECT 1 FROM meme_force_removals f WHERE f.meme_id = m.id)";
+  for (const t of targets) {
+    t.index = batch.length;
+    batch.push(env.DB.prepare(`
+      INSERT INTO meme_purge_log (meme_id, storage_path, content_hash, reason, actor, r2_deleted, detail, purged_at)
+      SELECT m.id, ?, m.content_hash, ?, ?, 0, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      FROM memes m WHERE m.id = ? AND m.storage_path IS ? AND m.image_url IS ? AND m.content_hash IS ?
+        AND m.corpus_status = ? ${expired} AND ${protectedRow}
+    `).bind(t.object?.key ?? null, options.reason, options.actor, options.detail ?? null,
+      t.id, t.storage_path, t.image_url, t.content_hash, t.corpus_status));
+    if (t.object) {
+      // The preceding statement can insert zero rows after a concurrent restore.
+      batch.push(env.DB.prepare(`
+        INSERT INTO moderation_jobs (purge_id, object_version, public_url, status, attempts, next_attempt_at, updated_at)
+        SELECT id, ?, ?, 'running', 1, ?, ? FROM meme_purge_log
+        WHERE changes() = 1 AND id = last_insert_rowid() AND meme_id = ? AND storage_path = ?
+      `).bind(t.object.version, t.object.url, lease, now, t.id, t.object.key));
+    }
+  }
+
+  // Group child deletes to scan unindexed event tables just once per batch.
+  // Five binds per target keeps even a full batch within D1's 100-bind limit.
+  const eligible = `
+    WITH targets(mid, path, url, hash, state) AS (VALUES ${targets.map(() => "(?,?,?,?,?)").join(",")})
+    SELECT m.id FROM targets t CROSS JOIN memes m ON m.id = t.mid
+    WHERE m.storage_path IS t.path AND m.image_url IS t.url AND m.content_hash IS t.hash
+      AND m.corpus_status = t.state ${expired} AND ${protectedRow}`;
+  const args = targets.flatMap(t => [t.id, t.storage_path, t.image_url, t.content_hash, t.corpus_status]);
+  for (const table of [...DEPENDENT_CHILD_TABLES, "memes"]) {
+    batch.push(env.DB.prepare(`DELETE FROM ${table} WHERE ${table === "memes" ? "id" : "meme_id"} IN (${eligible})`).bind(...args));
+  }
+  const root = batch.length - 1;
+  if (options.reason.startsWith("force_remove:")) {
+    // Only a single-target manual purge may create judge history. The detached
+    // 042 audit table accepts system actors and survives the parent deletion.
+    if (targets.length !== 1) throw new Error("Force removal requires a single target");
+    const [target] = targets;
+    batch.push(env.DB.prepare(`
+      INSERT INTO meme_force_removals
+        (meme_id, title, image_url, storage_path, r2_key, removed_by, removed_by_name, reason, removed_at)
+      SELECT meme_id, ?, ?, ?, storage_path, actor, json_extract(detail, '$.removed_by_name'), reason, purged_at
+      FROM meme_purge_log WHERE changes() = 1 AND meme_id = ? AND reason = ? ORDER BY id DESC LIMIT 1
+    `).bind(target.title ?? null, target.image_url, target.storage_path, target.id, options.reason));
+  }
+  const results = await env.DB.batch(batch);
+  const deleted = results[root].meta.changes;
+  if (deleted) await invalidateCorpusCaches(env, { privateOnly: Boolean(expiryErrors) });
+
+  let pending = false;
+  let acknowledged = 0;
+  const acknowledgements: D1PreparedStatement[] = [];
+  for (const t of targets) {
+    const receipt = results[t.index].meta;
+    if (!receipt.changes) {
+      const message = `Purge skipped for ${t.id}: changed target or protected judge evidence`;
+      if (!expiryErrors) throw new Error(message);
+      expiryErrors.push(message);
+      continue;
+    }
+    if (!t.object) continue;
+    if (!results[t.index + 1].meta.changes || !receipt.last_row_id) {
+      throw new Error("Cleanup lease missing. Storage was not touched.");
+    }
+    const outcome = await finishCleanup(env, {
+      storage_path: t.object.key, object_version: t.object.version, public_url: t.object.url, attempts: 1
+    }, receipt.last_row_id, lease);
+    acknowledgements.push(...outcome.statements);
+    if (outcome.status === "completed") acknowledged++;
+    else {
+      pending = true;
+      expiryErrors?.push(`Storage cleanup ${outcome.status} for ${t.id}`);
+    }
+  }
+  if (acknowledgements.length) {
+    try {
+      const saved = await env.DB.batch(acknowledgements);
+      if (saved.some(r => !r.meta.changes)) throw new Error("Lease changed");
+    } catch {
+      // An expired running lease is retried by the hourly recovery worker.
+      pending = true;
+      acknowledged = 0;
+      expiryErrors?.push("Storage acknowledgement pending recovery");
+    }
+  }
+  return { deleted, acknowledged, pending };
+}
+
+export async function purgeExpiredMemes(env: Env, ids: string[], errors: string[], actor = "curation_maintenance_worker") {
+  const result = await purgeStandard(env, ids, {
+    actor, reason: "7_day_expiry", detail: "Automated purge after 7-day exclusion grace period elapsed"
+  }, errors);
+  return result.deleted;
+}
+
 export async function purgeMeme(
   env: Env,
   memeId: string,
   options: PurgeOptions
 ): Promise<{ success: boolean; r2_deleted: number; cleanupPending?: boolean }> {
   const moderation = options.moderation;
-  const memeRow = moderation?.target ?? await env.DB.prepare(
-    "SELECT id, storage_path, image_url, content_hash FROM memes WHERE id = ?"
-  ).bind(memeId).first<PurgeTarget>();
-
-  // A report may delete only the specific object verified during review.
-  let storageKey = moderation ? moderation.object?.key ?? null : memeRow?.storage_path?.replace(/^\/+/, "") || null;
-  if (!moderation && !storageKey && memeRow?.image_url) {
-    storageKey = new URL(memeRow.image_url, "https://dummy").pathname.replace(/^\/+/, "") || null;
+  if (!moderation) {
+    const result = await purgeStandard(env, [memeId], options);
+    return { success: true, r2_deleted: result.acknowledged, cleanupPending: result.pending };
   }
-
+  const storageKey = moderation.object?.key ?? null;
   let r2Deleted = 0;
-  if (!moderation && storageKey && env.MEMES_BUCKET) {
-    try {
-      await env.MEMES_BUCKET.delete(storageKey);
-      r2Deleted = 1;
-    } catch (r2Err: any) {
-      // Missing object is treated as success (already gone); other errors must abort!
-      const msg = String(r2Err?.message || r2Err);
-      if (!msg.toLowerCase().includes("not found") && !msg.toLowerCase().includes("404")) {
-        throw new Error(`R2 delete failed for ${storageKey}: ${msg}. D1 deletion aborted.`);
-      }
-      r2Deleted = 0;
-    }
-  }
-
   const stmts: D1PreparedStatement[] = [];
 
   if (moderation) {
@@ -598,7 +724,6 @@ export async function purgeMeme(
   // Delete all dependent child rows
   for (const table of DEPENDENT_CHILD_TABLES) {
     // The receipt guard above rejects protected rows atomically, even with foreign keys disabled.
-    if (moderation && table === "meme_force_removals") continue;
     stmts.push(
       env.DB.prepare(`DELETE FROM ${table} WHERE meme_id = ?`).bind(memeId)
     );
@@ -609,17 +734,10 @@ export async function purgeMeme(
     env.DB.prepare("DELETE FROM memes WHERE id = ?").bind(memeId)
   );
 
-  if (!moderation) {
-    stmts.push(env.DB.prepare(`
-      INSERT INTO meme_purge_log (meme_id, storage_path, content_hash, reason, actor, r2_deleted, detail, purged_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-    `).bind(memeId, memeRow?.storage_path || null, memeRow?.content_hash || null,
-      options.reason, options.actor, r2Deleted, options.detail || null));
-  }
 
   const results = await env.DB.batch(stmts);
   await invalidateCorpusCaches(env, { moderation: Boolean(moderation) });
-  if (moderation && storageKey) {
+  if (storageKey) {
     // R2 cannot join the D1 transaction. Keep the purge receipt at r2_deleted=0
     // until both storage deletion and its acknowledgement have succeeded.
     try {
@@ -633,9 +751,35 @@ export async function purgeMeme(
   return { success: true, r2_deleted: r2Deleted };
 }
 
+// Start with the archive and probe votes by meme ID. The reverse join visits
+// votes for every historical active, excluded and already-purged item.
+export async function archiveVoteTotals(db: D1Database) {
+  const { results } = await db.prepare(
+    "SELECT id FROM cat_users WHERE username IN ('judge1', 'judge2', 'judge3')"
+  ).all<{ id: string }>().catch(error => {
+    if (/no such table: (?:main\.)?cat_users/i.test(String(error))) return { results: [] };
+    throw error;
+  });
+  const ids = [...new Set([...DESIGNATED_JUDGE_IDS, ...results.map(user => user.id)])];
+  // SQLite unary + keeps the IN filter but prevents a separate index seek
+  // for each judge ID and status combination. user_id and all binds are text.
+  const sql = `
+    SELECT m.id, m.uploaded_at, COUNT(DISTINCT c.user_id) AS votes,
+           COUNT(DISTINCT CASE WHEN c.corpus_status = 'keep' THEN c.user_id END) AS keeps,
+           MAX(COALESCE(julianday(COALESCE(c.updated_at, c.reviewed_at)), 1e9)) AS latest
+    FROM memes m CROSS JOIN meme_curation c ON c.meme_id = m.id
+    WHERE m.corpus_status = 'archive'
+      AND +c.user_id IN (${ids.map(() => "?").join(", ")})
+      AND c.corpus_status IN ('keep', 'excluded', 'duplicate')
+    GROUP BY m.id`;
+  return { sql, ids };
+}
+
 export interface ApplyConsensusOptions {
   /** Allow early settlement when 2 designated human judges both voted Keep (2:0:0), since 3rd vote cannot overturn K >= 2. */
   allowTwoZeroKeep?: boolean;
+  /** Hourly settlement must re-check both archive membership and the age of both Keep votes. */
+  maintenance?: boolean;
   /** Optional actor name recorded in meme_state_log when applying consensus. */
   actor?: string;
 }
@@ -657,17 +801,22 @@ export async function applyConsensus(
     return { settled: false, outcome: "not_found" };
   }
 
+  if (options?.maintenance && currentMeme.corpus_status !== "archive") {
+    return { settled: false, outcome: currentMeme.corpus_status };
+  }
   if (currentMeme.corpus_status !== "archive" && currentMeme.corpus_status !== "excluded" && currentMeme.corpus_status !== "conflict") {
     // Only archive, excluded, and conflict memes can have votes applied or re-evaluated
     return { settled: false, outcome: currentMeme.corpus_status };
   }
 
+  const checkAge = options?.maintenance && options.allowTwoZeroKeep;
   const votesRes = await env.DB.prepare(`
     SELECT c.user_id, u.username, c.corpus_status, c.duplicate_of, c.topics, c.tone, c.humour_mechanisms
+      ${checkAge ? ", julianday(COALESCE(c.updated_at, c.reviewed_at)) <= julianday('now','-7 days') AS stale" : ""}
     FROM meme_curation c
     LEFT JOIN cat_users u ON c.user_id = u.id
     WHERE c.meme_id = ?
-  `).bind(memeId).all<RawJudgeVote>();
+  `).bind(memeId).all<RawJudgeVote & { stale?: number }>();
 
   const votes = votesRes.results || [];
   const evalResult = evaluateConsensus(votes);
@@ -682,6 +831,7 @@ export async function applyConsensus(
         if (!uid || !isDesignatedHumanVote(v)) continue;
         const dec = (v.corpus_status || v.decision) as VoteDecision;
         if (dec === "keep" || dec === "excluded" || dec === "duplicate") {
+          if (checkAge && !v.stale) return { settled: false, outcome: "pending" };
           twoVotes.set(uid, dec);
         }
       }
@@ -703,6 +853,7 @@ export async function applyConsensus(
     await purgeMeme(env, memeId, {
       actor,
       reason: "unanimous_exclude",
+      expectedFrom: currentMeme.corpus_status,
       detail: JSON.stringify(votes)
     });
     return { settled: true, outcome: "purged", split: evalResult.split };
@@ -845,14 +996,17 @@ export async function getCorpusSummary(
     for (const r of statusRows.results || []) {
       const st = r.corpus_status as CorpusState;
       if (st in counts) {
-        counts[st] = Number(r.count) || 0;
+        counts[st] += Number(r.count) || 0;
       }
     }
 
     const sumOfStates = counts.draft + counts.archive + counts.active + counts.conflict + counts.excluded;
 
-    const totalRow = await env.DB.prepare("SELECT COUNT(*) as count FROM memes").first<{ count: number }>();
-    const rowsInTable = Number(totalRow?.count) || 0;
+    // Include unrecognized groups in the denominator. Explicit refreshes
+    // still run the independent integrity count.
+    const rowsInTable = options?.fresh
+      ? Number((await env.DB.prepare("SELECT COUNT(*) as count FROM memes").first<{ count: number }>())?.count || 0)
+      : (statusRows.results || []).reduce((n, row) => n + Number(row.count), 0);
     const ok = rowsInTable === sumOfStates;
 
     let lastMaintenanceAt = "";
@@ -1274,7 +1428,7 @@ export async function purgeGhostMemes(
 
   // 2. Identify ghost rows in D1
   const { results: allMemes } = await env.DB.prepare(
-    "SELECT id, storage_path, image_url, content_hash FROM memes"
+    "SELECT id, storage_path, image_url, content_hash FROM memes m WHERE NOT EXISTS (SELECT 1 FROM meme_force_removals f WHERE f.meme_id = m.id)"
   ).all<{ id: string; storage_path: string | null; image_url: string | null; content_hash: string | null }>();
 
   const ghostIds: string[] = [];
@@ -1377,20 +1531,13 @@ export async function purgeExpiredExcludedMemes(
     SELECT id FROM memes
     WHERE corpus_status = 'excluded'
       AND purge_at IS NOT NULL
-      AND purge_at <= CURRENT_TIMESTAMP
-    LIMIT 100
+      AND julianday(purge_at) <= julianday('now')
+      AND NOT EXISTS (SELECT 1 FROM meme_force_removals f WHERE f.meme_id = memes.id)
+    ORDER BY purge_at, id LIMIT 20
   `).all<{ id: string }>();
-
-  let purgedCount = 0;
-  for (const m of expired || []) {
-    await purgeMeme(env, m.id, {
-      actor,
-      reason: "7day_expired",
-      detail: "7-day quarantine timer expired"
-    });
-    purgedCount++;
-  }
-  return { purged_count: purgedCount };
+  const errors: string[] = [];
+  const count = await purgeExpiredMemes(env, expired.map(row => row.id), errors, actor);
+  return { purged_count: count };
 }
 
 /**

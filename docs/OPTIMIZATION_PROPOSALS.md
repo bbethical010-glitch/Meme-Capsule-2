@@ -1,11 +1,45 @@
 # Cloudflare Free-Tier & Pipeline Optimization Proposals
 
+**22 December 2026 release hold.** See the [post-retirement findings](BACKEND_POST_ANALYTICS_AUDIT.md). Prioritize canonical media ownership, consistent public exclusions, reliable invalidation and bounded removal. Benchmark grouped historical child cleanup and isolate failed expiry mappings before increasing throughput.
+
 > **Version:** `1.1.0`  
 > **Prepared / Updated:** `2026-12-15` (UTC)  
 > **Status:** **`IMPLEMENTED ON PAGES & D1 (v1.2.0) — STANDALONE WORKERS & APPS SCRIPT READY FOR DEPLOY`**  
 > **Scope Rule:** All approved optimizations (`OPT-01`..`OPT-08`, plus `OPT-09` cron retirement) have been implemented with **100% zero-data-loss parity** verified against the pre-optimization live D1 snapshot (`3,201` memes, all judge curation histories, `573` historical `judge5` rows, and `22` `meme_force_removals` rows preserved intact). See [`CLOUDFLARE_RESOURCE_AUDIT.md`](./CLOUDFLARE_RESOURCE_AUDIT.md) Section 9 for measured post-deploy numbers.
 
 ---
+
+## Analytics retirement and carousel matching · 2026-12-22 · local only
+
+Following the owner's request, the application collection, reporting and aggregation code is archived. Old upload routes cost a Worker request and ignore payloads. The standalone retirement configuration clears the schedule. Preserve SuperAdmin deletion, shared KV, operational judge review and existing data. Arrange continued expiry before release. Drive matching uses indexed continuation pages. See [cost evidence](CLOUDFLARE_RESOURCE_AUDIT.md#15-drive-and-analytics-retirement) and [cutover steps](ANALYTICS_RETIREMENT.md).
+
+## Backend safety follow-up · 2026-12-22 · local only
+
+The [six audit fixes](BACKEND_P0_P1_P2_PREDEPLOYMENT_AUDIT.md) protect storage and judge history, atomically admit new telemetry, replace event-minute buckets and publish rankings in one batch. [New measurements](CLOUDFLARE_RESOURCE_AUDIT.md#14-backend-safety-fixes) replace the earlier upload and ranking assumptions. Reserve migration and cold rebuild capacity separately. Validate CPU on the largest observed ranking set, canonical bucket ownership and retry behaviour on staging. See the later carousel and archived feed checks above.
+
+## P2 release · 2026-12-22 · local only
+
+- Fetch the visible analytics tab and defer retention until visible. Keep distinct counts exact for calendar reports and reuse additive views rollups.
+- Combine LIVE summary and insights. Stop polling when paused or hidden and prevent a cursor change from restarting the timer. Share the Drive panel's pending count.
+- Reuse short-lived, filter-specific Vault and SuperAdmin totals and simplify grouped dashboard queries. Preserve fresh reads, searches, authorization and moderation checks.
+
+[Local measurements and trade-offs](CLOUDFLARE_RESOURCE_AUDIT.md#12-backend-p2) cover D1 reads, KV operations, UTC boundary corrections and compatibility. [P2 release checks](DATABASE.md#p2-release-checks) require no additional migration.
+
+## P1 release · 2026-12-21 · local only
+
+- [040](DATABASE.md#migration-040-and-p1-release-checks) retires the four composites from 017 after local dashboard comparisons. Keep all event data and the seven remaining indexes. Rebuild the composites if staging shows a regression.
+- Read presence by installation groups, count accepted events with SQL increments, restrict consensus work to the archive and group scheduled purges to avoid repeated event scans. Keep three human judges authoritative. Bound the hourly job and continue bulk work via `has_more`.
+- Separate private curation changes from delivery changes. Coalesce invalidations inside a single request. Preserve moderation bypass and revision checks. Add the existing KV binding to the standalone Drive and curation Worker configs without changing their schedules.
+
+[Measurements](CLOUDFLARE_RESOURCE_AUDIT.md#11-backend-p1) include extra log writes and internal KV reads.
+
+## P0 release · 2026-12-21 · local only
+
+- Android expiry uses the existing timestamp index and deletes at most 10,000 eligible rows per pass.
+- Repeated summary writes are conditional. Daily corrections, removals of empty recent groups, decaying scores and completed hours remain covered.
+- Drive duplicate checks use bounded D1 batches. [Migration 039](DATABASE.md#migration-039-and-p0-release-checks) adds four indexes. The optional cron flag now has a matching TypeScript declaration.
+
+[Local measurements](CLOUDFLARE_RESOURCE_AUDIT.md#10-p0-backend-changes--v126--2026-12-21-1754-utc) cover this release. The [full projection](D1-Capacity-Comparison.md) also assumes further changes. See the P1 entry above for the subsequent release.
 
 ## Core Optimization Principles (Preserving Functionality First)
 1. **Optimize before removing:** Keep every curation safeguard, security validation, consensus rule, notification schedule, and public delivery guarantee unchanged.

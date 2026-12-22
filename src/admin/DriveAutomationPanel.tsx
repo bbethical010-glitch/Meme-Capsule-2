@@ -1,3 +1,4 @@
+import { pollWhileVisible } from "../lib/visiblePolling";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   getBotStatusApi,
@@ -108,13 +109,16 @@ export default function DriveAutomationPanel({
 
   const stopRequestedRef = useRef(false);
 
-  const loadOverview = useCallback(async () => {
+  const loadId = useRef(0);
+  const loadOverview = useCallback(async (signal?: AbortSignal) => {
     if (!backendMode || !adminToken) return;
+    const id = ++loadId.current;
     try {
-      const [data, botData] = await Promise.all([
-        getDriveAutomationOverview(adminToken),
-        getBotStatusApi(adminToken).catch(() => null),
-      ]);
+      const data = await getDriveAutomationOverview(adminToken, signal);
+      if (signal?.aborted || id !== loadId.current) return;
+      // Older Pages builds do not include bot_status during a rolling release.
+      const botData = data.bot_status ?? await getBotStatusApi(adminToken).catch(() => null);
+      if (signal?.aborted || id !== loadId.current) return;
       setOverview(data);
       setFolderInput((prev) => prev || data.config.folder_id || "");
       setExtraFoldersInput((prev) => prev || (data.config.extra_folder_ids || []).join("\n"));
@@ -141,8 +145,9 @@ export default function DriveAutomationPanel({
   }, [adminToken, backendMode]);
 
   useEffect(() => {
-    loadOverview();
-  }, [loadOverview]);
+    if (!backendMode || !adminToken || !expanded) return;
+    return pollWhileVisible(120_000, loadOverview);
+  }, [adminToken, backendMode, expanded, loadOverview]);
 
   // 100% local 1-second timer tick (ZERO server polling per second!)
   useEffect(() => {
@@ -152,17 +157,6 @@ export default function DriveAutomationPanel({
     }, 1000);
     return () => window.clearInterval(timer);
   }, [expanded]);
-
-  // Gentle 2-minute refresh ONLY while tab is visible so long-open sessions reflect external cron ticks
-  useEffect(() => {
-    if (!backendMode || !adminToken || !expanded) return;
-    const bg = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        loadOverview();
-      }
-    }, 120_000);
-    return () => window.clearInterval(bg);
-  }, [adminToken, backendMode, expanded, loadOverview]);
 
   const handleToggleBotEnabled = async (bot: BotScheduleStatusItem) => {
     setBotBusyKey(bot.bot_key);

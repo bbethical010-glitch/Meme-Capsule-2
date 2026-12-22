@@ -16,7 +16,7 @@ const portals: PortalOption[] = [
   },
   {
     label: "ADMIN",
-    description: "Manage storage, schedules, notifications, and analytics.",
+    description: "Manage storage, schedules, and notifications.",
     href: "/admin",
     className: "landing-option-admin",
   },

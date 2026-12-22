@@ -163,7 +163,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
     // Trigger authoritative consensus resolution
     const consensusRes = await applyConsensus(env, memeId);
-    await invalidateCorpusCaches(env);
+    if (!consensusRes.settled) await invalidateCorpusCaches(env, { privateOnly: true });
 
     if (consensusRes.outcome === "pending") {
       const votesCnt = Number(consensusRes.split?.replace("votes:", "") || 1);

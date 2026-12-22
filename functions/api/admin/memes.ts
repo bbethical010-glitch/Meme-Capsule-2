@@ -9,7 +9,7 @@ import {
 } from "../../_shared/d1r2";
 import { intakeMeme } from "../../_shared/intake";
 import { purgeMeme, getCorpusSummary } from "../../_shared/corpus";
-import { invalidateCorpusCaches } from "../../_shared/corpusCache";
+import { cachedPageCount, invalidateCorpusCaches } from "../../_shared/corpusCache";
 
 type SavePayload = {
   meme?: Partial<Meme>;
@@ -199,10 +199,17 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   // 2. Count filtered rows
   let totalCount = 0;
   if (isVaultQuery) {
-    const countSql = `SELECT COUNT(*) as filtered_count FROM memes m LEFT JOIN meme_curation_final f ON m.id = f.meme_id LEFT JOIN ingestion_jobs j ON m.id = j.meme_id ${whereClause}`;
-    const countStmt = params.length > 0 ? env.DB.prepare(countSql).bind(...params) : env.DB.prepare(countSql);
-    const countRes = await countStmt.first<{ filtered_count: number }>();
-    totalCount = Number(countRes?.filtered_count) || 0;
+    const countKey = q ? "" : JSON.stringify(["vault", whereClause, params]);
+    totalCount = await cachedPageCount(env, countKey, freshSummary, async () => {
+      // Both joins are one-to-one by meme_id. Only filters need them for the count.
+      const jobsJoin = batchIdFilter ? "LEFT JOIN ingestion_jobs j ON m.id = j.meme_id" : "";
+      const finalJoin = whereClause.includes("f.corpus_status")
+        ? "LEFT JOIN meme_curation_final f ON m.id = f.meme_id" : "";
+      const countSql = `SELECT COUNT(*) as filtered_count FROM memes m ${finalJoin}
+        ${jobsJoin} ${whereClause}`;
+      const count = await env.DB.prepare(countSql).bind(...params).first<{ filtered_count: number }>();
+      return Number(count?.filtered_count) || 0;
+    });
   }
 
   // 3. Fetch query page (or all if unbounded legacy)
@@ -367,13 +374,13 @@ export const onRequestDelete: PagesFunction<Env> = async ({ request, env }) => {
     }
 
     // Single deletion writer: purgeMeme handles R2 delete, 12 child tables cascade, and audit log
-    await purgeMeme(env, id, {
+    const removal = await purgeMeme(env, id, {
       actor: "admin",
       reason: "admin_delete",
       detail: "Purged via Admin API"
     });
 
-    return json({ success: true, memeId: id });
+    return json({ success: true, memeId: id, cleanup_pending: Boolean(removal.cleanupPending) });
   } catch (error) {
     return json({ error: error instanceof Error ? error.message : "Unable to delete meme." }, { status: 400 });
   }

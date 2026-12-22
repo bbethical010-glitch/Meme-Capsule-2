@@ -6,12 +6,36 @@ architecture: Cloudflare Pages + Functions + D1 (SQLite) + R2 Media CDN + Worker
 deployed_url: https://meme-capsule-eww.pages.dev
 mobile_companion_app: com.meme.capsule (v3.8 / versionCode 29; v3.7 / versionCode 28 on Google Play)
 web_companion_platform: https://memecapsule.wtf
-updated: 2026-12-21
+updated: 2026-12-22
 ---
 
 # Project State: Meme Capsule (Serverless Edge Backend & Curation Engine)
 
 ## 1. Executive Snapshot
+
+### Release hold · 22 December 2026
+
+The [post-retirement audit](BACKEND_POST_ANALYTICS_AUDIT.md) reproduced shared media deletion, inconsistent force-removal visibility, stale delivery and partial bulk commits. The local build and 354 tests passed twice. Resolve the four blockers and verify historical expiry and staging before deployment.
+
+### Application analytics retirement and Drive fix · 2026-12-22 · local candidate
+
+[Cutover guide](ANALYTICS_RETIREMENT.md) supersedes prior analytics deployment plans. Drive now follows indexed prefix pages and stops on incomplete results. The current build ignores event uploads, retires reporting APIs and removes the LIVE UI. The corrected feed is in the [archive](../archive/analytics/README.md). Preserve shared KV and SuperAdmin deletion. Before release, arrange expiry of existing records and retire the standalone aggregation Worker separately. No remote operation or mobile release is included.
+
+### Backend safety fixes · 2026-12-22 · verified locally, pending staging
+
+The [six audit fixes](BACKEND_P0_P1_P2_PREDEPLOYMENT_AUDIT.md) passed 340 automated checks. Storage cleanup follows a committed, guarded receipt. Historical judge evidence is protected. Android quota reservation, LIVE event-minute replacement and ranking publication are transactional. The [041 and 042 release steps](DATABASE.md#cleanup-and-history-migrations-041-and-042) are mandatory for the follow-up code. Production schema, R2 ownership and account usage remain unverified. See the later carousel and archived feed checks above.
+
+### Backend P2 verified locally (2026-12-22)
+
+The internal analytics dashboard requests visible panels, reuses rollups and stops background polling. Drive shares one pending count. Vault and SuperAdmin reuse filtered totals. [Measurements](CLOUDFLARE_RESOURCE_AUDIT.md#12-backend-p2) show 30,171 initial cold Overview reads versus 752,705 previously in a local replay. All 326 automated tests passed. [Release checks](DATABASE.md#p2-release-checks) remain pending on staging. No additional migration or APK is required for P2.
+
+### Backend P1 verified locally (2026-12-21)
+
+[Migration 040 and release checks](DATABASE.md#migration-040-and-p1-release-checks) cover four retired Android indexes and two new log indexes. Uploads check quotas in groups. Maintenance groups expiry deletes, bounds work and shares archive tallies with bulk resolution. Private votes and drafts refresh curation caches only. The local curation and Drive Worker configurations now include the existing Pages KV binding. [Local results and limitations](CLOUDFLARE_RESOURCE_AUDIT.md#11-backend-p1) include the 90,000-event test. Remote checks, migrations and deployment remain pending.
+
+### Backend P0 changes verified locally (2026-12-21)
+
+The analytics worker uses bounded time-ordered expiry, conditional rollups and guarded legacy totals. The worker and manual recalculation share ranking and global-stat writes. Drive duplicate lookups now batch reads and fail closed if a batch is incomplete. [Migration 039](DATABASE.md#migration-039-and-p0-release-checks) and production checks are pending. [The original capacity comparison](D1-Capacity-Comparison.md) also models changes beyond P0.
 
 ### Report fixes verified locally (2026-12-21)
 

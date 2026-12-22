@@ -2,6 +2,8 @@
 
 ## Overview
 
+The [application analytics archive](../archive/analytics/README.md) is outside the release roots. See [cutover and tests](ANALYTICS_RETIREMENT.md).
+
 Meme Capsule is a minimalist curated meme PWA built with Vite + React + TypeScript and deployed on Cloudflare Pages. The backend uses Cloudflare R2 (file storage) and D1 (SQLite database) — all on one platform with zero external vendor dependencies.
 
 The root route renders `src/LandingPage.tsx`, an internal portal selector for
@@ -1590,7 +1592,11 @@ meme application/
 │   │   ├── 035_report_moderation.sql
 │   │   ├── 036_report_integrity.sql
 │   │   ├── 037_report_ingestion.sql
-│   │   └── 038_report_queue.sql
+│   │   ├── 038_report_queue.sql
+│   │   ├── 039_drive_lookup_indexes.sql
+│   │   ├── 040_backend_usage_indexes.sql
+│   │   ├── 041_cleanup_guards.sql
+│   │   └── 042_force_history.sql
 │   ├── schema.sql                                    # SQLite schema for meme metadata
 │   └── seed.sql
 ├── docs                                              # Dedicated project documentation folder
@@ -1602,6 +1608,7 @@ meme application/
 │   ├── AGENT_RULES.md
 │   ├── AGENTS.md
 │   ├── AI_PREJUDGE_CURATE_ANALYSIS.md
+│   ├── ANALYTICS_RETIREMENT.md                        # Current release guide
 │   ├── ANALYTICS_API_SPEC.md
 │   ├── ANALYTICS_DASHBOARD_PRODUCTION_PLAN.md
 │   ├── ANALYTICS_PRODUCTION_IMPLEMENTATION_PLAN.md
@@ -1618,6 +1625,7 @@ meme application/
 │   ├── CLOUDFLARE_LIMITS_AND_SCALING_RESEARCH.md
 │   ├── CLOUDFLARE_RESOURCE_AUDIT.md
 │   ├── DATABASE.md                                   # Database and storage architecture docs
+│   ├── D1-Capacity-Comparison.md
 │   ├── FORCE_REMOVE_FEATURE.md
 │   ├── FUTURE_ENHANCEMENTS_AND_SCALING_BACKLOG.md
 │   ├── GEMINI.md
@@ -1639,8 +1647,8 @@ meme application/
 │   ├── _shared                                       # Shared utilities for all API routes
 │   │   ├── aiJudgeAuth.ts
 │   │   ├── aiVisionEvaluator.ts
-│   │   ├── analyticsCache.ts
-│   │   ├── analyticsFormulas.ts
+│   │   ├── retiredAnalytics.ts                        # HTTP 410
+│   │   ├── botStatus.ts                               # Shared Drive bot status
 │   │   ├── catAuth.ts
 │   │   ├── catConsensus.ts
 │   │   ├── corpus.ts
@@ -1659,7 +1667,6 @@ meme application/
 │   │   ├── googleDriveAuth.ts
 │   │   ├── ingestion.ts
 │   │   ├── intake.ts
-│   │   ├── liveAnalytics.ts
 │   │   ├── pages.ts                                  # Cloudflare Pages type definitions
 │   │   ├── rateLimitMemory.ts
 │   │   ├── moderationCleanup.ts
@@ -1674,14 +1681,7 @@ meme application/
 │   │   │   ├── ai
 │   │   │   │   └── override.ts
 │   │   │   ├── analytics
-│   │   │   │   ├── meme
-│   │   │   │   │   └── [memeId].ts
-│   │   │   │   ├── insights.ts
-│   │   │   │   ├── overview.ts
-│   │   │   │   ├── rankings.ts
-│   │   │   │   ├── recalculate.ts
-│   │   │   │   ├── reset.ts
-│   │   │   │   └── trends.ts
+│   │   │   │   └── [[path]].ts                       # HTTP 410
 │   │   │   ├── corpus
 │   │   │   │   ├── ghosts.ts
 │   │   │   │   ├── migrate-legacy.ts
@@ -1734,22 +1734,9 @@ meme application/
 │   │   │   ├── next-meme.ts
 │   │   │   └── runs.ts
 │   │   ├── analytics
-│   │   │   ├── live
-│   │   │   │   ├── _shared.ts
-│   │   │   │   ├── feed.ts
-│   │   │   │   ├── health.ts
-│   │   │   │   ├── insights.ts
-│   │   │   │   ├── rebuild.ts
-│   │   │   │   └── summary.ts
-│   │   │   ├── ai-insights.ts
-│   │   │   ├── audience.ts
-│   │   │   ├── content.ts
-│   │   │   ├── deletion.ts
-│   │   │   ├── events.ts
-│   │   │   ├── funnel.ts
-│   │   │   ├── overview.ts
-│   │   │   ├── retention.ts
-│   │   │   └── trends.ts
+│   │   │   ├── [[path]].ts                           # HTTP 410
+│   │   │   ├── deletion.ts                           # Historical privacy requests
+│   │   │   └── events.ts                             # Ignore old APK uploads
 │   │   ├── cat
 │   │   │   ├── admin                                 # Admin dashboard
 │   │   │   │   ├── force-removals.ts
@@ -1814,8 +1801,11 @@ meme application/
 │   ├── manifest.webmanifest                          # PWA manifest
 │   └── sw.js                                         # Service worker for offline support
 ├── scripts                                           # Selected verification tools
+│   ├── verify-analytics-retirement.mjs
 │   ├── report-release.test.mjs                         # Local destructive moderation checks
-│   └── report-schema-preflight.sql                     # Read-only database readiness check
+│   ├── report-schema-preflight.sql                     # Read-only database readiness check
+│   ├── rollback-040.sql                                # Reverse P1 index changes
+│   └── rollback-041.sql                                # Before 042 only
 ├── src                                               # Frontend source code
 │   ├── admin                                         # Admin dashboard
 │   │   ├── sql-runner
@@ -1838,13 +1828,6 @@ meme application/
 │   │   ├── aiJudge.css
 │   │   ├── aiJudgeApi.ts
 │   │   └── AiJudgeApp.tsx
-│   ├── analytics
-│   │   ├── analyticsFlush.ts
-│   │   ├── analyticsQueue.ts
-│   │   ├── analyticsTypes.ts
-│   │   ├── deviceId.ts
-│   │   ├── index.ts
-│   │   └── useAnalytics.ts
 │   ├── categorise
 │   │   ├── superadmin
 │   │   │   ├── CategoryDistribution.tsx
@@ -1871,8 +1854,6 @@ meme application/
 │   │   │   ├── aiJudgePrompt.ts
 │   │   │   ├── aiJudgeTypes.ts
 │   │   │   └── useAiJudgeLoop.ts
-│   │   ├── analytics-preview
-│   │   │   └── AnalyticsPreviewPage.tsx
 │   │   ├── editor
 │   │   │   ├── exportCanvas.ts
 │   │   │   ├── ImageEditorModal.tsx
@@ -1905,7 +1886,8 @@ meme application/
 │   │   ├── adminApi.ts                               # Frontend → admin API client
 │   │   ├── adminCollection.ts                        # Local admin collection (localStorage)
 │   │   ├── localState.ts                             # Local device state (favorites, LOLs)
-│   │   └── memeApi.ts                                # Frontend → public meme API client
+│   │   ├── memeApi.ts                                # Frontend → public meme API client
+│   │   └── visiblePolling.ts                          # Visibility-aware request scheduling
 │   ├── types
 │   │   └── corpus.ts
 │   ├── base.css
@@ -1918,10 +1900,14 @@ meme application/
 │   ├── aiJudgeQueues.test.ts
 │   ├── aiJudgeResilience.test.ts
 │   ├── analytics.test.ts
+│   ├── analyticsAggregator.test.ts
+│   ├── analyticsRetirement.test.ts
 │   ├── bulkIngestion.test.ts
+│   ├── corpusCache.test.ts
 │   ├── corpusConsensus.test.ts
 │   ├── corpusMigration.test.ts
 │   ├── curationConsensus.test.mjs
+│   ├── dashboard.test.ts
 │   ├── curationCountersSync.test.ts
 │   ├── editor.test.ts
 │   ├── gdriveAutonomyPipeline.test.ts
@@ -1934,7 +1920,7 @@ meme application/
 │   ├── rollingBatchAndBridge.test.ts
 │   └── vault.test.ts
 ├── workers
-│   ├── analyticsAggregator.ts
+│   ├── retiredAnalytics.ts
 │   ├── curationMaintenance.ts
 │   ├── driveAutomationWorker.ts
 │   ├── notificationScheduler.ts

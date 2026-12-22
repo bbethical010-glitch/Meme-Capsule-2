@@ -12,7 +12,7 @@ import { json, type Env } from "../../_shared/d1r2";
 import { validateSession } from "../../_shared/catAuth";
 import { refreshBatchStatus } from "../../_shared/ingestion";
 import { transitionMeme } from "../../_shared/corpus";
-import { invalidateCorpusCaches } from "../../_shared/corpusCache";
+import { invalidateCorpusCaches, withCorpusInvalidationBatch } from "../../_shared/corpusCache";
 
 interface AdvisorySavePayload {
   meme_id: string;
@@ -31,7 +31,7 @@ interface AdvisorySavePayload {
   judge_key?: "judge4";
 }
 
-export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
+export const onRequestPost: PagesFunction<Env> = ({ request, env: bindings }) => withCorpusInvalidationBatch(bindings, async env => {
   try {
     const sessionUser = await validateSession(request, env);
     if (!sessionUser) {
@@ -128,7 +128,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         ).run();
       }
 
-      await invalidateCorpusCaches(env);
+      await invalidateCorpusCaches(env, { privateOnly: true });
       return json({
         success: true,
         meme_id: actualMemeId,
@@ -316,7 +316,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       }
     }
 
-    await invalidateCorpusCaches(env);
+    await invalidateCorpusCaches(env, { privateOnly: true });
     return json({
       success: true,
       meme_id: actualMemeId,
@@ -327,5 +327,4 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     const message = err instanceof Error ? err.message : "Error saving advisory evaluation";
     return json({ error: message }, { status: 500 });
   }
-};
-
+});

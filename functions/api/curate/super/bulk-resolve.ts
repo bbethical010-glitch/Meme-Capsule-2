@@ -14,12 +14,12 @@ import type { PagesFunction } from "../../../_shared/pages";
 import { json, type Env } from "../../../_shared/d1r2";
 import { validateSession } from "../../../_shared/catAuth";
 import { ensureCurationTables } from "../../../_shared/curateDb";
-import { applyConsensus } from "../../../_shared/corpus";
-import { invalidateCorpusCaches } from "../../../_shared/corpusCache";
+import { applyConsensus, archiveVoteTotals } from "../../../_shared/corpus";
+import { withCorpusInvalidationBatch } from "../../../_shared/corpusCache";
 
 type BulkResolveMode = "complete_backlog" | "majority_keep";
 
-export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
+export const onRequestPost: PagesFunction<Env> = ({ request, env: bindings }) => withCorpusInvalidationBatch(bindings, async env => {
   try {
     await ensureCurationTables(env.DB);
     const sessionUser = await validateSession(request, env);
@@ -36,46 +36,16 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     const rawMode = (body.mode || body.action || "complete_backlog").trim().toLowerCase();
     const mode: BulkResolveMode =
       rawMode === "majority_keep" ? "majority_keep" : "complete_backlog";
-    const chunkLimit = Math.max(1, Math.min(50, Number(body.limit || 50)));
-
-    // Resolve live designated human judge IDs once
-    const { results: judgeUsers } = await env.DB.prepare(
-      "SELECT id FROM cat_users WHERE username IN ('judge1', 'judge2', 'judge3')"
-    ).all<{ id: string }>();
-    const designatedJudgeIds = Array.from(
-      new Set([...(judgeUsers || []).map((u) => u.id), "user-judge1", "user-judge2", "user-judge3"])
-    );
-    const judgePh = designatedJudgeIds.map(() => "?").join(", ");
-
-    const havingClause =
-      mode === "majority_keep"
-        ? "HAVING COUNT(DISTINCT CASE WHEN c.corpus_status = 'keep' THEN c.user_id END) >= 2"
-        : "HAVING COUNT(DISTINCT c.user_id) >= 3";
-
-    const eligibleBaseSql = `
-      FROM memes m
-      JOIN (
-        SELECT c.meme_id
-        FROM meme_curation c
-        WHERE c.user_id IN (${judgePh})
-          AND c.corpus_status IN ('keep', 'excluded', 'duplicate')
-        GROUP BY c.meme_id
-        ${havingClause}
-      ) v ON m.id = v.meme_id
-      WHERE m.corpus_status = 'archive'
-    `;
-
-    const totalBeforeRes = await env.DB.prepare(`SELECT COUNT(*) AS cnt ${eligibleBaseSql}`)
-      .bind(...designatedJudgeIds)
-      .first<{ cnt: number }>();
-    const totalEligibleBefore = Number(totalBeforeRes?.cnt || 0);
-
+    // The dashboard continues using has_more. Reserve room for authentication,
+    // discovery and the most expensive settlement path within 50 D1 calls.
+    const chunkLimit = Math.max(1, Math.min(4, Math.floor(Number(body.limit) || 4)));
+    const { sql, ids } = await archiveVoteTotals(env.DB);
+    const eligible = `FROM (${sql}) WHERE ${mode === "majority_keep" ? "keeps >= 2" : "votes >= 3"}`;
     const { results } = await env.DB.prepare(`
-      SELECT m.id
-      ${eligibleBaseSql}
-      ORDER BY m.uploaded_at ASC
-      LIMIT ?
-    `).bind(...designatedJudgeIds, chunkLimit).all<{ id: string }>();
+      SELECT id, COUNT(*) OVER () AS total ${eligible}
+      ORDER BY uploaded_at ASC, id ASC LIMIT ?
+    `).bind(...ids, chunkLimit).all<{ id: string; total: number }>();
+    const totalEligibleBefore = Number(results[0]?.total || 0);
 
     const candidates = results || [];
     let resolvedCount = 0;
@@ -94,14 +64,10 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       }
     }
 
-    if (resolvedCount > 0) {
-      await invalidateCorpusCaches(env);
-    }
-
-    const totalAfterRes = await env.DB.prepare(`SELECT COUNT(*) AS cnt ${eligibleBaseSql}`)
-      .bind(...designatedJudgeIds)
-      .first<{ cnt: number }>();
-    const remaining = Number(totalAfterRes?.cnt || 0);
+    const totalAfterRes = resolvedCount > 0
+      ? await env.DB.prepare(`SELECT COUNT(*) AS cnt ${eligible}`).bind(...ids).first<{ cnt: number }>()
+      : null;
+    const remaining = Number(totalAfterRes?.cnt ?? totalEligibleBefore);
 
     return json({
       success: true,
@@ -122,4 +88,4 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     const msg = err instanceof Error ? err.message : "Error executing bulk resolve";
     return json({ error: msg }, { status: 500 });
   }
-};
+});

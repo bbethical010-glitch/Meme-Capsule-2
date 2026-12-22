@@ -78,6 +78,7 @@ function createSqliteD1(sqlite: DatabaseSync): D1Database {
       meta: { duration: 0 },
     }),
     run: async () => {
+      if (/^\s*SELECT\b/i.test(sql)) return wrap(sql, params).all();
       const info = sqlite.prepare(sql).run(...params);
       return {
         results: [],

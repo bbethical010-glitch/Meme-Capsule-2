@@ -1,5 +1,7 @@
 # Android Analytics Production Implementation Plan
 
+> Historical reference. The current local release retires app analytics. Follow the [retirement guide](ANALYTICS_RETIREMENT.md) before any release.
+
 > **Status:** Foundation implemented; production rollout pending
 > **Scope:** Android telemetry ingestion, live KPI dashboard, privacy controls, operations, and deployment
 > **Repository:** Meme Capsule serverless backend and internal workbenches

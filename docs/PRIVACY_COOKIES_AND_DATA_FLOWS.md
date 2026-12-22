@@ -15,6 +15,14 @@
 
 ---
 
+## Application analytics retirement · local candidate
+
+[Release checks and retention obligations](ANALYTICS_RETIREMENT.md) take precedence over previous backend collection descriptions below. Both event handlers discard incoming traffic without reading bodies or writing event records. Devices can still transmit data to the edge. The separate Android client, public website and provider-level request logging were outside this change. SuperAdmin deletion remains authorized and audited. No historical records were purged. Arrange continued expiry before retiring the old aggregation schedule. No new third-party recipient is introduced.
+
+## Pending backend release · 22 December 2026
+
+[041 and 042](DATABASE.md#cleanup-and-history-migrations-041-and-042) retain a frozen historical copy of judge force removals and an indexed current copy in D1. New force-removal history retains meme ID, title, URL or path, actor ID and name, reason, timestamp and cleanup status. The 180-day purge receipt pruning job excludes manual force removals and open cleanup jobs. A database removal can precede physical object deletion. Failed or unsafe cleanup can leave media pending review. Restrict access to both history tables, receipts, backups and storage. Review retention obligations before rollout. Android event fields, consent checks and raw retention are unchanged. No additional external provider receives data.
+
 ## TABLE OF CONTENTS
 
 1. [Executive Summary & Scope](#1-executive-summary--scope)
@@ -317,3 +325,7 @@ event names, groups, receive times, app versions, and up to three scalar allowli
 properties. It never returns user hashes, session IDs, raw property blobs, tokens, IP
 addresses, or geographic data. `android_live_presence` is covered by the verified deletion
 flow and 48-hour last-seen retention; minute and hourly rollups contain no user hashes.
+
+### Internal dashboard P2 · pending deployment
+
+The server checks SuperAdmin access on each Android analytics request. Historical aggregate responses can remain in shared KV for five minutes. LIVE summary counters and insights can be reused within one runtime for up to 15 seconds. Deletion and rebuild handlers request cache invalidation. Cross-location propagation may lag. The event feed bypasses these caches. The dashboard keeps at most 200 feed items in component memory. Hidden tabs stop automatic requests. Vault and SuperAdmin reuse numeric pagination totals locally for up to 30 seconds and bypass this cache for searches. P2 adds no tracking SDK, identifier or external recipient.

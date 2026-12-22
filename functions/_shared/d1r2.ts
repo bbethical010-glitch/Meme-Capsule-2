@@ -9,9 +9,6 @@ export type Env = {
   ADMIN_API_TOKEN?: string;
   R2_PUBLIC_URL?: string;
   ANALYTICS_KV?: KVNamespace;
-  ANALYTICS_APP_TOKEN?: string;
-  ANALYTICS_APP_TOKEN_PREVIOUS?: string;
-  ANALYTICS_MAX_EVENTS_PER_INSTALL_HOUR?: string;
   FIREBASE_PROJECT_ID?: string;
   FIREBASE_CLIENT_EMAIL?: string;
   FIREBASE_PRIVATE_KEY?: string;
@@ -20,6 +17,7 @@ export type Env = {
   GOOGLE_DRIVE_FOLDER_ID?: string;
   GOOGLE_DRIVE_SERVICE_ACCOUNT?: string;
   DRIVE_WORKER_TOKEN?: string;
+  ENABLE_CF_DRIVE_CRON?: string;
   APPS_SCRIPT_BRIDGE_TOKEN?: string;
   GITHUB_DISPATCH_TOKEN?: string;
   GITHUB_REPO?: string;
