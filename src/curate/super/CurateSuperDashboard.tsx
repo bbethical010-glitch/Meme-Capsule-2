@@ -56,47 +56,55 @@ export default function CurateSuperDashboard({
   const [bulkNotice, setBulkNotice] = useState<string>("");
   const bulkStopRef = useRef<boolean>(false);
 
-  const latestLoad = useRef(0);
-  const loadData = useCallback(async (forceFresh = false) => {
-    const loadId = ++latestLoad.current;
+  const latestSummaryLoad = useRef(0);
+  const latestMemesLoad = useRef(0);
+
+  const loadSummary = useCallback(async (forceFresh = false) => {
+    const loadId = ++latestSummaryLoad.current;
+    try {
+      const sumRes = await fetchSuperSummary(forceFresh);
+      if (loadId === latestSummaryLoad.current) {
+        setSummary(sumRes);
+        setLastRefreshed(new Date().toLocaleTimeString());
+      }
+    } catch (err) {
+      console.error("Error fetching super summary:", err);
+    }
+  }, []);
+
+  const loadMemes = useCallback(async (forceFresh = false) => {
+    const loadId = ++latestMemesLoad.current;
     setLoading(true);
     try {
-      const summaryPromise = fetchSuperSummary(forceFresh)
-        .then((sumRes) => {
-          if (loadId === latestLoad.current) setSummary(sumRes);
-        })
-        .catch((err) => {
-          console.error("Error fetching super summary:", err);
-        });
-
       const effectiveSort = CONSENSUS_FILTER_VALUES.has(filter) ? sortOrder : "";
-      const memesPromise = fetchSuperMemes(filter, page, 20, search, effectiveSort, forceFresh)
-        .then((memesRes) => {
-          if (loadId !== latestLoad.current) return;
-          setMemes(memesRes?.memes || []);
-          if (memesRes?.human_judges_roster) {
-            setHumanJudgesRoster(memesRes.human_judges_roster);
-          }
-          setTotalPages(memesRes?.total_pages || 1);
-          setTotalCount(memesRes?.total || 0);
-        })
-        .catch((err) => {
-          console.error("Error fetching super memes:", err);
-        });
-
-      await Promise.allSettled([summaryPromise, memesPromise]);
-      if (loadId === latestLoad.current) setLastRefreshed(new Date().toLocaleTimeString());
+      const memesRes = await fetchSuperMemes(filter, page, 20, search, effectiveSort, forceFresh);
+      if (loadId !== latestMemesLoad.current) return;
+      setMemes(memesRes?.memes || []);
+      if (memesRes?.human_judges_roster) {
+        setHumanJudgesRoster(memesRes.human_judges_roster);
+      }
+      setTotalPages(memesRes?.total_pages || 1);
+      setTotalCount(memesRes?.total || 0);
+      setLastRefreshed(new Date().toLocaleTimeString());
     } catch (err) {
-      console.error("Error loading superadmin dashboard:", err);
+      console.error("Error fetching super memes:", err);
     } finally {
-      if (loadId === latestLoad.current) setLoading(false);
+      if (loadId === latestMemesLoad.current) setLoading(false);
     }
   }, [filter, page, search, sortOrder]);
 
+  const loadData = useCallback(async (forceFresh = false) => {
+    await Promise.allSettled([loadSummary(forceFresh), loadMemes(forceFresh)]);
+  }, [loadSummary, loadMemes]);
+
   useEffect(() => {
-    const timer = window.setTimeout(() => void loadData(false), search ? 300 : 0);
-    return () => { window.clearTimeout(timer); latestLoad.current++; };
-  }, [loadData, search]);
+    void loadSummary(false);
+  }, [loadSummary]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void loadMemes(false), search ? 300 : 0);
+    return () => { window.clearTimeout(timer); latestMemesLoad.current++; };
+  }, [loadMemes, search]);
 
   // Intercept Ctrl+R / Cmd+R to silently refresh dashboard data without full page reload
   useEffect(() => {
@@ -149,12 +157,12 @@ export default function CurateSuperDashboard({
             : `✓ Backlog settled ${totalResolved} completed 3-vote memes (${remaining} remaining).`
         );
       }
-      await loadData(true);
+      await loadData(false);
     } catch (err: any) {
       setBulkNotice(
         `Bulk resolve stopped after ${totalResolved} resolved: ${err?.message || "Unknown error"}`
       );
-      await loadData(true);
+      await loadData(false);
     } finally {
       setBulkLoading(false);
     }
@@ -847,7 +855,7 @@ export default function CurateSuperDashboard({
           memes={memes}
           roster={humanJudgesRoster}
           loading={loading}
-          onRefresh={() => loadData(true)}
+          onRefresh={() => loadData(false)}
         />
 
         {/* 5. Pagination Bar */}

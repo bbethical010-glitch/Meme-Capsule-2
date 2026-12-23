@@ -92,13 +92,14 @@ export interface SendPushParams {
   title: string;
   body: string;
   data?: Record<string, string>;
+  ttl?: number;
 }
 
 export async function sendFcmMessage(
   env: Env,
   accessToken: string,
   params: SendPushParams
-): Promise<{ success: boolean; unregistered?: boolean; error?: string }> {
+): Promise<{ success: boolean; unregistered?: boolean; error?: string; unknown?: boolean; provider?: string }> {
   const projectId = params.projectId || env.FIREBASE_PROJECT_ID;
   if (!projectId) {
     return { success: false, error: "FIREBASE_PROJECT_ID not configured" };
@@ -118,6 +119,7 @@ export async function sendFcmMessage(
       data: params.data || {},
       android: {
         priority: "HIGH",
+        ...(params.ttl !== undefined ? { ttl: params.ttl + "s" } : {}),
         notification: {
           sound: "default",
           channel_id: "meme_capsule_drops",
@@ -139,16 +141,18 @@ export async function sendFcmMessage(
   );
 
   if (res.ok) {
-    return { success: true };
+    const receipt = await res.json().catch(()=>({})) as {name?:string};
+    return { success: true, provider: receipt.name };
   }
 
   const errData = (await res.json().catch(() => ({}))) as any;
   const status = errData?.error?.status || "";
-  const isUnregistered = status === "NOT_FOUND" || status === "UNREGISTERED";
+  const isUnregistered = status === "UNREGISTERED" || errData?.error?.details?.some((d: {errorCode?:string})=>d.errorCode==="UNREGISTERED");
 
   return {
     success: false,
     unregistered: isUnregistered,
-    error: errData?.error?.message || `FCM error ${res.status}`,
+    unknown: res.status >= 500 || res.status === 408,
+    error: `FCM ${res.status} ${status}`,
   };
 }

@@ -28,8 +28,7 @@ import {
 } from "../lib/adminCollection";
 import type { MemeInputMethod, MemeStatus, Rarity } from "../types";
 import SqlRunner from "./sql-runner/SqlRunner";
-import PushNotifications from "./PushNotifications";
-import ScheduledNotifications from "./ScheduledNotifications";
+const NotificationRoom = React.lazy(() => import("./NotificationRoom"));
 import BulkIngestionWorkspace from "./BulkIngestionWorkspace";
 import AutomationLogsTab from "./AutomationLogsTab";
 import AppConfigPanel from "./AppConfigPanel";
@@ -246,7 +245,7 @@ export default function AdminApp() {
   // Filtering & Pagination
   const [searchTerm, setSearchTerm] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState(searchTerm);
-  const { summary: corpusSummary, refresh: refreshCorpusSummary } = useCorpusSummary(adminToken);
+  const { summary: corpusSummary, refresh: refreshCorpusSummary } = useCorpusSummary(adminToken, { autoFetch: false });
   const [statusFilter, setStatusFilter] = useState<"all" | "draft" | "archive" | "active" | "conflict" | "excluded">("all");
   const [currentPage, setCurrentPage] = useState(1);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -405,7 +404,7 @@ export default function AdminApp() {
       setInspectedMeme(updatedMeme);
       if (settled) {
         setNotice(`Vote saved & 3-judge consensus settled for ${meme.id}: ${String(outcome).toUpperCase()} (${data.consensus?.split || ""}).`);
-        await loadBackend(currentPage, pageSize, { includeStats: true, syncSummary: true, freshSummary: true });
+        await loadBackend(currentPage, pageSize, { includeStats: false, syncSummary: true, freshSummary: false });
       } else {
         setNotice(`Human judge vote recorded for ${meme.id} (${curationAction.toUpperCase()} — ${data.consensus?.split || "pending"} awaiting remaining judges).`);
       }
@@ -593,8 +592,8 @@ export default function AdminApp() {
       return;
     }
 
-    const includeStats = options?.includeStats ?? true;
-    const shouldSyncSummary = options?.syncSummary ?? includeStats;
+    const includeStats = options?.includeStats ?? false;
+    const shouldSyncSummary = options?.syncSummary ?? true;
     const freshSummary = options?.freshSummary ?? false;
 
     setIsSyncing(true);
@@ -645,7 +644,7 @@ export default function AdminApp() {
   const handleAutoRefresh = useCallback(async () => {
     if (!adminToken.trim()) return;
     try {
-      await loadBackend(currentPage, pageSize, { includeStats: true, syncSummary: true, freshSummary: true });
+      await loadBackend(currentPage, pageSize, { includeStats: false, syncSummary: true, freshSummary: true });
     } catch {
       // Silent error on background auto-refresh
     }
@@ -730,7 +729,7 @@ export default function AdminApp() {
       setNotice(
         `✅ R2 Sync completed: +${totalAdded} new Draft meme(s) indexed, ${totalDraftsVerified} draft(s) hash-verified, ${totalRejected + totalDraftsFailed} rejected/failed, ${totalSkipped} already in D1.`
       );
-      await loadBackend(1, pageSize, { includeStats: true, syncSummary: true, freshSummary: true });
+      await loadBackend(1, pageSize, { includeStats: false, syncSummary: true, freshSummary: false });
     } catch (error) {
       setNotice(
         error instanceof Error
@@ -782,7 +781,7 @@ export default function AdminApp() {
         }
       }
       setNotice(`AI Judge completed: ${totalPromoted} promoted to Archive, ${totalFailed} skipped/unverified.`);
-      await loadBackend(currentPage, pageSize, { includeStats: true, syncSummary: true, freshSummary: true });
+      await loadBackend(currentPage, pageSize, { includeStats: false, syncSummary: true, freshSummary: false });
     } catch (err: any) {
       setNotice(err?.message || "Error running AI Judge.");
     } finally {
@@ -828,7 +827,7 @@ export default function AdminApp() {
       setNotice(
         `Intake verification completed: ${totalVerified} verified, ${totalRejected} rejected (${lastRemaining} remaining unverified).`
       );
-      await loadBackend(currentPage, pageSize, { includeStats: true, syncSummary: true, freshSummary: true });
+      await loadBackend(currentPage, pageSize, { includeStats: false, syncSummary: true, freshSummary: false });
     } catch (err: any) {
       setNotice(err?.message || "Error verifying intake.");
     } finally {
@@ -860,7 +859,7 @@ export default function AdminApp() {
         throw new Error(data.error || "Failed running legacy migration.");
       }
       setNotice(`Migration successful! New distribution: ${data.after.active} Active, ${data.after.archive} Archive, ${data.after.conflict} Conflict, ${data.after.excluded} Excluded, ${data.after.draft} Draft.`);
-      await loadBackend(currentPage, pageSize, { includeStats: true, syncSummary: true, freshSummary: true });
+      await loadBackend(currentPage, pageSize, { includeStats: false, syncSummary: true, freshSummary: false });
     } catch (err: any) {
       setNotice(err?.message || "Error running legacy migration.");
     } finally {
@@ -892,7 +891,7 @@ export default function AdminApp() {
         throw new Error(data.error || "Failed purging ghost rows.");
       }
       setNotice(`Machine 7 Furnace complete! Vanished ${data.purged_count} ghost rows. Clean Total Corpus: ${data.after_summary.total}.`);
-      await loadBackend(currentPage, pageSize, { includeStats: true, syncSummary: true, freshSummary: true });
+      await loadBackend(currentPage, pageSize, { includeStats: false, syncSummary: true, freshSummary: false });
     } catch (err: any) {
       setNotice(err?.message || "Error running ghost purge.");
     } finally {
@@ -1020,7 +1019,7 @@ export default function AdminApp() {
         setNotice(msg);
         setSelectedIds(new Set());
         setInspectedMeme(null);
-        await loadBackend(currentPage, pageSize, { includeStats: true, syncSummary: true, freshSummary: true });
+        await loadBackend(currentPage, pageSize, { includeStats: false, syncSummary: true, freshSummary: false });
       } else {
         setNotice("Hard delete returned unsuccessful response.");
       }
@@ -1132,7 +1131,7 @@ export default function AdminApp() {
             {isSyncing ? "SYNCING..." : "REFRESH (Ctrl+R)"}
           </button>
           <button
-            onClick={adminToken ? () => loadBackend(currentPage, pageSize, { includeStats: true, syncSummary: true, freshSummary: true }) : saveToken}
+            onClick={adminToken ? () => loadBackend(currentPage, pageSize, { includeStats: false, syncSummary: true, freshSummary: true }) : saveToken}
             className="icon-btn brutalist-interactive"
             title="Sync / Load Backend"
             disabled={isSyncing}
@@ -1356,9 +1355,12 @@ export default function AdminApp() {
               <AutomationLogsTab adminToken={adminToken} onUnreadCountChange={setUnreadAlertsCount} />
             </div>
           ) : activeTab === "notifications" ? (
-            <div className="brutalist-border brutalist-shadow-black" style={{ background: "var(--background)", flex: 1, minHeight: "600px" }}>
-              <PushNotifications adminToken={adminToken} />
-              <ScheduledNotifications adminToken={adminToken} />
+            <div className="brutalist-border brutalist-shadow-black" style={{ background: "var(--background)", flex: "0 0 auto", minWidth: 0 }}>
+              <React.Suspense fallback={<p>Loading notifications…</p>}><NotificationRoom adminToken={adminToken} /></React.Suspense>
+            </div>
+          ) : activeTab === "app-config" ? (
+            <div className="brutalist-border brutalist-shadow-black" style={{ background: "var(--background)", flex: "0 0 auto", minWidth: 0 }}>
+              <AppConfigPanel adminToken={adminToken} onNotice={setNotice} />
             </div>
           ) : activeTab === "app-config" ? (
             <div className="brutalist-border brutalist-shadow-black" style={{ background: "var(--background)", flex: "0 0 auto", minWidth: 0 }}>

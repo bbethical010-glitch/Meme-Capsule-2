@@ -64,11 +64,15 @@ export async function invalidateCorpusCaches(env: Partial<Env>, options: Invalid
   }
 }
 
+// Coalesce concurrent cold reads per KV namespace + cache key + epoch inside the same isolate.
+const inFlightReads = new WeakMap<KVNamespace, Map<string, Promise<unknown>>>();
+
 /**
  * Race-safe KV read-through cache helper:
  * 1. Captures `epochBefore` prior to running D1 queries.
  * 2. Returns cached data in `0` D1 reads when `!fresh` and cached epoch matches `epochBefore`.
- * 3. After computing D1 results, verifies `epochAfter === epochBefore` before writing to KV so
+ * 3. Coalesces concurrent cold reads for the same key/epoch inside the isolate (single-flight).
+ * 4. After computing D1 results, verifies `epochAfter === epochBefore` before writing to KV so
  *    an in-flight read during a concurrent vote/transition can NEVER poison the cache with stale data.
  */
 export async function readThroughCorpusCache<T>(
@@ -101,22 +105,44 @@ export async function readThroughCorpusCache<T>(
     }
   }
 
-  const data = await loader();
-  if (data === null || data === undefined) {
-    return data;
-  }
-  try {
-    const epochAfter = await getCorpusCacheEpoch(env, privateCache);
-    if (epochAfter === epochBefore) {
-      await kv.put(cacheKey, JSON.stringify({ epoch: epochBefore, data, revision: deliveryRevision, freshUntil: Date.now() + ttlSeconds * 1000 }), {
-        expirationTtl: Math.max(60, ttlSeconds),
-      });
+  const executeAndPublish = async (): Promise<T> => {
+    const data = await loader();
+    if (data === null || data === undefined) {
+      return data;
     }
-  } catch {
-    // Cache write errors are non-fatal
+    try {
+      const epochAfter = await getCorpusCacheEpoch(env, privateCache);
+      if (epochAfter === epochBefore) {
+        await kv.put(cacheKey, JSON.stringify({ epoch: epochBefore, data, revision: deliveryRevision, freshUntil: Date.now() + ttlSeconds * 1000 }), {
+          expirationTtl: Math.max(60, ttlSeconds),
+        });
+      }
+    } catch {
+      // Cache write errors are non-fatal
+    }
+    return data;
+  };
+
+  if (fresh) {
+    return executeAndPublish();
   }
 
-  return data;
+  let kvFlights = inFlightReads.get(kv);
+  if (!kvFlights) {
+    kvFlights = new Map();
+    inFlightReads.set(kv, kvFlights);
+  }
+  const flightKey = `${cacheKey}|${epochBefore}|${deliveryRevision ?? ""}`;
+  const existingFlight = kvFlights.get(flightKey) as Promise<T> | undefined;
+  if (existingFlight) {
+    return existingFlight;
+  }
+
+  const flight = executeAndPublish().finally(() => {
+    kvFlights?.delete(flightKey);
+  });
+  kvFlights.set(flightKey, flight);
+  return flight;
 }
 
 // Keep only numeric pagination totals locally. Search text and page contents
