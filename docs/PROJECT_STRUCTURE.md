@@ -1214,6 +1214,7 @@ meme application/
 │           │   └── tones.md
 │           └── SKILL.md
 ├── .knowledge
+│   ├── .env
 │   ├── .knowledge_meta.json
 │   ├── fetch-knowledge.ps1
 │   ├── fetch-knowledge.sh
@@ -1595,6 +1596,7 @@ meme application/
 │   │   │   ├── frame-03-at-15.038s.png
 │   │   │   └── frame-04-at-19.449s.png
 │   │   └── index.html                                # HTML entry point
+│   ├── .DS_Store
 │   ├── brag-plan.md
 │   ├── brag.mp4
 │   └── composition-brief.md
@@ -1656,9 +1658,11 @@ meme application/
 │   │   ├── AI-SPEC.md
 │   │   ├── Multi-Judge Majority Consensus — curate Implementation Prompt.md
 │   │   └── ROADMAP.md                                # Phase-by-phase development plan
+│   ├── .DS_Store
 │   ├── ADMIN_OVERHAUL_AUDIT.md
 │   ├── AGENT_RULES.md
 │   ├── AGENTS.md
+│   ├── AI_AGENT_SINGLE_SOURCE_OF_TRUTH.md
 │   ├── AI_PREJUDGE_CURATE_ANALYSIS.md
 │   ├── ANALYTICS_API_SPEC.md
 │   ├── ANALYTICS_DASHBOARD_PRODUCTION_PLAN.md
@@ -1686,6 +1690,7 @@ meme application/
 │   ├── GEMINI.md
 │   ├── majority-consensus-curation-walkthrough.md
 │   ├── MEME_CAPSULE_KNOWLEDGE.md
+│   ├── NOTIFICATION_CONTROL_ROOM.md
 │   ├── OPTIMIZATION_PROPOSALS.md
 │   ├── PRIVACY_COOKIES_AND_DATA_FLOWS.md
 │   ├── PROJECT_STRUCTURE.md                          # This file
@@ -1767,7 +1772,9 @@ meme application/
 │   │   │   ├── memes
 │   │   │   │   └── hard-delete.ts
 │   │   │   ├── notifications
+│   │   │   │   ├── _middleware.ts
 │   │   │   │   ├── content-files.ts
+│   │   │   │   ├── control.ts
 │   │   │   │   ├── messages.ts
 │   │   │   │   ├── schedules.ts
 │   │   │   │   ├── send.ts
@@ -1879,12 +1886,15 @@ meme application/
 │   │   ├── DriveAutomationPanel.tsx
 │   │   ├── DuplicateConflictModal.tsx
 │   │   ├── intakeStorage.ts
+│   │   ├── notificationRoom.css
+│   │   ├── NotificationRoom.tsx
 │   │   ├── PushNotifications.tsx
 │   │   └── ScheduledNotifications.tsx
 │   ├── ai-judge
 │   │   ├── aiJudge.css
 │   │   ├── aiJudgeApi.ts
 │   │   └── AiJudgeApp.tsx
+│   ├── analytics
 │   ├── categorise
 │   │   ├── superadmin
 │   │   │   ├── CategoryDistribution.tsx
@@ -1911,6 +1921,7 @@ meme application/
 │   │   │   ├── aiJudgePrompt.ts
 │   │   │   ├── aiJudgeTypes.ts
 │   │   │   └── useAiJudgeLoop.ts
+│   │   ├── analytics-preview
 │   │   ├── editor
 │   │   │   ├── exportCanvas.ts
 │   │   │   ├── ImageEditorModal.tsx
@@ -1954,6 +1965,8 @@ meme application/
 │   ├── types.ts                                      # TypeScript type definitions (Meme, Rarity, etc.)
 │   └── vite-env.d.ts                                 # Vite environment type augmentation
 ├── tests
+│   ├── fixtures
+│   │   └── legacyNotificationScheduler.ts
 │   ├── aiJudgeQueues.test.ts
 │   ├── aiJudgeResilience.test.ts
 │   ├── analytics.test.ts
@@ -1970,6 +1983,7 @@ meme application/
 │   ├── editor.test.ts
 │   ├── gdriveAutonomyPipeline.test.ts
 │   ├── intakeVerification.test.ts
+│   ├── notificationControl.test.ts
 │   ├── notificationDeliveryLog.test.ts
 │   ├── pipelineAuditFixes.test.ts
 │   ├── randomMemeDelivery.test.ts
@@ -1997,7 +2011,15 @@ meme application/
 ├── FORCE_REMOVE_TODO.md
 ├── index.html                                        # HTML entry point
 ├── LIVE_TODO.md
+├── Meme Capsule -  General Push Notifications (2).pdf
+├── Meme Capsule -  General Push Notifications.txt
+├── MEME_CAPSULE_CORPUS_RESTRUCTURE_PLAN_v2.md
 ├── meme_capsule_general_push_notifications.json
+├── meme-capsule-firebase-adminsdk-fbsvc-f137ece66c.json
+├── notifications_bedtime_scroll.json
+├── notifications_evening_transition.json
+├── notifications_insomniac_chaos.json
+├── notifications_morning_slump.json
 ├── package-lock.json                                 # Locked dependency tree
 ├── package.json                                      # Dependencies and scripts
 ├── r2-cors.json

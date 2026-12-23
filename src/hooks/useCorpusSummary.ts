@@ -1,9 +1,13 @@
 import { useState, useEffect, useCallback } from "react";
 import type { CorpusSummaryResponse } from "../types/corpus";
 
-export function useCorpusSummary(authToken?: string) {
+export function useCorpusSummary(
+  authToken?: string,
+  options?: { autoFetch?: boolean }
+) {
+  const autoFetch = options?.autoFetch ?? true;
   const [summary, setSummary] = useState<CorpusSummaryResponse | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(autoFetch);
   const [error, setError] = useState<string | null>(null);
 
   const fetchSummary = useCallback(async (fresh = false) => {
@@ -45,8 +49,10 @@ export function useCorpusSummary(authToken?: string) {
   }, [authToken]);
 
   useEffect(() => {
-    fetchSummary(false);
-  }, [fetchSummary]);
+    if (autoFetch) {
+      fetchSummary(false);
+    }
+  }, [autoFetch, fetchSummary]);
 
   return { summary, loading, error, refresh: fetchSummary };
 }

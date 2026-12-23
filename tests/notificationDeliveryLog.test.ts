@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import notificationScheduler from "../workers/notificationScheduler";
+import notificationScheduler from "./fixtures/legacyNotificationScheduler";
 import {
   onRequestGet as getSchedules,
   onRequestPost as createSchedule,

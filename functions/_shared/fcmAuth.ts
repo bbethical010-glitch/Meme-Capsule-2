@@ -15,7 +15,7 @@ interface OAuthTokenResponse {
   expires_in?: number;
 }
 
-let cachedToken: { accessToken: string; expiresAt: number } | null = null;
+let cachedToken: { project: string; email: string; accessToken: string; expiresAt: number } | null = null;
 
 const base64Url = (value: string | Uint8Array): string => {
   const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
@@ -66,7 +66,7 @@ export const getFcmAuth = async (
 ): Promise<{ accessToken: string; projectId: string }> => {
   const account = readServiceAccount(env);
   const now = Math.floor(Date.now() / 1000);
-  if (cachedToken && cachedToken.expiresAt > now) {
+  if (cachedToken && cachedToken.project === account.project_id && cachedToken.email === account.client_email && cachedToken.expiresAt > now + 60) {
     return { accessToken: cachedToken.accessToken, projectId: account.project_id };
   }
 
@@ -114,6 +114,7 @@ export const getFcmAuth = async (
   }
 
   cachedToken = {
+    project: account.project_id, email: account.client_email,
     accessToken: payload.access_token,
     expiresAt: now + Math.min(payload.expires_in || 3600, 3000),
   };

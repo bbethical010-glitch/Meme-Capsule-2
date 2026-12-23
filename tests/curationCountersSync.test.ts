@@ -563,4 +563,47 @@ describe("Curation counters, batches, failures & non-repeat synchronization", ()
     expect(freshAfterSave.draft_breakdown.ready).toBe(2);
     expect(freshAfterSave.archive_breakdown.ready).toBe(4);
   });
+
+  it("coalesces concurrent cold getCorpusSummary calls (single-flight) and counts failed AI evals accurately", async () => {
+    const { env, sqlite } = setupTestDatabase();
+    // Mark one ready draft (job-d1 / draft-1) as having a failed judge4 evaluation
+    sqlite.exec(`
+      INSERT INTO ingestion_ai_evaluations (id, job_id, meme_id, judge_key, state, created_at, updated_at)
+      VALUES ('eval-d1-fail', 'job-d1', 'draft-1', 'judge4', 'failed', '2026-12-03T10:05:00Z', '2026-12-03T10:05:00Z');
+    `);
+
+    const kvStore = new Map<string, string>();
+    const kv = {
+      get: async (key: string) => kvStore.get(key) ?? null,
+      put: async (key: string, val: string) => {
+        kvStore.set(key, val);
+      },
+      delete: async (key: string) => {
+        kvStore.delete(key);
+      },
+      list: async () => ({ keys: [], list_complete: true, cacheStatus: null }),
+    } as unknown as KVNamespace;
+
+    let prepareCount = 0;
+    const countingDb = {
+      ...env.DB,
+      prepare: (sql: string) => {
+        prepareCount++;
+        return env.DB.prepare(sql);
+      },
+    } as unknown as D1Database;
+    const cachedEnv = { DB: countingDb, ANALYTICS_KV: kv } as Env;
+
+    const [a, b, c] = await Promise.all([
+      getCorpusSummary(cachedEnv),
+      getCorpusSummary(cachedEnv),
+      getCorpusSummary(cachedEnv),
+    ]);
+
+    expect(a).toEqual(b);
+    expect(b).toEqual(c);
+    // 1 single-flight execution instead of 3x queries (around 10 prepares, well below 20)
+    expect(prepareCount).toBeLessThan(15);
+    expect(a.draft_breakdown).toEqual({ ready: 2, failed: 2, force_removed: 1 });
+  });
 });
