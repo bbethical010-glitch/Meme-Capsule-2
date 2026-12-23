@@ -1698,3 +1698,290 @@
   border-color: #f4c300;
   font-weight: 900;
 }
+
+/* App Version Gate (.app-gate-*) */
+.app-gate-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+.push-button-purple {
+  background: #9b30ff;
+  color: #fff;
+}
+.push-button-green {
+  background: #34c759;
+  color: #000;
+}
+.app-gate-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 2px solid #000;
+  box-shadow: 2px 2px #000;
+  font-family: var(--font-display);
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.app-gate-pill.pass { background: #34c759; color: #000; }
+.app-gate-pill.optional { background: #f4c300; color: #000; }
+.app-gate-pill.force { background: #ff3b30; color: #fff; }
+.app-gate-pill.purple { background: #9b30ff; color: #fff; }
+.app-gate-pill.neutral { background: #2a2a2a; color: #e5e2e1; }
+
+.app-gate-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border: 3px solid #000;
+  box-shadow: 4px 4px #000;
+  margin-bottom: 18px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.app-gate-banner.error { background: #3b1214; border-color: #ff3b30; color: #ffb4ab; }
+.app-gate-banner.success { background: #112e1a; border-color: #34c759; color: #b6f7c6; }
+.app-gate-banner.info { background: #241836; border-color: #9b30ff; color: #e9d5ff; }
+
+.app-gate-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 2px solid #000;
+  margin-bottom: 4px;
+}
+.app-gate-section-title h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 20px;
+  color: #f4c300;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.app-gate-section-title span {
+  font-size: 11px;
+  color: var(--on-surface-variant);
+}
+
+.app-gate-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.app-gate-row-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.app-gate-field-hint {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--on-surface-variant);
+  line-height: 1.35;
+}
+
+.app-gate-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.app-gate-preset-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px 12px;
+  background: var(--surface-container-lowest);
+  color: var(--on-surface);
+  border: 2px solid var(--outline-variant);
+  box-shadow: 3px 3px #000;
+  cursor: pointer;
+  text-align: left;
+  transition: transform 0.1s ease, border-color 0.1s ease;
+}
+.app-gate-preset-btn:hover {
+  transform: translate(-1px, -1px);
+  border-color: #f4c300;
+}
+.app-gate-preset-btn.active {
+  border-color: #f4c300;
+  background: #28220c;
+}
+.app-gate-preset-btn.active-purple {
+  border-color: #9b30ff;
+  background: #241638;
+}
+.app-gate-preset-btn.active-red {
+  border-color: #ff3b30;
+  background: #311214;
+}
+.app-gate-preset-btn strong {
+  font-family: var(--font-display);
+  font-size: 14px;
+  letter-spacing: 0.04em;
+  color: #f4c300;
+}
+.app-gate-preset-btn small {
+  font-size: 11px;
+  color: var(--on-surface-variant);
+}
+
+.app-gate-toggle-card {
+  display: flex !important;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--surface-container-lowest);
+  border: 2px solid var(--outline-variant);
+  box-shadow: 3px 3px #000;
+  cursor: pointer;
+}
+.app-gate-toggle-card:hover {
+  border-color: var(--primary);
+}
+.app-gate-toggle-card input[type="checkbox"] {
+  width: 20px !important;
+  height: 20px;
+  accent-color: #f4c300;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.app-gate-toggle-meta {
+  display: grid;
+  gap: 2px;
+}
+.app-gate-toggle-meta strong {
+  font-size: 13px;
+  color: var(--on-surface);
+}
+.app-gate-toggle-meta small {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--on-surface-variant);
+}
+
+.app-gate-preview-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 10px 0 14px;
+}
+.app-gate-tab-btn {
+  padding: 9px 10px;
+  border: 2px solid #000;
+  box-shadow: 3px 3px #000;
+  background: var(--surface-container-lowest);
+  color: var(--on-surface);
+  font-family: var(--font-display);
+  font-size: 14px;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+}
+.app-gate-tab-btn.active {
+  background: #9b30ff;
+  color: #fff;
+}
+
+.app-gate-sim-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--surface-container-lowest);
+  border: 2px solid #000;
+  margin-bottom: 12px;
+  font-size: 12px;
+}
+.app-gate-sim-bar input {
+  width: 82px !important;
+  padding: 6px 8px !important;
+  text-align: center;
+  font-weight: 700;
+  border: 2px solid #9b30ff !important;
+  background: #131313 !important;
+  color: #f4c300 !important;
+}
+
+.app-gate-phone-modal {
+  background: #131313;
+  border: 3px solid #f4c300;
+  box-shadow: 5px 5px 0 #9b30ff;
+  padding: 16px;
+  display: grid;
+  gap: 10px;
+  color: #e5e2e1;
+}
+.app-gate-phone-modal.force {
+  border-color: #ff3b30;
+  box-shadow: 5px 5px 0 #dd0061;
+}
+.app-gate-phone-modal h4 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 20px;
+  letter-spacing: 0.04em;
+  color: #f4c300;
+  text-transform: uppercase;
+}
+.app-gate-phone-modal.force h4 {
+  color: #ff3b30;
+}
+.app-gate-phone-modal p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #cdc3d0;
+}
+.app-gate-phone-cta {
+  display: block;
+  width: 100%;
+  padding: 10px 12px;
+  text-align: center;
+  background: #f4c300;
+  color: #000;
+  border: 2px solid #000;
+  box-shadow: 3px 3px #000;
+  font-family: var(--font-display);
+  font-size: 15px;
+  letter-spacing: 0.06em;
+}
+.app-gate-phone-later {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  text-align: center;
+  background: #201f1f;
+  color: #cdc3d0;
+  border: 2px solid #4b454f;
+  font-size: 11px;
+  font-weight: 700;
+}
+.app-gate-buffer-track {
+  height: 10px;
+  background: #0e0e0e;
+  border: 2px solid #000;
+  margin-top: 8px;
+}
+.app-gate-buffer-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #9b30ff, #f4c300);
+  transition: width 0.25s ease;
+}
+
+@media (max-width: 900px) {
+  .app-gate-row-2,
+  .app-gate-row-3,
+  .app-gate-presets {
+    grid-template-columns: 1fr;
+  }
+}

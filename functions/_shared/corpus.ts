@@ -1034,10 +1034,10 @@ export async function getCorpusSummary(
     const hasAiEvals = presentTables.has("ingestion_ai_evaluations");
 
     const draftFilterSql = hasCol
-      ? "(m.corpus_status = 'draft' OR (m.corpus_status IS NULL AND m.status = 'draft'))"
+      ? "m.corpus_status = 'draft'"
       : "m.status = 'draft'";
     const archiveFilterSql = hasCol
-      ? "(m.corpus_status = 'archive' OR (m.corpus_status IS NULL AND m.status = 'archived'))"
+      ? "m.corpus_status = 'archive'"
       : "m.status = 'archived'";
 
     const ijJoin = hasIngestionJobs ? "LEFT JOIN ingestion_jobs ij ON m.id = ij.meme_id" : "";
@@ -1135,25 +1135,29 @@ export async function getCorpusSummary(
     // Consolidated Query C: Draft AI ready & failed counts in ONE conditional aggregate pass
     if (hasIngestionJobs) {
       try {
+        const aieJoin = hasAiEvals
+          ? "LEFT JOIN ingestion_ai_evaluations aie ON aie.meme_id = m.id AND aie.judge_key = 'judge4'"
+          : "";
         const draftRes = await env.DB.prepare(`
           SELECT
-            COUNT(DISTINCT CASE
+            COUNT(CASE
               WHEN ${hasCol ? "m.content_hash IS NOT NULL AND " : ""}(ij.job_id IS NULL OR ij.upload_state = 'uploaded')
                 AND (ij.duplicate_of_job_id IS NULL OR ij.duplicate_of_job_id LIKE 'replace:%')
-                ${hasAiEvals ? "AND NOT EXISTS (SELECT 1 FROM ingestion_ai_evaluations aie WHERE aie.meme_id = m.id AND aie.judge_key = 'judge4' AND aie.state IN ('succeeded', 'failed'))" : ""}
-              THEN m.id
+                ${hasAiEvals ? "AND (aie.meme_id IS NULL OR aie.state NOT IN ('succeeded', 'failed'))" : ""}
+              THEN 1
             END) AS ai_ready,
-            COUNT(DISTINCT CASE
+            COUNT(CASE
               WHEN (
                 ${hasCol ? "m.content_hash IS NULL OR " : ""}ij.state = 'failed'
                 OR ij.upload_state = 'failed'
-                ${hasAiEvals ? "OR EXISTS (SELECT 1 FROM ingestion_ai_evaluations aie WHERE aie.meme_id = m.id AND aie.judge_key = 'judge4' AND aie.state = 'failed')" : ""}
+                ${hasAiEvals ? "OR aie.state = 'failed'" : ""}
               )
-              THEN m.id
+              THEN 1
             END) AS ai_failed
           FROM memes m
           ${ijJoin}
           ${frJoin}
+          ${aieJoin}
           WHERE ${draftFilterSql}
             ${frWhere}
         `).first<{ ai_ready: number; ai_failed: number }>();
@@ -1214,16 +1218,16 @@ export async function getCorpusSummary(
           FROM (
             SELECT
               m.id,
-              COUNT(DISTINCT CASE WHEN c.user_id IS NOT NULL THEN c.user_id END) AS human_cnt,
-              COUNT(DISTINCT CASE WHEN c.corpus_status = 'keep' THEN c.user_id END) AS keep_cnt,
-              COUNT(DISTINCT CASE WHEN c.corpus_status = 'excluded' THEN c.user_id END) AS excl_cnt,
-              COUNT(DISTINCT CASE WHEN c.corpus_status = 'duplicate' THEN c.user_id END) AS dup_cnt,
+              COUNT(c.user_id) AS human_cnt,
+              SUM(CASE WHEN c.corpus_status = 'keep' THEN 1 ELSE 0 END) AS keep_cnt,
+              SUM(CASE WHEN c.corpus_status = 'excluded' THEN 1 ELSE 0 END) AS excl_cnt,
+              SUM(CASE WHEN c.corpus_status = 'duplicate' THEN 1 ELSE 0 END) AS dup_cnt,
               MAX(COALESCE(c.updated_at, c.reviewed_at)) AS last_vote_at
             FROM memes m
             LEFT JOIN meme_curation c
               ON c.meme_id = m.id
-              AND c.user_id IN (${ph})
-              AND c.corpus_status IN ('keep', 'excluded', 'duplicate')
+              AND +c.user_id IN (${ph})
+              AND +c.corpus_status IN ('keep', 'excluded', 'duplicate')
             WHERE ${archiveFilterSql}
             GROUP BY m.id
           )

@@ -127,7 +127,7 @@ npx wrangler d1 execute meme-capsule-db --remote --command="SELECT name, sql FRO
 
 ## Current Storage
 
-The project uses Cloudflare R2 + D1 as its production edge database and storage layer. The repository includes migrations through `040` (`000_complete_setup.sql` through `040_backend_usage_indexes.sql`), covering the 5-state corpus restructure (`029`), single-AI-Judge transition (`027`), Android analytics (`015`–`021`), notification schedules/rotations (`021`–`024`, `026`, `030`), durable bulk-ingestion state (`025`, `028`), autonomous Drive pipeline config/ledger/bot schedules (`031`–`033`), and covering/partial query optimization indexes (`034`, `039`, `040`). Verify live schema (`PRAGMA table_info(<table>)`) or apply pending migrations before deploying code that reads new columns.
+The project uses Cloudflare R2 + D1 as its production edge database and storage layer. The repository includes migrations through `046` (`000_complete_setup.sql` through `046_summary_query_indexes.sql`), covering the 5-state corpus restructure (`029`), single-AI-Judge transition (`027`), Android analytics (`015`–`021`), notification schedules/rotations (`021`–`024`, `026`, `030`, `043`), durable bulk-ingestion state (`025`, `028`), autonomous Drive pipeline config/ledger/bot schedules (`031`–`033`), covering/partial query optimization indexes (`034`, `039`, `040`, `046`), moderation/cleanup guards (`035`–`038`, `041`, `042`), and remote Android version-gate + Play Console 24h stability buffer sync (`044_app_config.sql`, `045_app_config_play_sync.sql` on `app_config`). Verify live schema (`PRAGMA table_info(<table>)`) or apply pending migrations before deploying code that reads new columns.
 
 Current storage layers:
 

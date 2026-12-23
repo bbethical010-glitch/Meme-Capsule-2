@@ -1,0 +1,106 @@
+import { DatabaseSync } from "node:sqlite";
+import fs from "node:fs";
+import {afterEach,beforeEach,it,expect,vi} from "vitest";
+import {onRequestGet,onRequestPost} from "../functions/api/admin/notifications/control";
+import {runNotifications, deliver} from "../functions/_shared/notificationDispatch";
+import {local,dayOf,parseCopy,copyError,exportCSV,scheduleError,at} from "../src/lib/notificationRules";
+import {sendFcmMessage} from "../functions/api/notifications/_fcm";
+import worker from "../workers/notificationScheduler";
+import {onRequest as middleware} from "../functions/api/admin/notifications/_middleware";
+vi.mock("../functions/_shared/fcmAuth",()=>({getFcmAuth:async()=>({accessToken:"dummy",projectId:"test"})}));
+vi.mock("../functions/api/notifications/_fcm",()=>({sendFcmMessage:vi.fn()}));
+const send=vi.mocked(sendFcmMessage);
+const base="https://example.test/api/admin/notifications/control";
+let sql:DatabaseSync,env:any,calls=0;
+const get=(q:string,...args:any[])=>sql.prepare(q).get(...args) as any;
+function fixture(){
+ sql=new DatabaseSync(":memory:");
+ sql.exec("PRAGMA foreign_keys=ON");
+ for(const n of ["021_create","022","023","024","026_notification","030","043"]){
+   sql.exec(fs.readFileSync("d1/migrations/"+fs.readdirSync("d1/migrations").find(f=>f.startsWith(n)),"utf8"));
+ }
+ function prepare(q:string,args:any[]=[]){
+   const execute=()=>{const rows=sql.prepare(q).all(...args);return {results:rows,success:true,meta:get("SELECT changes() changes")}};
+   return {bind:(...a:any[])=>prepare(q,a),execute,run:async()=>{calls++;return execute()},all:async()=>{calls++;return execute()},first:async()=>{calls++;return execute().results[0]??null}};
+ }
+ const DB={prepare,batch:async(ss:any[])=>{calls++;sql.exec("BEGIN");try{const data=ss.map(s=>s.execute());sql.exec("COMMIT");return data;}catch(e){sql.exec("ROLLBACK");throw e}}};
+ return {DB,ADMIN_API_TOKEN:"test",NOTIFICATION_TEST_TOKEN:"designated",NOTIFICATION_ANNOUNCEMENT_TOKEN:"approval",MEMES_BUCKET:{put:vi.fn()}};
+}
+const post=async(p:any,expected=200,token="test",approval="")=>{
+ const res=await onRequestPost({env,request:new Request(base,{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+token,"X-Announcement-Token":approval},body:JSON.stringify({revision:get("select revision from notification_settings").revision,...p})})} as any);
+ const j=await res.json() as any;
+ expect(res.status,JSON.stringify(j)).toBe(expected);return j;
+};
+const read=async(path="")=>{const res=await onRequestGet({env,request:new Request(base+path,{headers:{"Authorization":"Bearer test"}})} as any);expect(res.status).toBe(200);return await res.json() as any;};
+const create=(title:string)=>post({action:"save",copy:{title,body:"hello"},group:"morning"});
+const plan={id:"",name:"First",days_of_week:"0,1,2,3,4,5,6",time_local:"11:00",timezone:"Asia/Kolkata",target:"topic",topic:"daily",collection_id:"morning",is_enabled:1,repeats:1};
+const manual=(id:string,count=0)=>({id:"request-number-"+id,action:"send",kind:"routine",audience:"topic",topic:"daily",copy:{title:"Direct",body:"hello"},count,day:dayOf(Date.now()),confirm:true});
+const activate=async()=>{await post({action:"unlock",confirm:true});await post({action:"resume",confirm:true})};
+const setup=async()=>{await create("Alpha");await create("Beta");const {id}=await post({action:"schedule",schedule:plan});await activate();return id};
+beforeEach(()=>{calls=0;env=fixture();vi.useFakeTimers();vi.setSystemTime(new Date("2026-12-03T05:30:30Z"));send.mockReset().mockResolvedValue({success:true,provider:"receipt"});});
+afterEach(()=>{sql.close();vi.useRealTimers();});
+it("requires admin, locks legacy writes and requires a Worker secret",async()=>{
+ await post({action:"stop"},401,"bad");
+ expect((await worker.fetch(new Request(base,{method:"POST"}),env)).status).toBe(401);
+ expect((await middleware({env,request:new Request(base.replace("/control","/send"),{method:"POST",headers:{Authorization:"Bearer test"}})} as any)).status).toBe(410);
+ await post(manual("blocked"),409);expect(send).not.toHaveBeenCalled();
+});
+it("performs one reservation for two cron invocations and preserves the approved snapshot",async()=>{
+ const id=await setup();
+ const preview=await read("?view=preview&id="+id);
+ expect(get("SELECT count(*) n FROM notification_usage").n).toBe(0);
+ await Promise.all([runNotifications(env),runNotifications(env)]);
+ expect(send).toHaveBeenCalledTimes(1);
+ const run=get("select * from notification_dispatches");
+ expect(run.status).toBe("accepted");expect(run.title).toBe(preview.choice.title);
+ await post({action:"save",id:run.message_id,group:"morning",copy:{title:"Changed",body:"ok"}});
+ expect((await read("?view=history")).rows[0].title).toBe(run.title);
+ await post({action:"schedule",schedule:{...plan,time_local:"12:00"},id});
+ expect((await read("?view=preview&id="+id)).used).toBe(1);
+ await post({action:"disableSchedule",id});vi.advanceTimersByTime(3600000);await runNotifications(env);expect(send).toHaveBeenCalledTimes(1);
+ await post({action:"archiveSchedule",id,confirm:true});expect((await read("?view=library")).rows.length).toBe(2);
+});
+it("enforces a shared atomic cap with concurrent manual and scheduled dispatches",async()=>{
+ await setup();await runNotifications(env);
+ const outcomes=await Promise.all(["a","b"].map(async id=>(await onRequestPost({env,request:new Request(base,{method:"POST",headers:{Authorization:"Bearer test","content-type":"application/json"},body:JSON.stringify(manual(id,1))})} as any)).status));
+ expect(outcomes.sort()).toEqual([200,409]);expect(send).toHaveBeenCalledTimes(2);
+ await post(manual("c",2),409);
+ await post({...manual("n",2),kind:"announcement"},403);
+ await post({...manual("n",2),kind:"announcement"},200,"test","approval");
+ expect(send).toHaveBeenCalledTimes(3);expect((await read()).count).toBe(2);
+});
+it("test dispatch goes only to the configured device, respects stops and never consumes production state",async()=>{
+ await setup();await post({action:"pause"});await runNotifications(env);
+ const p={...manual("test"),kind:"test",token:"not-designated"};
+ await post(p);await post(p);
+ expect(send).toHaveBeenCalledTimes(1);expect(send.mock.calls[0][2].token).toBe("designated");
+ expect((await read()).count).toBe(0);expect(get("SELECT count(*) n FROM notification_usage").n).toBe(0);
+ await post({action:"stop"});await post(manual("blocked"),409);
+});
+it("distinguishes failure and uncertainty and never retries the occurrence",async()=>{
+ await setup();send.mockResolvedValueOnce({success:false,error:"FCM 400"});await runNotifications(env);await runNotifications(env);
+ expect(get("SELECT status FROM notification_dispatches").status).toBe("failed");
+ expect(get("SELECT count(*) n FROM notification_usage").n).toBe(0);
+ vi.advanceTimersByTime(86400000);send.mockRejectedValueOnce(Error("timeout"));await runNotifications(env);await runNotifications(env);
+ expect(get("SELECT outcome FROM notification_usage").outcome).toBe("unknown");
+ expect(send).toHaveBeenCalledTimes(2);
+});
+it("blocks quiet hours, conflicts and invalid recurring schedules",async()=>{
+ await setup();await post({action:"schedule",schedule:plan},400);
+ await post({action:"schedule",schedule:{...plan,time_local:"21:30"}});
+ await post({action:"schedule",schedule:{...plan,time_local:"16:00"}},400);
+ for(const time_local of ["01:30","22:00","24:01"]) expect(scheduleError({...plan,time_local},[])).toBeTruthy();
+ vi.setSystemTime(at("2026-12-03","22:00"));await post(manual("quiet"),409);expect(send).not.toHaveBeenCalled();
+});
+it("imports, detects duplicates, moves, archives, restores and protects dependencies",async()=>{
+ const rows=parseCopy('title,body\n"A, B","Two\nlines"\nOther,Copy',"csv");expect(rows[0].body).toBe("Two\nlines");
+ expect((await post({action:"import",group:"morning",rows:[...rows,rows[0]]})).duplicates).toEqual([2]);
+ expect((await post({action:"import",group:"morning",rows})).inserted).toBe(0);
+ const all=(await read("?view=library")).rows;const ids=all.map((r:any)=>r.id);
+ expect(parseCopy(exportCSV(all),"csv")[0].body).toBe(all[0].body);
+ await post({action:"archiveGroup",id:"morning",confirm:true},409);
+ await post({action:"bulk",mode:"move",group:"night",ids});await post({action:"bulk",mode:"archive",confirm:true,ids});
+ expect((await read("?view=library&filter=archived")).rows).toHaveLength(2);
+ await post({action:"bulk",mode:"restore",ids});await post({action:"bulk",mode:"enable",ids});
+ expect((await read("?view=library&filter=active&group=night")).rows).toHaveLength(2);
+});
