@@ -1362,6 +1362,10 @@ export default function AdminApp() {
             <div className="brutalist-border brutalist-shadow-black" style={{ background: "var(--background)", flex: "0 0 auto", minWidth: 0 }}>
               <AppConfigPanel adminToken={adminToken} onNotice={setNotice} />
             </div>
+          ) : activeTab === "app-config" ? (
+            <div className="brutalist-border brutalist-shadow-black" style={{ background: "var(--background)", flex: "0 0 auto", minWidth: 0 }}>
+              <AppConfigPanel adminToken={adminToken} onNotice={setNotice} />
+            </div>
           ) : activeTab === "vault" ? (
             <div className={`split-pane ${editingOriginalId ? "" : "vault-single-pane"}`}>
               {/* LEFT PANE - VAULT */}
