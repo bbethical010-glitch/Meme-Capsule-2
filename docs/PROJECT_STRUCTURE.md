@@ -1218,10 +1218,6 @@ meme application/
 │   ├── fetch-knowledge.sh
 │   ├── update-knowledge.ps1
 │   └── update-knowledge.sh
-├── .nexus
-├── .vscode
-│   ├── launch.json
-│   └── settings.json
 ├── .windsurf
 │   └── skills
 │       └── brag
@@ -1520,6 +1516,59 @@ meme application/
 │           │   ├── step-4-deliver.md
 │           │   └── tones.md
 │           └── SKILL.md
+├── archive
+│   └── analytics
+│       ├── functions                                 # Cloudflare Pages Functions (serverless API)
+│       │   ├── _shared                               # Shared utilities for all API routes
+│       │   │   ├── analyticsCache.ts
+│       │   │   ├── analyticsFormulas.ts
+│       │   │   ├── analyticsWrites.ts
+│       │   │   ├── androidDashboard.ts
+│       │   │   └── liveAnalytics.ts
+│       │   └── api                                   # API route handlers
+│       │       ├── admin                             # Admin dashboard
+│       │       │   └── analytics
+│       │       │       ├── meme
+│       │       │       │   └── [memeId].ts
+│       │       │       ├── insights.ts
+│       │       │       ├── overview.ts
+│       │       │       ├── rankings.ts
+│       │       │       ├── recalculate.ts
+│       │       │       ├── reset.ts
+│       │       │       └── trends.ts
+│       │       ├── analytics
+│       │       │   ├── live
+│       │       │   │   ├── _shared.ts
+│       │       │   │   ├── feed.ts
+│       │       │   │   ├── health.ts
+│       │       │   │   ├── insights.ts
+│       │       │   │   ├── rebuild.ts
+│       │       │   │   └── summary.ts
+│       │       │   ├── ai-insights.ts
+│       │       │   ├── audience.ts
+│       │       │   ├── content.ts
+│       │       │   ├── events.ts
+│       │       │   ├── funnel.ts
+│       │       │   ├── overview.ts
+│       │       │   ├── retention.ts
+│       │       │   └── trends.ts
+│       │       └── events.ts
+│       ├── src                                       # Frontend source code
+│       │   ├── analytics
+│       │   │   ├── analyticsFlush.ts
+│       │   │   ├── analyticsQueue.ts
+│       │   │   ├── analyticsTypes.ts
+│       │   │   ├── deviceId.ts
+│       │   │   ├── index.ts
+│       │   │   └── useAnalytics.ts
+│       │   └── curate
+│       │       └── analytics-preview
+│       │           ├── AnalyticsPreviewPage.tsx
+│       │           └── liveFeed.ts
+│       ├── workers
+│       │   └── analyticsAggregator.ts
+│       ├── README.md                                 # Project overview and setup guide
+│       └── tsconfig.json                             # TypeScript configuration
 ├── brag-output-2026-09-19-042303
 │   ├── composition
 │   │   ├── assets
@@ -1596,7 +1645,8 @@ meme application/
 │   │   ├── 039_drive_lookup_indexes.sql
 │   │   ├── 040_backend_usage_indexes.sql
 │   │   ├── 041_cleanup_guards.sql
-│   │   └── 042_force_history.sql
+│   │   ├── 042_force_history.sql
+│   │   └── 044_app_config.sql
 │   ├── schema.sql                                    # SQLite schema for meme metadata
 │   └── seed.sql
 ├── docs                                              # Dedicated project documentation folder
@@ -1608,15 +1658,17 @@ meme application/
 │   ├── AGENT_RULES.md
 │   ├── AGENTS.md
 │   ├── AI_PREJUDGE_CURATE_ANALYSIS.md
-│   ├── ANALYTICS_RETIREMENT.md                        # Current release guide
 │   ├── ANALYTICS_API_SPEC.md
 │   ├── ANALYTICS_DASHBOARD_PRODUCTION_PLAN.md
 │   ├── ANALYTICS_PRODUCTION_IMPLEMENTATION_PLAN.md
+│   ├── ANALYTICS_RETIREMENT.md
 │   ├── ANALYTICS_STAGING_VERIFICATION.md
 │   ├── ANDROID_ANALYTICS_DATA_COLLECTION_STANDARD.md
 │   ├── ANDROID_ANALYTICS_IMPLEMENTATION_HISTORY.md
 │   ├── ANDROID_ANALYTICS_RELEASE_CANDIDATE_TEST_PLAN.md
 │   ├── ARCHITECTURE_MEME_LIFECYCLE.md
+│   ├── BACKEND_P0_P1_P2_PREDEPLOYMENT_AUDIT.md
+│   ├── BACKEND_POST_ANALYTICS_AUDIT.md
 │   ├── CAPACITY_ANALYSIS.md
 │   ├── CHANGELOG.md                                  # Version history
 │   ├── CLAUDE.md                                     # Development setup & commands guide
@@ -1624,8 +1676,9 @@ meme application/
 │   ├── CLOUDFLARE_FREE_TIER_CAPACITY_AUDIT.md
 │   ├── CLOUDFLARE_LIMITS_AND_SCALING_RESEARCH.md
 │   ├── CLOUDFLARE_RESOURCE_AUDIT.md
-│   ├── DATABASE.md                                   # Database and storage architecture docs
 │   ├── D1-Capacity-Comparison.md
+│   ├── D1-Technical-Priorities.md
+│   ├── DATABASE.md                                   # Database and storage architecture docs
 │   ├── FORCE_REMOVE_FEATURE.md
 │   ├── FUTURE_ENHANCEMENTS_AND_SCALING_BACKLOG.md
 │   ├── GEMINI.md
@@ -1636,9 +1689,10 @@ meme application/
 │   ├── PROJECT_STRUCTURE.md                          # This file
 │   ├── README_ANALYTICS.md
 │   ├── README.md                                     # Project overview and setup guide
-│   ├── REPORTS_PREDEPLOYMENT_AUDIT.md                # Report release decision and end-to-end results
-│   ├── REPORTS_BACKEND_AUDIT.md                      # Deep reports backend structure audit
 │   ├── report.md
+│   ├── REPORTS_BACKEND_AUDIT.md
+│   ├── REPORTS_PREDEPLOYMENT_AUDIT.md
+│   ├── REPORTS_QUICK_GUIDE.md
 │   ├── SECURITY_PRIVACY_COMPLIANCE_AND_SCALING_PLAN.md
 │   ├── STATE.md                                      # Current project state and next actions (in docs/)
 │   ├── WALKTHROUGH_ARCHITECTURE_AND_CONVEYOR_BELT.md
@@ -1647,8 +1701,8 @@ meme application/
 │   ├── _shared                                       # Shared utilities for all API routes
 │   │   ├── aiJudgeAuth.ts
 │   │   ├── aiVisionEvaluator.ts
-│   │   ├── retiredAnalytics.ts                        # HTTP 410
-│   │   ├── botStatus.ts                               # Shared Drive bot status
+│   │   ├── appConfig.ts
+│   │   ├── botStatus.ts
 │   │   ├── catAuth.ts
 │   │   ├── catConsensus.ts
 │   │   ├── corpus.ts
@@ -1667,21 +1721,22 @@ meme application/
 │   │   ├── googleDriveAuth.ts
 │   │   ├── ingestion.ts
 │   │   ├── intake.ts
-│   │   ├── pages.ts                                  # Cloudflare Pages type definitions
-│   │   ├── rateLimitMemory.ts
 │   │   ├── moderationCleanup.ts
 │   │   ├── moderationSchema.ts
+│   │   ├── pages.ts                                  # Cloudflare Pages type definitions
+│   │   ├── rateLimitMemory.ts
 │   │   ├── reportBlacklist.ts
-│   │   ├── reportIngestion.ts  # Report validation, Android reason aliases and duplicate checks
-│   │   ├── reportMedia.ts  # Catalog matching, individual review and storage version checks
-│   │   ├── reportQueue.ts  # Queue filters, redaction eligibility and pending age summaries
+│   │   ├── reportIngestion.ts
+│   │   ├── reportMedia.ts
+│   │   ├── reportQueue.ts
+│   │   ├── retiredAnalytics.ts
 │   │   └── rollingBatch.ts
 │   ├── api                                           # API route handlers
 │   │   ├── admin                                     # Admin dashboard
 │   │   │   ├── ai
 │   │   │   │   └── override.ts
 │   │   │   ├── analytics
-│   │   │   │   └── [[path]].ts                       # HTTP 410
+│   │   │   │   └── [[path]].ts
 │   │   │   ├── corpus
 │   │   │   │   ├── ghosts.ts
 │   │   │   │   ├── migrate-legacy.ts
@@ -1715,6 +1770,7 @@ meme application/
 │   │   │   ├── ai-categorise.ts
 │   │   │   ├── ai-comparison.ts
 │   │   │   ├── ai-stats.ts
+│   │   │   ├── app-config.ts
 │   │   │   ├── memes.ts                              # GET/POST/PATCH/DELETE /api/admin/memes
 │   │   │   ├── rebalance-random-keys.ts
 │   │   │   ├── send-push.ts
@@ -1734,9 +1790,9 @@ meme application/
 │   │   │   ├── next-meme.ts
 │   │   │   └── runs.ts
 │   │   ├── analytics
-│   │   │   ├── [[path]].ts                           # HTTP 410
-│   │   │   ├── deletion.ts                           # Historical privacy requests
-│   │   │   └── events.ts                             # Ignore old APK uploads
+│   │   │   ├── [[path]].ts
+│   │   │   ├── deletion.ts
+│   │   │   └── events.ts
 │   │   ├── cat
 │   │   │   ├── admin                                 # Admin dashboard
 │   │   │   │   ├── force-removals.ts
@@ -1784,6 +1840,7 @@ meme application/
 │   │   ├── notifications
 │   │   │   ├── _fcm.ts
 │   │   │   └── register.ts
+│   │   ├── app-config.ts
 │   │   ├── catalog.ts
 │   │   ├── contact.ts
 │   │   ├── daily-meme.ts                             # GET /api/daily-meme — public
@@ -1800,12 +1857,6 @@ meme application/
 │   ├── icon.svg                                      # PWA icon
 │   ├── manifest.webmanifest                          # PWA manifest
 │   └── sw.js                                         # Service worker for offline support
-├── scripts                                           # Selected verification tools
-│   ├── verify-analytics-retirement.mjs
-│   ├── report-release.test.mjs                         # Local destructive moderation checks
-│   ├── report-schema-preflight.sql                     # Read-only database readiness check
-│   ├── rollback-040.sql                                # Reverse P1 index changes
-│   └── rollback-041.sql                                # Before 042 only
 ├── src                                               # Frontend source code
 │   ├── admin                                         # Admin dashboard
 │   │   ├── sql-runner
@@ -1813,6 +1864,7 @@ meme application/
 │   │   ├── admin.css                                 # Admin-specific styles
 │   │   ├── AdminApp.tsx                              # Admin UI component
 │   │   ├── AdminGate.tsx
+│   │   ├── AppConfigPanel.tsx
 │   │   ├── AutomationLogsTab.tsx
 │   │   ├── BatchDeleteModal.tsx
 │   │   ├── BatchHistoryDrawer.tsx
@@ -1887,7 +1939,7 @@ meme application/
 │   │   ├── adminCollection.ts                        # Local admin collection (localStorage)
 │   │   ├── localState.ts                             # Local device state (favorites, LOLs)
 │   │   ├── memeApi.ts                                # Frontend → public meme API client
-│   │   └── visiblePolling.ts                          # Visibility-aware request scheduling
+│   │   └── visiblePolling.ts
 │   ├── types
 │   │   └── corpus.ts
 │   ├── base.css
@@ -1902,13 +1954,14 @@ meme application/
 │   ├── analytics.test.ts
 │   ├── analyticsAggregator.test.ts
 │   ├── analyticsRetirement.test.ts
+│   ├── appConfig.test.ts
 │   ├── bulkIngestion.test.ts
 │   ├── corpusCache.test.ts
 │   ├── corpusConsensus.test.ts
 │   ├── corpusMigration.test.ts
 │   ├── curationConsensus.test.mjs
-│   ├── dashboard.test.ts
 │   ├── curationCountersSync.test.ts
+│   ├── dashboard.test.ts
 │   ├── editor.test.ts
 │   ├── gdriveAutonomyPipeline.test.ts
 │   ├── intakeVerification.test.ts
@@ -1920,24 +1973,20 @@ meme application/
 │   ├── rollingBatchAndBridge.test.ts
 │   └── vault.test.ts
 ├── workers
-│   ├── retiredAnalytics.ts
 │   ├── curationMaintenance.ts
 │   ├── driveAutomationWorker.ts
 │   ├── notificationScheduler.ts
+│   ├── retiredAnalytics.ts
 │   ├── wrangler.analytics.toml
 │   ├── wrangler.curation.toml
 │   ├── wrangler.drive.toml
 │   └── wrangler.notifications.toml
-├── .dev.vars
 ├── .dev.vars.example                                 # Environment variable template
-├── .env
 ├── .gitignore                                        # Git ignore rules
-├── 0.26.0
 ├── AGENT_RULES.md
 ├── AGENTS.md
 ├── ANALYTICS_LIVE.md
 ├── ANDROID_REQUEST.md
-├── backend_snapshot.zip
 ├── CORPUS_TODO.md
 ├── FORCE_REMOVE_IMPLEMENTATION.md
 ├── FORCE_REMOVE_TODO.md

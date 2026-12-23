@@ -998,6 +998,7 @@ Located in `functions/api/contact.ts` and `src/components/ContactForm.tsx`:
 The backend is completely serverless, deployed on Cloudflare Pages (`https://meme-capsule-eww.pages.dev`):
 - **`GET /api/random-meme`**: Fetches a random approved meme record from D1 with strict CORS headers (`Access-Control-Allow-Origin: *`).
 - **`GET /api/daily-meme`**: Deterministically selects the curated daily meme based on the current UTC date.
+- **`GET /api/app-config`**: Public remote Android version-gate configuration (`minVersionCode`, `latestVersionCode`, `latestVersionName`, `forceUpdate`, `title`, `message`, `storeUrl`) returning `Cache-Control: no-store, no-cache, must-revalidate` and standard CORS headers (`GET, OPTIONS`). Reads through `ANALYTICS_KV` (`public:app_config:v1`, 300s TTL, 0 D1 reads when warm) backed by D1 `app_config` with a fail-open fallback to `versionCode: 31` / `"3.9"` if the table is missing or D1 is unavailable.
 - **`POST /api/like`**: Atomically increments `likes_count` for a given meme ID in D1.
 - **`POST /api/events`**: Ingests batched telemetry events into the D1 event queue.
 - **`POST /api/report`**: Receives user safety reports and logs them in `meme_reports`.
@@ -1036,6 +1037,8 @@ All transitions must execute through the single authoritative state writer (`fun
    - User-reported memes (`pending`, `resolved`, `dismissed`) and banned content registry.
 9. **`android_analytics_events`, `android_analytics_daily_summary`, `android_live_minute`, `android_live_hourly`, `android_live_presence`, `notification_tokens`, `notification_schedules`, `notification_content_files`, `notification_delivery_runs`:**
    - Isolated consented Android telemetry, index-optimized rollups (PR #24 / `a72d600`), deletion audits, and timezone-aware FCM push scheduling with non-repeating R2 content rotation.
+10. **`app_config` (Migration `044_app_config.sql`):**
+   - Stores remote Android Force Update / Optional Update gate settings (`id = 'android'`, seeded at `min_version_code = 31`, `latest_version_code = 31`, `latest_version_name = '3.9'`, `force_update = 0`) read by `GET /api/app-config` and managed via `GET/PUT/POST /api/admin/app-config`.
 
 ### 5.3 Object Storage & Media Delivery (Cloudflare R2 Bucket `memes`)
 - Media assets (WebP, JPEG, PNG, GIF, MP4) reside in Cloudflare R2 bucket `memes`.
@@ -1070,7 +1073,8 @@ When Judges 1–3 reach a `1:1:1` split or diverging duplicate targets, the meme
 
 ### 5.6 Admin Console, Unified Corpus Summary & Drive Control (`/admin`)
 Token-protected control center (`ADMIN_API_TOKEN`):
-- **Grouped Navigation:** Collection (`Meme Vault`, `Add Memes`), Curation links (`Human Curation`, `AI Judge Workflow`, `Reports / Moderation`), and Operations (`Push Notifications`, `Scheduled Drops`, `Notifications & Logs`, `SQL Playground`, local drafts, and R2 sync).
+- **Grouped Navigation:** Collection (`Meme Vault`, `Add Memes`), Curation links (`Human Curation`, `AI Judge Workflow`, `Reports / Moderation`), and Operations (`Push Notifications`, `App Version Gate`, `Scheduled Drops`, `Notifications & Logs`, `SQL Playground`, local drafts, and R2 sync).
+- **App Version Gate (`AppConfigPanel.tsx` & `GET/PUT /api/admin/app-config`):** Token-protected panel to inspect and update `app_config` (`minVersionCode`, `latestVersionCode`, `latestVersionName`, `forceUpdate`, modal copy, and `storeUrl`), immediately refreshing `ANALYTICS_KV` (`public:app_config:v1`) so `/api/app-config` updates without redeploying code.
 - **Add Memes — Drive Automation Control & Manual Bulk Intake (`DriveAutomationPanel.tsx`, `BulkIngestionWorkspace.tsx`):**
   - Supports automated Google Drive collection via Google Apps Script Bridge (`drive-bridge.ts`) packing validated new memes into rolling `1,000`-meme batches (`rollingBatch.ts`) and GitHub Actions AI Judge runner (`autonomous-curator.yml`), plus manual drag/drop bulk upload (up to 50 files per browser batch, IndexedDB blob recovery).
   - **Persisted Admin Pause/Resume & KV Fast-Path:** Pause/resume controls toggle D1 `bot_schedules` + `ANALYTICS_KV` (`automation:pause_state_v1`) directly from `/admin` (`0` D1 reads when paused); live production remains paused (`enabled = 0`) at rest until resumed by the owner (optional `AUTOMATIONS_PAUSED = "true"` emergency env override available).
@@ -1174,7 +1178,8 @@ All three codebases share a unified **Neo-Brutalist Cyber-Arcade** design langua
 | **Promo Web (`.wtf`)** | Resend Edge API Contact Function | `[IMPLEMENTED]` | `functions/api/contact.ts` + `ContactForm.tsx` |
 | **Promo Web (`.wtf`)** | Google AdSense Unit `meme1` | `[IMPLEMENTED]` | `AdBanner.tsx` (`slot 6291908699`, deferred load) |
 | **Promo Web (`.wtf`)** | Deterministic Static Prerender (6 Routes) | `[IMPLEMENTED]` | `vite-plugin-prerender` + per-route SEO injection |
-| **Edge Backend** | Serverless Edge API on Cloudflare Pages | `[IMPLEMENTED]` | `functions/api/random-meme.ts`, `daily-meme.ts`, etc. |
+| **Edge Backend** | Serverless Edge API on Cloudflare Pages | `[IMPLEMENTED]` | `functions/api/random-meme.ts`, `daily-meme.ts`, `app-config.ts`, etc. |
+| **Edge Backend** | Remote Android App Version Gate (`GET /api/app-config` + `/admin`) | `[IMPLEMENTED]` | `functions/api/app-config.ts`, `functions/api/admin/app-config.ts`, `functions/_shared/appConfig.ts`, `d1/migrations/044_app_config.sql`, `src/admin/AppConfigPanel.tsx` |
 | **Edge Backend** | Cloudflare D1 SQLite Database (`000`–`033` migrations) | `[IMPLEMENTED]` | `d1/migrations/` (5-state corpus, single AI judge, rolling batches, Drive ledger, analytics) |
 | **Edge Backend** | 5-State Mutually Exclusive Corpus & Single Writer | `[IMPLEMENTED]` | `functions/_shared/corpus.ts`, `intake.ts`, `scripts/check-state-writers.ts` |
 | **Edge Backend** | Cloudflare R2 Media Bucket (`env.MEMES_BUCKET`) | `[IMPLEMENTED]` | `wrangler.toml`, zero egress public CDN |

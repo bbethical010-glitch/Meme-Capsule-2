@@ -13,6 +13,10 @@ updated: 2026-12-22
 
 ## 1. Executive Snapshot
 
+### Remote App Version Gate (`GET /api/app-config`) · 2026-12-23 · local candidate
+
+Added `GET /api/app-config` ([`functions/api/app-config.ts`](../functions/api/app-config.ts)) and [`functions/_shared/appConfig.ts`](../functions/_shared/appConfig.ts) to serve the Android client's `src/services/appUpdate.ts` contract (`minVersionCode: 31`, `latestVersionCode: 31`, `latestVersionName: "3.9"`, `forceUpdate: false`) with `Cache-Control: no-store, no-cache, must-revalidate` and standard CORS headers (`GET, OPTIONS`). Reads through `ANALYTICS_KV` (`public:app_config:v1`, 300s TTL) backed by D1 `app_config` ([`044_app_config.sql`](../d1/migrations/044_app_config.sql)) with fail-open fallback to code `31` if D1 is unmigrated or unavailable, plus token-protected management via `GET/PUT/POST /api/admin/app-config` and the **App Version Gate** panel in `/admin` (`src/admin/AppConfigPanel.tsx`). Verified locally via 6 tests in `tests/appConfig.test.ts` and `npm run build`.
+
 ### Release hold · 22 December 2026
 
 The [post-retirement audit](BACKEND_POST_ANALYTICS_AUDIT.md) reproduced shared media deletion, inconsistent force-removal visibility, stale delivery and partial bulk commits. The local build and 354 tests passed twice. Resolve the four blockers and verify historical expiry and staging before deployment.

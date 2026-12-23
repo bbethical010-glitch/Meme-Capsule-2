@@ -32,6 +32,7 @@ import PushNotifications from "./PushNotifications";
 import ScheduledNotifications from "./ScheduledNotifications";
 import BulkIngestionWorkspace from "./BulkIngestionWorkspace";
 import AutomationLogsTab from "./AutomationLogsTab";
+import AppConfigPanel from "./AppConfigPanel";
 import {
   CURATION_TOPICS,
   CURATION_TONES,
@@ -210,7 +211,7 @@ export default function AdminApp() {
   const [backendConfig, setBackendConfig] = useState<{ hasR2PublicUrl?: boolean; hasDatabase?: boolean }>({});
   const [backendActiveCount, setBackendActiveCount] = useState<number | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [activeTab, setActiveTab] = useState<"vault" | "add" | "logs" | "sql" | "notifications">("vault");
+  const [activeTab, setActiveTab] = useState<"vault" | "add" | "logs" | "sql" | "notifications" | "app-config">("vault");
   const [unreadAlertsCount, setUnreadAlertsCount] = useState(0);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
@@ -1060,7 +1061,7 @@ export default function AdminApp() {
     URL.revokeObjectURL(url);
   };
 
-  const selectAdminView = (view: "vault" | "add" | "logs" | "sql" | "notifications") => {
+  const selectAdminView = (view: "vault" | "add" | "logs" | "sql" | "notifications" | "app-config") => {
     setActiveTab(view);
     setIsMobileNavOpen(false);
     if (view === "add") {
@@ -1244,6 +1245,12 @@ export default function AdminApp() {
                   </button>
                 </li>
                 <li>
+                  <button type="button" className={activeTab === "app-config" ? "active" : ""} onClick={() => selectAdminView("app-config")} title="App Version Gate" aria-label="App Version Gate" aria-current={activeTab === "app-config" ? "page" : undefined}>
+                    <span className="material-symbols-outlined" aria-hidden="true">system_update</span>
+                    <span className="nav-label">App Version Gate</span>
+                  </button>
+                </li>
+                <li>
                   <button type="button" className={activeTab === "sql" ? "active" : ""} onClick={() => selectAdminView("sql")} title="SQL Playground" aria-label="SQL Playground" aria-current={activeTab === "sql" ? "page" : undefined}>
                     <span className="material-symbols-outlined" aria-hidden="true">terminal</span>
                     <span className="nav-label">SQL Playground</span>
@@ -1352,6 +1359,10 @@ export default function AdminApp() {
             <div className="brutalist-border brutalist-shadow-black" style={{ background: "var(--background)", flex: 1, minHeight: "600px" }}>
               <PushNotifications adminToken={adminToken} />
               <ScheduledNotifications adminToken={adminToken} />
+            </div>
+          ) : activeTab === "app-config" ? (
+            <div className="brutalist-border brutalist-shadow-black" style={{ background: "var(--background)", flex: "0 0 auto", minWidth: 0 }}>
+              <AppConfigPanel adminToken={adminToken} onNotice={setNotice} />
             </div>
           ) : activeTab === "vault" ? (
             <div className={`split-pane ${editingOriginalId ? "" : "vault-single-pane"}`}>

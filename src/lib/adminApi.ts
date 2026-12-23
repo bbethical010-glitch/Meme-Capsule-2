@@ -808,6 +808,46 @@ export const getBotStatusApi = async (adminToken: string) => {
   return parseJsonResponse<BotStatusOverviewResponse>(response);
 };
 
+export interface AdminAndroidAppConfig {
+  minVersionCode: number;
+  latestVersionCode: number;
+  latestVersionName: string;
+  forceUpdate: boolean;
+  title: string;
+  message: string;
+  storeUrl: string;
+}
+
+export interface AdminAppConfigResponse {
+  android: AdminAndroidAppConfig;
+  updated_at: string | null;
+  source: "d1" | "default";
+}
+
+export const getAdminAppConfigApi = async (adminToken: string) => {
+  const response = await fetch("/api/admin/app-config", {
+    headers: authHeaders(adminToken),
+    cache: "no-store"
+  });
+  return parseJsonResponse<AdminAppConfigResponse>(response);
+};
+
+export const saveAdminAppConfigApi = async (
+  adminToken: string,
+  android: AdminAndroidAppConfig
+) => {
+  const response = await fetch("/api/admin/app-config", {
+    method: "PUT",
+    headers: {
+      ...authHeaders(adminToken),
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ android }),
+    cache: "no-store"
+  });
+  return parseJsonResponse<AdminAppConfigResponse & { success: boolean }>(response);
+};
+
 export const postBotControlApi = async (
   adminToken: string,
   payload: {
