@@ -615,7 +615,8 @@ meme application/
 │           └── SKILL.md
 ├── .github
 │   └── workflows
-│       └── autonomous-curator.yml
+│       ├── autonomous-curator.yml
+│       └── play-console-sync.yml
 ├── .grok
 │   └── skills
 │       └── brag
@@ -1646,7 +1647,8 @@ meme application/
 │   │   ├── 040_backend_usage_indexes.sql
 │   │   ├── 041_cleanup_guards.sql
 │   │   ├── 042_force_history.sql
-│   │   └── 044_app_config.sql
+│   │   ├── 044_app_config.sql
+│   │   └── 045_app_config_play_sync.sql
 │   ├── schema.sql                                    # SQLite schema for meme metadata
 │   └── seed.sql
 ├── docs                                              # Dedicated project documentation folder
@@ -1724,6 +1726,7 @@ meme application/
 │   │   ├── moderationCleanup.ts
 │   │   ├── moderationSchema.ts
 │   │   ├── pages.ts                                  # Cloudflare Pages type definitions
+│   │   ├── playConsole.ts
 │   │   ├── rateLimitMemory.ts
 │   │   ├── reportBlacklist.ts
 │   │   ├── reportIngestion.ts
@@ -1737,6 +1740,8 @@ meme application/
 │   │   │   │   └── override.ts
 │   │   │   ├── analytics
 │   │   │   │   └── [[path]].ts
+│   │   │   ├── app-config
+│   │   │   │   └── sync-play.ts
 │   │   │   ├── corpus
 │   │   │   │   ├── ghosts.ts
 │   │   │   │   ├── migrate-legacy.ts

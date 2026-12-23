@@ -1,0 +1,77 @@
+name: Google Play Console App-Config Sync
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Preview Play Console sync without writing D1 or sending notifications'
+        required: false
+        default: false
+        type: boolean
+      force:
+        description: 'Run even if auto_sync_enabled is off in /admin'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: meme-capsule-play-console-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-play-console:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      MC_BASE_URL: ${{ secrets.MC_BASE_URL || 'https://meme-capsule-eww.pages.dev' }}
+      MC_ADMIN_TOKEN: ${{ secrets.MC_ADMIN_TOKEN }}
+      DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+      FORCE_RUN: ${{ github.event.inputs.force || 'false' }}
+
+    steps:
+      - name: Check secrets configured
+        run: |
+          if [ -z "$MC_ADMIN_TOKEN" ]; then
+            echo "::error::Missing repository secret MC_ADMIN_TOKEN."
+            exit 1
+          fi
+
+      - name: Sync production release state & evaluate 24h stability buffer
+        run: |
+          node << 'EOF'
+            const baseUrl = process.env.MC_BASE_URL.replace(/\/+$/, "");
+            const token = process.env.MC_ADMIN_TOKEN.trim();
+            const dryRun = process.env.DRY_RUN === "true";
+            const force = process.env.FORCE_RUN === "true";
+
+            async function main() {
+              const res = await fetch(`${baseUrl}/api/admin/app-config/sync-play`, {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "Authorization": `Bearer ${token}`,
+                },
+                body: JSON.stringify({ dryRun, force }),
+              });
+
+              const text = await res.text();
+              let data;
+              try {
+                data = JSON.parse(text);
+              } catch {
+                data = { raw: text };
+              }
+
+              console.log("Play Console Sync response:", res.status, JSON.stringify(data, null, 2));
+              if (!res.ok) {
+                process.exit(1);
+              }
+            }
+
+            main().catch((err) => {
+              console.error(err);
+              process.exit(1);
+            });
+          EOF

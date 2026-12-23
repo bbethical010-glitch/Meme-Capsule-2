@@ -2,7 +2,10 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   getAdminAppConfigApi,
   saveAdminAppConfigApi,
+  syncPlayConsoleNowApi,
   type AdminAndroidAppConfig,
+  type AdminPlaySyncSettings,
+  type AdminPlaySyncState,
 } from "../lib/adminApi";
 
 interface AppConfigPanelProps {
@@ -20,6 +23,28 @@ const DEFAULT_CONFIG: AdminAndroidAppConfig = {
   storeUrl: "https://play.google.com/store/apps/details?id=com.meme.capsule",
 };
 
+const DEFAULT_PLAY_SYNC: AdminPlaySyncSettings = {
+  packageName: "com.meme.capsule",
+  autoSyncEnabled: true,
+  autoEnforceMinVersion: false,
+  autoNotifyEnabled: true,
+  bufferHours: 24,
+  notifyTitle: "MEME CAPSULE UPDATE LIVE",
+  notifyBody: "A fresh Meme Capsule update is live on Google Play. Tap to update!",
+};
+
+const EMPTY_PLAY_STATE: AdminPlaySyncState = {
+  pendingVersionCode: null,
+  pendingVersionName: null,
+  pendingObservedAt: null,
+  playTrackStatus: null,
+  playUserFraction: null,
+  lastSyncedAt: null,
+  lastSyncError: null,
+  lastNotifiedVersionCode: null,
+  lastNotifiedAt: null,
+};
+
 function evaluatePreview(cfg: AdminAndroidAppConfig, installedCode = 31): "none" | "optional" | "force" {
   if (installedCode < cfg.minVersionCode) return "force";
   if (cfg.forceUpdate && installedCode < cfg.latestVersionCode) return "force";
@@ -29,12 +54,29 @@ function evaluatePreview(cfg: AdminAndroidAppConfig, installedCode = 31): "none"
 
 export default function AppConfigPanel({ adminToken, onNotice }: AppConfigPanelProps) {
   const [form, setForm] = useState<AdminAndroidAppConfig>(DEFAULT_CONFIG);
+  const [playSync, setPlaySync] = useState<AdminPlaySyncSettings>(DEFAULT_PLAY_SYNC);
+  const [playState, setPlayState] = useState<AdminPlaySyncState>(EMPTY_PLAY_STATE);
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
   const [source, setSource] = useState<"d1" | "default">("default");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [syncingPlay, setSyncingPlay] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const applyResponse = (res: {
+    android: AdminAndroidAppConfig;
+    playSync?: AdminPlaySyncSettings;
+    playState?: AdminPlaySyncState;
+    updated_at: string | null;
+    source: "d1" | "default";
+  }) => {
+    setForm(res.android);
+    if (res.playSync) setPlaySync(res.playSync);
+    if (res.playState) setPlayState(res.playState);
+    setUpdatedAt(res.updated_at);
+    setSource(res.source);
+  };
 
   const loadConfig = useCallback(async () => {
     if (!adminToken.trim()) {
@@ -46,9 +88,7 @@ export default function AppConfigPanel({ adminToken, onNotice }: AppConfigPanelP
     setStatusMessage(null);
     try {
       const res = await getAdminAppConfigApi(adminToken);
-      setForm(res.android);
-      setUpdatedAt(res.updated_at);
-      setSource(res.source);
+      applyResponse(res);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to load app config.";
       setErrorMessage(msg);
@@ -73,11 +113,9 @@ export default function AppConfigPanel({ adminToken, onNotice }: AppConfigPanelP
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const saved = await saveAdminAppConfigApi(adminToken, form);
-      setForm(saved.android);
-      setUpdatedAt(saved.updated_at);
-      setSource(saved.source);
-      const okMsg = `Saved Android app-config (minVersionCode=${saved.android.minVersionCode}, latestVersionCode=${saved.android.latestVersionCode}).`;
+      const saved = await saveAdminAppConfigApi(adminToken, form, playSync);
+      applyResponse(saved);
+      const okMsg = `Saved Android app-config (minVersionCode=${saved.android.minVersionCode}, latestVersionCode=${saved.android.latestVersionCode}, buffer=${saved.playSync.bufferHours}h).`;
       setStatusMessage(okMsg);
       onNotice?.(okMsg);
     } catch (err) {
@@ -85,6 +123,37 @@ export default function AppConfigPanel({ adminToken, onNotice }: AppConfigPanelP
       setErrorMessage(msg);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSyncPlay = async () => {
+    if (!adminToken.trim()) {
+      setErrorMessage("Enter and save your Admin API Token above before syncing Play Console.");
+      return;
+    }
+    setSyncingPlay(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const res = await syncPlayConsoleNowApi(adminToken, { force: true });
+      applyResponse(res.config);
+      let summary = `Play Console sync: ${res.action}`;
+      if (res.playRelease) {
+        summary += ` (v${res.playRelease.versionName} / code ${res.playRelease.versionCode}, status=${res.playRelease.status})`;
+      }
+      if (res.buffer) {
+        summary += ` · Buffer: ${res.buffer.elapsedHours}h / ${res.buffer.requiredHours}h`;
+      }
+      if (res.notification) {
+        summary += ` · FCM sent ${res.notification.sent}/${res.notification.attempted}`;
+      }
+      setStatusMessage(summary);
+      onNotice?.(summary);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Play Console sync failed.";
+      setErrorMessage(msg);
+    } finally {
+      setSyncingPlay(false);
     }
   };
 
@@ -108,15 +177,26 @@ export default function AppConfigPanel({ adminToken, onNotice }: AppConfigPanelP
             {updatedAt ? ` · Last updated: ${updatedAt}` : ""}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={loadConfig}
-          disabled={loading || saving}
-          className="brutalist-border-sm brutalist-interactive"
-          style={{ padding: "8px 14px", background: "var(--surface-container-highest)", color: "var(--on-surface)", fontWeight: 700, cursor: "pointer" }}
-        >
-          {loading ? "Reloading..." : "Reload Config"}
-        </button>
+        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+          <button
+            type="button"
+            onClick={handleSyncPlay}
+            disabled={syncingPlay || loading || saving}
+            className="brutalist-border-sm brutalist-interactive"
+            style={{ padding: "8px 14px", background: "var(--secondary)", color: "#000", fontWeight: 900, cursor: "pointer" }}
+          >
+            {syncingPlay ? "Syncing Play..." : "Sync Play Console Now"}
+          </button>
+          <button
+            type="button"
+            onClick={loadConfig}
+            disabled={loading || saving || syncingPlay}
+            className="brutalist-border-sm brutalist-interactive"
+            style={{ padding: "8px 14px", background: "var(--surface-container-highest)", color: "var(--on-surface)", fontWeight: 700, cursor: "pointer" }}
+          >
+            {loading ? "Reloading..." : "Reload Config"}
+          </button>
+        </div>
       </div>
 
       <div
@@ -135,11 +215,58 @@ export default function AppConfigPanel({ adminToken, onNotice }: AppConfigPanelP
 
       <div
         className="brutalist-border-sm"
+        style={{
+          padding: "12px 14px",
+          background: "var(--surface-container)",
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+          gap: "10px",
+          fontFamily: "monospace",
+          fontSize: "12px",
+        }}
+      >
+        <div>
+          <div style={{ opacity: 0.7 }}>PLAY PRODUCTION TRACK</div>
+          <strong>
+            {playState.playTrackStatus || "Not synced yet"}
+            {playState.playUserFraction !== null ? ` (${Math.round(playState.playUserFraction * 100)}%)` : ""}
+          </strong>
+        </div>
+        <div>
+          <div style={{ opacity: 0.7 }}>24H CRASH-TEST BUFFER</div>
+          <strong>
+            {playState.pendingVersionCode
+              ? `v${playState.pendingVersionName || "?"} (code ${playState.pendingVersionCode}) since ${playState.pendingObservedAt || "?"}`
+              : "Idle (no release waiting)"}
+          </strong>
+        </div>
+        <div>
+          <div style={{ opacity: 0.7 }}>LAST NOTIFIED VERSION</div>
+          <strong>
+            {playState.lastNotifiedVersionCode
+              ? `code ${playState.lastNotifiedVersionCode}${playState.lastNotifiedAt ? ` @ ${playState.lastNotifiedAt}` : ""}`
+              : "None yet"}
+          </strong>
+        </div>
+        <div>
+          <div style={{ opacity: 0.7 }}>LAST PLAY SYNC</div>
+          <strong>{playState.lastSyncedAt || "Never"}</strong>
+        </div>
+        {playState.lastSyncError && (
+          <div style={{ gridColumn: "1 / -1", color: "#ffb4ab" }}>
+            Last Sync Error: {playState.lastSyncError}
+          </div>
+        )}
+      </div>
+
+      <div
+        className="brutalist-border-sm"
         style={{ padding: "10px 14px", background: "var(--surface-container-highest)", fontSize: "12px", fontFamily: "monospace", lineHeight: 1.5 }}
       >
-        Rollout rule: Only raise <strong>minVersionCode</strong> AFTER the new APK/AAB is 100% rolled out on Google Play.
-        To offer an optional prompt first, bump <strong>latestVersionCode</strong> and <strong>latestVersionName</strong> while leaving{" "}
-        <strong>minVersionCode</strong> at 31 and <strong>forceUpdate</strong> unchecked.
+        Rollout rule: Play Console auto-sync polls the <strong>production</strong> track, waits{" "}
+        <strong>{playSync.bufferHours}h</strong> after a release reaches <strong>completed</strong> (100% live) so crash
+        monitoring clears (and cancels automatically if halted), and only then dispatches one FCM update push via the
+        existing notification tokens.
       </div>
 
       {errorMessage && (
@@ -246,10 +373,97 @@ export default function AppConfigPanel({ adminToken, onNotice }: AppConfigPanelP
           />
         </label>
 
+        <div style={{ gridColumn: "1 / -1", borderTop: "2px solid var(--outline-variant)", paddingTop: "14px", marginTop: "4px" }}>
+          <h3 style={{ margin: "0 0 10px", fontSize: "15px", letterSpacing: "0.04em", textTransform: "uppercase" }}>
+            Play Console Auto-Sync & 24h Stability Buffer
+          </h3>
+        </div>
+
+        <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "12px", fontWeight: 700 }}>
+          <span>Android Package Name</span>
+          <input
+            type="text"
+            maxLength={120}
+            required
+            value={playSync.packageName}
+            onChange={(e) => setPlaySync((prev) => ({ ...prev, packageName: e.target.value }))}
+            className="brutalist-border-sm"
+            style={{ padding: "8px 10px", background: "var(--surface-container-highest)", color: "var(--on-surface)" }}
+          />
+        </label>
+
+        <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "12px", fontWeight: 700 }}>
+          <span>Stability Buffer (Hours before notify / enforce)</span>
+          <input
+            type="number"
+            min={0}
+            max={168}
+            step={1}
+            required
+            value={playSync.bufferHours}
+            onChange={(e) => setPlaySync((prev) => ({ ...prev, bufferHours: Math.max(0, parseInt(e.target.value || "0", 10) || 0) }))}
+            className="brutalist-border-sm"
+            style={{ padding: "8px 10px", background: "var(--surface-container-highest)", color: "var(--on-surface)" }}
+          />
+        </label>
+
+        <label style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "13px", fontWeight: 700, cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            checked={playSync.autoSyncEnabled}
+            onChange={(e) => setPlaySync((prev) => ({ ...prev, autoSyncEnabled: e.target.checked }))}
+          />
+          <span>Enable scheduled Play Console sync</span>
+        </label>
+
+        <label style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "13px", fontWeight: 700, cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            checked={playSync.autoNotifyEnabled}
+            onChange={(e) => setPlaySync((prev) => ({ ...prev, autoNotifyEnabled: e.target.checked }))}
+          />
+          <span>Send FCM push after {playSync.bufferHours}h buffer</span>
+        </label>
+
+        <label style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "13px", fontWeight: 700, gridColumn: "1 / -1", cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            checked={playSync.autoEnforceMinVersion}
+            onChange={(e) => setPlaySync((prev) => ({ ...prev, autoEnforceMinVersion: e.target.checked }))}
+          />
+          <span>Auto-bump minVersionCode (force-update older APKs) after {playSync.bufferHours}h buffer</span>
+        </label>
+
+        <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "12px", fontWeight: 700, gridColumn: "1 / -1" }}>
+          <span>Push Notification Title (supports {"{version}"})</span>
+          <input
+            type="text"
+            maxLength={100}
+            required
+            value={playSync.notifyTitle}
+            onChange={(e) => setPlaySync((prev) => ({ ...prev, notifyTitle: e.target.value }))}
+            className="brutalist-border-sm"
+            style={{ padding: "8px 10px", background: "var(--surface-container-highest)", color: "var(--on-surface)" }}
+          />
+        </label>
+
+        <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "12px", fontWeight: 700, gridColumn: "1 / -1" }}>
+          <span>Push Notification Body (supports {"{version}"})</span>
+          <textarea
+            rows={2}
+            maxLength={240}
+            required
+            value={playSync.notifyBody}
+            onChange={(e) => setPlaySync((prev) => ({ ...prev, notifyBody: e.target.value }))}
+            className="brutalist-border-sm"
+            style={{ padding: "8px 10px", background: "var(--surface-container-highest)", color: "var(--on-surface)", resize: "vertical" }}
+          />
+        </label>
+
         <div style={{ gridColumn: "1 / -1", display: "flex", gap: "12px", flexWrap: "wrap", alignItems: "center" }}>
           <button
             type="submit"
-            disabled={saving || loading}
+            disabled={saving || loading || syncingPlay}
             className="brutalist-border-sm brutalist-shadow-black brutalist-interactive"
             style={{
               padding: "10px 20px",

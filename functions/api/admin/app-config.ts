@@ -47,8 +47,12 @@ const handleUpdate: PagesFunction<Env> = async ({ request, env }) => {
       body && typeof body === "object" && "android" in body
         ? (body as { android: unknown }).android
         : body;
+    const playSyncCandidate =
+      body && typeof body === "object" && "playSync" in body
+        ? (body as { playSync: unknown }).playSync
+        : undefined;
 
-    const saved = await saveAdminAppConfig(env, candidate);
+    const saved = await saveAdminAppConfig(env, candidate, playSyncCandidate);
     return json({ success: true, ...saved }, { headers: CORS_HEADERS });
   } catch (error) {
     if (error instanceof AppConfigValidationError) {

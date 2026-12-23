@@ -818,10 +818,59 @@ export interface AdminAndroidAppConfig {
   storeUrl: string;
 }
 
+export interface AdminPlaySyncSettings {
+  packageName: string;
+  autoSyncEnabled: boolean;
+  autoEnforceMinVersion: boolean;
+  autoNotifyEnabled: boolean;
+  bufferHours: number;
+  notifyTitle: string;
+  notifyBody: string;
+}
+
+export interface AdminPlaySyncState {
+  pendingVersionCode: number | null;
+  pendingVersionName: string | null;
+  pendingObservedAt: string | null;
+  playTrackStatus: string | null;
+  playUserFraction: number | null;
+  lastSyncedAt: string | null;
+  lastSyncError: string | null;
+  lastNotifiedVersionCode: number | null;
+  lastNotifiedAt: string | null;
+}
+
 export interface AdminAppConfigResponse {
   android: AdminAndroidAppConfig;
+  playSync: AdminPlaySyncSettings;
+  playState: AdminPlaySyncState;
   updated_at: string | null;
   source: "d1" | "default";
+}
+
+export interface PlayConsoleSyncResponse {
+  success: boolean;
+  action: string;
+  dryRun: boolean;
+  playRelease: {
+    versionCode: number;
+    versionName: string;
+    status: string;
+    userFraction: number | null;
+  } | null;
+  buffer: {
+    requiredHours: number;
+    elapsedHours: number;
+    remainingHours: number;
+    readyAt: string | null;
+  } | null;
+  notification: {
+    attempted: number;
+    sent: number;
+    stalePruned: number;
+    skippedReason?: string;
+  } | null;
+  config: AdminAppConfigResponse;
 }
 
 export const getAdminAppConfigApi = async (adminToken: string) => {
@@ -834,7 +883,8 @@ export const getAdminAppConfigApi = async (adminToken: string) => {
 
 export const saveAdminAppConfigApi = async (
   adminToken: string,
-  android: AdminAndroidAppConfig
+  android: AdminAndroidAppConfig,
+  playSync?: AdminPlaySyncSettings
 ) => {
   const response = await fetch("/api/admin/app-config", {
     method: "PUT",
@@ -842,10 +892,26 @@ export const saveAdminAppConfigApi = async (
       ...authHeaders(adminToken),
       "Content-Type": "application/json"
     },
-    body: JSON.stringify({ android }),
+    body: JSON.stringify({ android, playSync }),
     cache: "no-store"
   });
   return parseJsonResponse<AdminAppConfigResponse & { success: boolean }>(response);
+};
+
+export const syncPlayConsoleNowApi = async (
+  adminToken: string,
+  options: { dryRun?: boolean; force?: boolean } = {}
+) => {
+  const response = await fetch("/api/admin/app-config/sync-play", {
+    method: "POST",
+    headers: {
+      ...authHeaders(adminToken),
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(options),
+    cache: "no-store"
+  });
+  return parseJsonResponse<PlayConsoleSyncResponse>(response);
 };
 
 export const postBotControlApi = async (
