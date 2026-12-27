@@ -11,7 +11,7 @@ type Reservation = Copy & {
 };
 type Job=Reservation & {deadline:number;accepted:number;attempted:number;uncertain:number;attempts:number;
  last_recipient:number;max_recipient:number;detail:string|null;status:string;updated:number};
-const pageSize=20;
+const pageSize=35;
 const active = (s:Settings,scheduled:boolean)=> s.migrated && s.checked_at && !s.stopped && (!scheduled || !s.paused);
 const windowEnd=(time:number)=>at(dayOf(time),"22:00");
 export const countToday=async(db:D1Database,day:string)=>

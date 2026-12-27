@@ -7,6 +7,7 @@ import {local,dayOf,parseCopy,copyError,exportCSV,scheduleError,at} from "../src
 import {sendFcmMessage} from "../functions/api/notifications/_fcm";
 import worker from "../workers/notificationScheduler";
 import {onRequest as middleware} from "../functions/api/admin/notifications/_middleware";
+import {onRequestPost as legacySendPush} from "../functions/api/admin/send-push";
 vi.mock("../functions/_shared/fcmAuth",()=>({getFcmAuth:async()=>({accessToken:"dummy",projectId:"test"})}));
 vi.mock("../functions/api/notifications/_fcm",()=>({sendFcmMessage:vi.fn()}));
 const send=vi.mocked(sendFcmMessage);
@@ -103,4 +104,81 @@ it("imports, detects duplicates, moves, archives, restores and protects dependen
  expect((await read("?view=library&filter=archived")).rows).toHaveLength(2);
  await post({action:"bulk",mode:"restore",ids});await post({action:"bulk",mode:"enable",ids});
  expect((await read("?view=library&filter=active&group=night")).rows).toHaveLength(2);
+});
+
+it("retires legacy /api/admin/send-push with 410 Gone after auth",async()=>{
+ const unauth=await legacySendPush({env,request:new Request("https://example.test/api/admin/send-push",{method:"POST"})} as any);
+ expect(unauth.status).toBe(401);
+ const gone=await legacySendPush({env,request:new Request("https://example.test/api/admin/send-push",{method:"POST",headers:{Authorization:"Bearer test"}})} as any);
+ expect(gone.status).toBe(410);
+});
+
+it("reconciles legacy R2 files, preserves exact rotation cursor/cycle, and disables overnight conflicts safely",async()=>{
+ // Seed legacy file, enabled 11:00 schedule with rotation, enabled overnight 02:30 schedule, and inactive schedule
+ sql.exec(`
+  UPDATE notification_settings SET migrated=0, paused=1, stopped=1 WHERE id=1;
+  INSERT INTO notification_content_files(id,file_name,storage_path,entry_count) VALUES ('f1','Morning Drops.json','notification-content/f1.json',3);
+  INSERT INTO notification_messages(id,title,body,screen,is_active) VALUES ('legacy-tpl','Tpl','Body','drop',1);
+  INSERT INTO notification_schedules(id,message_id,time_local,timezone,days_of_week,target,is_enabled,content_file_id) VALUES
+   ('s-ok','legacy-tpl','11:00','Asia/Calcutta','0,1,2,3,4,5,6','all',1,'f1'),
+   ('s-night','legacy-tpl','02:30','Asia/Calcutta','0,1,2,3,4,5,6','all',1,NULL),
+   ('s-off','legacy-tpl','16:00','Asia/Calcutta','0,1,2,3,4,5,6','all',0,NULL);
+  INSERT INTO notification_content_rotation_state(schedule_id,content_file_id,order_json,cursor,cycle,last_entry_index)
+   VALUES ('s-ok','f1','[2,0,1]',1,3,2);
+ `);
+ env.MEMES_BUCKET.get=vi.fn(async(key:string)=>key==="notification-content/f1.json"?{
+  text:async()=>JSON.stringify([
+   {title:"Zero",body:"Body zero"},
+   {title:"One",body:"Body one"},
+   {title:"Two",body:"Body two"}
+  ])
+ }:null);
+
+ // Dry run previews without mutating migrated=0
+ const dry=await post({action:"reconcile",dryRun:true});
+ expect(dry.dryRun).toBe(true);
+ expect(dry.filesProcessed).toBe(1);
+ expect(dry.messagesImported).toBe(3);
+ expect(dry.rotationsPreserved).toBe(1);
+ expect(dry.disabledConflicts.map((c:any)=>c.schedule_id)).toEqual(["s-night"]);
+ expect(get("SELECT migrated FROM notification_settings WHERE id=1").migrated).toBe(0);
+
+ // Live reconciliation commits atomically while keeping paused=1, stopped=1, and inactive schedules off
+ const live=await post({action:"reconcile",dryRun:false});
+ expect(live.alreadyMigrated).toBe(false);
+ expect(live.collectionsCreated).toBe(1);
+ expect(live.messagesImported).toBe(3);
+ expect(get("SELECT migrated,paused,stopped FROM notification_settings WHERE id=1")).toEqual({migrated:1,paused:1,stopped:1});
+ expect(get("SELECT is_enabled,timezone FROM notification_schedules WHERE id='s-ok'")).toEqual({is_enabled:1,timezone:"Asia/Kolkata"});
+ expect(get("SELECT is_enabled FROM notification_schedules WHERE id='s-night'").is_enabled).toBe(0);
+ expect(get("SELECT is_enabled FROM notification_schedules WHERE id='s-off'").is_enabled).toBe(0);
+
+ // Rotation cursor=1 in order [2,0,1] means index 2 was already used in cycle 3; next selection MUST be index 0 ("Zero")!
+ const preview=await read("?view=preview&id=s-ok");
+ expect(preview.cycle).toBe(3);
+ expect(preview.used).toBe(1);
+ expect(preview.remaining).toBe(2);
+ expect(preview.choice.title).toBe("Zero");
+
+ // Idempotent repeat returns alreadyMigrated=true
+ const again=await post({action:"reconcile"});
+ expect(again.alreadyMigrated).toBe(true);
+});
+
+it("blocks reconciliation when legacy rotation is corrupt unless explicitly approved",async()=>{
+ sql.exec(`
+  UPDATE notification_settings SET migrated=0 WHERE id=1;
+  INSERT INTO notification_content_files(id,file_name,storage_path,entry_count) VALUES ('f2','Bad.json','notification-content/f2.json',2);
+  INSERT INTO notification_messages(id,title,body,screen,is_active) VALUES ('tpl2','T','B','drop',1);
+  INSERT INTO notification_schedules(id,message_id,time_local,timezone,days_of_week,target,is_enabled,content_file_id) VALUES
+   ('s-bad','tpl2','11:00','Asia/Kolkata','0,1,2,3,4,5,6','all',1,'f2');
+  INSERT INTO notification_content_rotation_state(schedule_id,content_file_id,order_json,cursor,cycle)
+   VALUES ('s-bad','f2','not-json',99,2);
+ `);
+ env.MEMES_BUCKET.get=vi.fn(async()=>({text:async()=>JSON.stringify([{title:"A",body:"1"},{title:"B",body:"2"}])}));
+
+ await post({action:"reconcile",dryRun:false},409);
+ const approved=await post({action:"reconcile",dryRun:false,forceResetCorruptRotation:true});
+ expect(approved.rotationsReset).toBe(1);
+ expect(get("SELECT migrated FROM notification_settings WHERE id=1").migrated).toBe(1);
 });

@@ -5,7 +5,8 @@
  */
 
 import type { PagesFunction } from "../../_shared/pages";
-import { type Env } from "../../_shared/d1r2";
+import { requireAdmin, type Env } from "../../_shared/d1r2";
+import { validateSession } from "../../_shared/catAuth";
 
 interface ExportRow {
   meme_id: string;
@@ -22,6 +23,15 @@ interface ExportRow {
 
 export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   try {
+    const adminError = requireAdmin(request, env);
+    const sessionUser = adminError ? await validateSession(request, env).catch(() => null) : null;
+    if (adminError && !sessionUser) {
+      return new Response(JSON.stringify({ error: "Authentication required." }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" }
+      });
+    }
+
     const url = new URL(request.url);
     const format = (url.searchParams.get("format") || "json").toLowerCase();
 

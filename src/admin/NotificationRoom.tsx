@@ -7,6 +7,7 @@ type Group={id:string;name:string;manual:number;archived:number;active:number;to
 type Run=Copy & {id:string;kind:string;status:string;audience:string;topic?:string;message_id:string;schedule_id:string;attempted:number;accepted:number;detail:string;scheduled_at:number;attempted_at:number;attempts:number};
 type Plan=Schedule & {next?:number|null};
 type Preview={choice:Message|null;cycle:number;used:number;remaining:number;total:number;unknown:number;source:string};
+type ReconcileSummary={dryRun:boolean;alreadyMigrated:boolean;filesProcessed:number;collectionsCreated:number;messagesImported:number;messagesReused:number;schedulesUpdated:number;rotationsPreserved:number;rotationsReset:number;disabledConflicts:{schedule_id:string;time_local:string;reason:string}[];corruptRotations:{schedule_id:string;content_file_id:string;reason:string}[]};
 type Overview={now:number;state:{stopped:number;paused:number;migrated:number;revision:number};collections:Group[];plans:Plan[];latest:Run;today:Run[];count:number;first:string;preview:Preview;log:{id:number;action:string;entity:string;created_at:string}[];testReady:boolean;announcementReady:boolean};
 type Page<T>={rows:T[];more:boolean};
 type Draft=Copy & {id?:string;collection_id:string};
@@ -47,6 +48,8 @@ export default function NotificationRoom({adminToken}:{adminToken:string}){
  const [raw,setRaw]=useState(""),[format,setFormat]=useState("auto"),[imports,setImports]=useState<Copy[]>([]);
  const [excluded,setExcluded]=useState<number[]>([]),[existing,setExisting]=useState<Set<string>>(new Set());
  const [editGroup,setEditGroup]=useState({id:"",name:"",manual:false});
+ const [reconcilePlan,setReconcilePlan]=useState<ReconcileSummary|null>(null);
+ const [approveRotationReset,setApproveRotationReset]=useState(false);
  const lock=useRef(false);
  const api=useCallback(async<T,>(q="",body?:object,authorization?:string):Promise<T>=>{
    const res=await fetch("/api/admin/notifications/control"+q,{method:body?"POST":"GET",headers:{"Authorization":"Bearer "+adminToken,"Content-Type":"application/json",...(authorization?{"X-Announcement-Token":authorization}:{})},body:body?JSON.stringify(body):undefined});
@@ -143,6 +146,17 @@ export default function NotificationRoom({adminToken}:{adminToken:string}){
  const actions=<div className="nc-actions"><button className="nc-yellow" onClick={()=>compose()}><Plus/>Message</button><button onClick={beginImport}><Upload/>Import</button><button onClick={()=>startPlan(group)}>New schedule</button><button onClick={()=>{compose();setKind("test")}}>Test send</button></div>;
  const controls=<div className="nc-actions">{!state.stopped && !state.paused?<button onClick={()=>mutate("pause")}>Pause automation</button>:<button disabled={!state.migrated || busy} onClick={()=>{if(confirm(state.stopped?"Clear the emergency stop? Manual sends will be available. Automation stays paused.":"Resume all enabled schedules?"))mutate(state.stopped?"unlock":"resume",{confirm:true})}}>{state.stopped?"Clear stop":"Resume automation"}</button>}<button className="nc-stop" onClick={emergency}><OctagonX/>Emergency stop</button></div>;
  const tabsBody=<nav aria-label="Notification sections">{tabs.map((t,i)=>{const Icon=icons[i];return <button key={t} aria-pressed={t===tab} onClick={()=>{setChosen([]);if(t==="History")openHistory();else setTab(t)}}><Icon/>{t}</button>})}</nav>;
+ const previewReconcile=()=>task(async()=>{
+   setApproveRotationReset(false);
+   const report=await api<ReconcileSummary>("",{action:"reconcile",dryRun:true,revision:data?.state.revision});
+   setReconcilePlan(report);open("Reconcile Legacy Data");
+ });
+ const commitReconcile=()=>task(async()=>{
+   const report=await api<ReconcileSummary>("",{action:"reconcile",dryRun:false,forceResetCorruptRotation:approveRotationReset,revision:data?.state.revision});
+   setPanel("");setReconcilePlan(null);setApproveRotationReset(false);
+   setNotice(`Legacy data reconciled: ${report.collectionsCreated} collections, ${report.messagesImported} messages imported, ${report.rotationsPreserved} rotations preserved.`);
+   await refresh();
+ });
  return <section className="nc" aria-label="Notification Control Room">
  <header><div><div className="nc-kicker">MEME CAPSULE / NOTIFICATIONS</div><h2>Control Room</h2></div>
  <div className="nc-actions"><strong className={state.stopped?"nc-warn":""}>{state.stopped?"STOPPED":state.paused?"PAUSED":"AUTOMATION ON"} · IST</strong>
@@ -150,7 +164,7 @@ export default function NotificationRoom({adminToken}:{adminToken:string}){
  <button aria-label="Settings" onClick={()=>open("Settings")}><Settings/></button>{controls}</div></header>
  {tabsBody}
  <div aria-live="polite">{busy?"Working…":notice}</div>
- {!state.migrated&&<p className="nc-warn">Legacy files and rotation need reconciliation. Controls are locked until migration completes.</p>}
+ {!state.migrated&&<div className="nc-warn"><p>Legacy files and rotation need reconciliation. Controls are locked until migration completes.</p><button className="nc-yellow" disabled={busy} onClick={previewReconcile}>Preview &amp; Reconcile Legacy Data</button></div>}
  {error&&!panel&&<p role="alert">{error}</p>}
  {tab==="Overview"&&<>
  <div className="nc-over"><article className="nc-feature"><small>{muted?"PLANNED · AUTOMATION OFF":"NEXT SCHEDULE"}</small>
@@ -224,6 +238,28 @@ export default function NotificationRoom({adminToken}:{adminToken:string}){
  </>}
  {panel&&<Modal title={panel} close={close} key={panel}>
  {error&&<p role="alert">{error}</p>}
+ {panel==="Reconcile Legacy Data"&&reconcilePlan&&<>
+ <p>{reconcilePlan.alreadyMigrated?"Legacy migration is already complete.":"Review the non-destructive legacy import plan before committing. Automation stays paused & stopped until you explicitly resume."}</p>
+ <ul>
+  <li>Legacy files scanned: <strong>{reconcilePlan.filesProcessed}</strong> ({reconcilePlan.collectionsCreated} new collections)</li>
+  <li>Messages to import: <strong>{reconcilePlan.messagesImported}</strong> ({reconcilePlan.messagesReused} existing reused)</li>
+  <li>Schedules updated: <strong>{reconcilePlan.schedulesUpdated}</strong></li>
+  <li>Rotation states preserved: <strong>{reconcilePlan.rotationsPreserved}</strong></li>
+ </ul>
+ {reconcilePlan.disabledConflicts.length>0&&<div className="nc-warn">
+  <strong>Schedules to be disabled automatically (quiet hours / cap / overlap):</strong>
+  {reconcilePlan.disabledConflicts.map(c=><p key={c.schedule_id}>{c.time_local} ({c.schedule_id}): {c.reason}</p>)}
+ </div>}
+ {reconcilePlan.corruptRotations.length>0&&<div className="nc-warn">
+  <strong>Unreconstructable rotation states detected:</strong>
+  {reconcilePlan.corruptRotations.map(c=><p key={c.schedule_id}>{c.schedule_id}: {c.reason}</p>)}
+  <label><input type="checkbox" checked={approveRotationReset} onChange={e=>setApproveRotationReset(e.target.checked)}/> Approve resetting unreconstructable rotation cycles</label>
+ </div>}
+ <div className="nc-actions">
+  <button onClick={close}>Cancel</button>
+  {!reconcilePlan.alreadyMigrated&&<button className="nc-yellow" disabled={busy||(reconcilePlan.corruptRotations.length>0&&!approveRotationReset)} onClick={commitReconcile}>Confirm Reconciliation</button>}
+ </div>
+ </>}
  {panel==="Settings"&&<>{controls}<p>All times use Asia/Kolkata. Pause stops scheduled sends. Emergency stop also blocks manual and test sends. It cannot recall requests already sent.</p><p>Test device {data.testReady?"configured":"unconfigured"} · Announcement override {data.announcementReady?"configured":"unconfigured"}</p>
  <h3>Recent admin changes</h3>{data.log.map(l=><p key={l.id}>{l.created_at} UTC · {l.action} · {l.entity}</p>)}</>}
  {panel==="Collection"&&<><label>Name<input maxLength={64} value={editGroup.name} onChange={e=>setEditGroup({...editGroup,name:e.target.value})}/></label>

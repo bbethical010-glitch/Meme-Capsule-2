@@ -2,6 +2,7 @@ import { json, requireAdmin, type Env } from "../../../_shared/d1r2";
 import type { PagesFunction } from "../../../_shared/pages";
 import { activationCheck, audit, check, groups, list, mutation, RoomError, schedules, selection, settings, validateSchedule } from "../../../_shared/notificationStore";
 import { countToday, deliver, reserve } from "../../../_shared/notificationDispatch";
+import { reconcileLegacyNotifications } from "../../../_shared/notificationMigration";
 import { type Copy, type Schedule, at, capacity, copyError, dayOf, local, maxRows, nextRun, quiet } from "../../../../src/lib/notificationRules";
 
 function handle(error:unknown) {
@@ -129,6 +130,12 @@ async function write(env:Env,p:Record<string,any>,request:Request){
     return {success:true};
   }
   if(op==="send")return send(env,p,request);
+  if(op==="reconcile"){
+    return reconcileLegacyNotifications(env, rev, {
+      dryRun: p.dryRun === true,
+      forceResetCorruptRotation: p.forceResetCorruptRotation === true,
+    });
+  }
   if(op==="backup"){
     check(typeof p.original==="string" && p.original.length && new TextEncoder().encode(p.original).length<=2097152,"Maximum original size is 2 MiB.");
     const key="notification-imports/"+crypto.randomUUID()+".txt";
