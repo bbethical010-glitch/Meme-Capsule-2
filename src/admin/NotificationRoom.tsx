@@ -53,7 +53,7 @@ export default function NotificationRoom({adminToken}:{adminToken:string}){
  const lock=useRef(false);
  const api=useCallback(async<T,>(q="",body?:object,authorization?:string):Promise<T>=>{
    const res=await fetch("/api/admin/notifications/control"+q,{method:body?"POST":"GET",headers:{"Authorization":"Bearer "+adminToken,"Content-Type":"application/json",...(authorization?{"X-Announcement-Token":authorization}:{})},body:body?JSON.stringify(body):undefined});
-   const value=await res.json();if(!res.ok)throw Error(value.error||"Request failed.");return value;
+   const value=await res.json();if(!res.ok)throw Error(value.detail?`${value.error} (${value.detail})`:value.error||"Request failed.");return value;
  },[adminToken]);
  const fail=(e:unknown)=>setError(e instanceof Error?e.message:"Operation failed.");
  const refresh=useCallback(async()=>{const snapshot=await api<Overview>();setData(snapshot);return snapshot;},[api]);
