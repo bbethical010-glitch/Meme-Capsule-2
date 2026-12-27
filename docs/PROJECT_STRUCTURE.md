@@ -1221,8 +1221,6 @@ meme application/
 │   ├── fetch-knowledge.sh
 │   ├── update-knowledge.ps1
 │   └── update-knowledge.sh
-├── .markdown-collab
-│   └── .mcp-server.json
 ├── .windsurf
 │   └── skills
 │       └── brag
@@ -1652,11 +1650,8 @@ meme application/
 │   │   ├── 040_backend_usage_indexes.sql
 │   │   ├── 041_cleanup_guards.sql
 │   │   ├── 042_force_history.sql
-│   │   ├── 043_notification_control_room.sql
 │   │   ├── 044_app_config.sql
-│   │   ├── 045_app_config_play_sync.sql
-│   │   └── 046_summary_query_indexes.sql
-│   ├── .DS_Store
+│   │   └── 045_app_config_play_sync.sql
 │   ├── schema.sql                                    # SQLite schema for meme metadata
 │   └── seed.sql
 ├── docs                                              # Dedicated project documentation folder
@@ -1681,7 +1676,6 @@ meme application/
 │   ├── ARCHITECTURE_MEME_LIFECYCLE.md
 │   ├── BACKEND_P0_P1_P2_PREDEPLOYMENT_AUDIT.md
 │   ├── BACKEND_POST_ANALYTICS_AUDIT.md
-│   ├── BACKEND_RELEASE_BLOCKERS_AGENT_PLAN.md
 │   ├── CAPACITY_ANALYSIS.md
 │   ├── CHANGELOG.md                                  # Version history
 │   ├── CLAUDE.md                                     # Development setup & commands guide
@@ -1754,7 +1748,6 @@ meme application/
 │   │   │   ├── ai
 │   │   │   │   └── override.ts
 │   │   │   ├── analytics
-│   │   │   │   ├── meme
 │   │   │   │   └── [[path]].ts
 │   │   │   ├── app-config
 │   │   │   │   └── sync-play.ts
@@ -1813,7 +1806,6 @@ meme application/
 │   │   │   ├── next-meme.ts
 │   │   │   └── runs.ts
 │   │   ├── analytics
-│   │   │   ├── live
 │   │   │   ├── [[path]].ts
 │   │   │   ├── deletion.ts
 │   │   │   └── events.ts
@@ -1968,7 +1960,6 @@ meme application/
 │   │   ├── adminCollection.ts                        # Local admin collection (localStorage)
 │   │   ├── localState.ts                             # Local device state (favorites, LOLs)
 │   │   ├── memeApi.ts                                # Frontend → public meme API client
-│   │   ├── notificationRules.ts
 │   │   └── visiblePolling.ts
 │   ├── types
 │   │   └── corpus.ts
@@ -2015,13 +2006,11 @@ meme application/
 │   ├── wrangler.drive.toml
 │   └── wrangler.notifications.toml
 ├── .dev.vars.example                                 # Environment variable template
-├── .DS_Store
 ├── .gitignore                                        # Git ignore rules
 ├── AGENT_RULES.md
 ├── AGENTS.md
 ├── ANALYTICS_LIVE.md
 ├── ANDROID_REQUEST.md
-├── backup-before-ghost-cleanup.sql
 ├── CORPUS_TODO.md
 ├── FORCE_REMOVE_IMPLEMENTATION.md
 ├── FORCE_REMOVE_TODO.md
