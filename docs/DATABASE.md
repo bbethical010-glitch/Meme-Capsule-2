@@ -1,5 +1,28 @@
 # Database and Storage Plan
 
+## Backup, Restore & Bad-Deploy Rollback Runbook
+
+### D1 Backup & Verified Restore
+1. **Export remote D1 snapshot before risky migrations or releases:**
+   ```sh
+   npx wrangler d1 export meme-capsule-db --remote --output=d1-backup-$(date +%Y%m%d).sql
+   ```
+2. **Test restore locally into a disposable SQLite file and verify integrity before relying on a backup:**
+   ```sh
+   sqlite3 /tmp/restore-verify.db < d1-backup-YYYYMMDD.sql
+   sqlite3 /tmp/restore-verify.db "PRAGMA integrity_check;"
+   ```
+   *(Verified locally via SQLite dump+restore + `PRAGMA integrity_check` = `ok`.)*
+
+### Bad-Deploy Rollback Plan
+1. **Pages Code/Functions Rollback:** Promote the previous known-good deployment in **Cloudflare Dashboard → Workers & Pages → `meme-capsule` → Deployments → Rollback to this deployment** (instant edge rollback, zero D1 schema loss).
+2. **Index-Only Migration Rollback (`046_summary_query_indexes.sql`):**
+   ```sql
+   DROP INDEX IF EXISTS idx_memes_corpus_id;
+   DROP INDEX IF EXISTS idx_ingestion_ai_meme_judge_state;
+   ```
+3. **Prior Migration Rollbacks:** Use [`scripts/rollback-040.sql`](../scripts/rollback-040.sql) / [`scripts/rollback-041.sql`](../scripts/rollback-041.sql) per the cutover notes below (never drop `meme_force_removals` / `meme_force_removals_legacy` post-`042`).
+
 ## Current analytics retirement candidate
 
 [Runtime behaviour and cutover](ANALYTICS_RETIREMENT.md) supersede the older analytics release instructions. The carousel fix needs 039's existing indexes. No migration or data wipe is required for this follow-up. Preserve the history tables and privacy deletion audit. Arrange expiry of retained records before clearing the old schedule. The combined backend safety changes still require 041 and 042.

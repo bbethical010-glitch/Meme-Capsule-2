@@ -616,6 +616,7 @@ meme application/
 ├── .github
 │   └── workflows
 │       ├── autonomous-curator.yml
+│       ├── ci.yml
 │       └── play-console-sync.yml
 ├── .grok
 │   └── skills
@@ -1737,6 +1738,7 @@ meme application/
 │   │   ├── moderationCleanup.ts
 │   │   ├── moderationSchema.ts
 │   │   ├── notificationDispatch.ts
+│   │   ├── notificationMigration.ts
 │   │   ├── notificationStore.ts
 │   │   ├── pages.ts                                  # Cloudflare Pages type definitions
 │   │   ├── playConsole.ts
@@ -1867,6 +1869,7 @@ meme application/
 │   │   ├── contact.ts
 │   │   ├── daily-meme.ts                             # GET /api/daily-meme — public
 │   │   ├── events.ts
+│   │   ├── health.ts                                 # GET /api/health — uptime & binding check
 │   │   ├── like.ts
 │   │   ├── likes.ts
 │   │   ├── random-meme.ts                            # GET /api/random-meme — public

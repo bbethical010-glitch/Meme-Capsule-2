@@ -5,7 +5,8 @@
  */
 
 import type { PagesFunction } from "../../_shared/pages";
-import { json, type Env } from "../../_shared/d1r2";
+import { json, requireAdmin, type Env } from "../../_shared/d1r2";
+import { validateSession } from "../../_shared/catAuth";
 import { hasIngestionSchema } from "../../_shared/ingestion";
 
 interface MemeRow {
@@ -25,6 +26,12 @@ interface MemeRow {
 
 export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   try {
+    const adminError = requireAdmin(request, env);
+    const sessionUser = adminError ? await validateSession(request, env).catch(() => null) : null;
+    if (adminError && !sessionUser) {
+      return json({ error: "Authentication required." }, { status: 401 });
+    }
+
     const url = new URL(request.url);
     const page = Math.max(1, parseInt(url.searchParams.get("page") || "1", 10));
     const perPage = Math.min(100, Math.max(1, parseInt(url.searchParams.get("per_page") || "24", 10)));

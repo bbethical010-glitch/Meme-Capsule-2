@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { fetchCurationStats, getExportUrl } from "./curateApi";
+import { downloadCurationExport, fetchCurationStats } from "./curateApi";
 import type { CurationStatsResponse } from "./curateTypes";
 
 interface CurationStatsModalProps {
@@ -137,9 +137,9 @@ export default function CurationStatsModal({ onClose }: CurationStatsModalProps)
                 EXPORT FULL CURATED METADATA:
               </span>
               <div style={{ display: "flex", gap: "10px" }}>
-                <a
-                  href={getExportUrl("csv")}
-                  download="meme_capsule_curated.csv"
+                <button
+                  type="button"
+                  onClick={() => void downloadCurationExport("csv").catch(console.error)}
                   style={{
                     background: "#262626",
                     border: "1px solid #34C759",
@@ -147,14 +147,14 @@ export default function CurationStatsModal({ onClose }: CurationStatsModalProps)
                     padding: "8px 14px",
                     fontFamily: "Anton",
                     fontSize: "13px",
-                    textDecoration: "none"
+                    cursor: "pointer"
                   }}
                 >
                   ↓ EXPORT CSV
-                </a>
-                <a
-                  href={getExportUrl("json")}
-                  download="meme_capsule_curated.json"
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void downloadCurationExport("json").catch(console.error)}
                   style={{
                     background: "#262626",
                     border: "1px solid #9b30ff",
@@ -162,11 +162,11 @@ export default function CurationStatsModal({ onClose }: CurationStatsModalProps)
                     padding: "8px 14px",
                     fontFamily: "Anton",
                     fontSize: "13px",
-                    textDecoration: "none"
+                    cursor: "pointer"
                   }}
                 >
                   ↓ EXPORT JSON
-                </a>
+                </button>
               </div>
             </div>
           </div>

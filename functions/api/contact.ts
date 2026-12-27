@@ -1,4 +1,5 @@
 // functions/api/contact.ts
+import { consumeMemoryRateLimit } from '../_shared/rateLimitMemory'
 
 export interface Env {
   RESEND_API_KEY: string
@@ -26,6 +27,21 @@ export async function onRequestPost(context: { env: Env; request: Request }): Pr
     'Content-Type': 'application/json; charset=utf-8',
   }
 
+  const ip =
+    request.headers.get('CF-Connecting-IP') ||
+    request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
+    'unknown'
+  const rate = consumeMemoryRateLimit(`contact:${ip}`, 5, 300)
+  if (!rate.allowed) {
+    return new Response(
+      JSON.stringify({ error: 'Too many contact submissions. Please try again later.' }),
+      {
+        status: 429,
+        headers: { ...headers, 'Retry-After': String(rate.retryAfterSeconds) },
+      }
+    )
+  }
+
   if (!env.RESEND_API_KEY) {
     return new Response(
       JSON.stringify({ error: 'Server misconfiguration: RESEND_API_KEY missing' }),
@@ -47,10 +63,10 @@ export async function onRequestPost(context: { env: Env; request: Request }): Pr
       return new Response(JSON.stringify({ success: true }), { status: 200, headers })
     }
 
-    const name = body.name?.trim()
-    const email = body.email?.trim()
-    const subject = body.subject?.trim() || 'General Question'
-    const message = body.message?.trim()
+    const name = body.name?.trim().slice(0, 120)
+    const email = body.email?.trim().slice(0, 254)
+    const subject = (body.subject?.trim() || 'General Question').slice(0, 160)
+    const message = body.message?.trim().slice(0, 5000)
 
     if (!name || !email || !message) {
       return new Response(
