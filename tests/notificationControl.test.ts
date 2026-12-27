@@ -200,3 +200,25 @@ it("splits 043 migration statements in SQL Playground without breaking triggers 
  expect(body.detail).toContain("no such table:");
  missingDb.close();
 });
+
+it("deletes unreferenced collections safely and blocks deleting collections with messages, schedules, or history",async()=>{
+ const {id:tempId}=await post({action:"group",name:"Temporary"});
+ // 1. Unreferenced empty collection deletes cleanly
+ await post({action:"deleteGroup",id:tempId,confirm:true});
+ expect(get("SELECT id FROM notification_collections WHERE id=?",tempId)).toBeUndefined();
+
+ // 2. Collection with a message cannot be deleted until messages are moved out
+ const {id:busyId}=await post({action:"group",name:"Busy"});
+ const {id:msgId}=await post({action:"save",copy:{title:"Hold",body:"Message"},group:busyId});
+ await post({action:"deleteGroup",id:busyId,confirm:true},409);
+
+ // Move message to misc, then delete busy-col succeeds
+ await post({action:"bulk",mode:"move",group:"misc",ids:[msgId]});
+ await post({action:"deleteGroup",id:busyId,confirm:true});
+ expect(get("SELECT id FROM notification_collections WHERE id=?",busyId)).toBeUndefined();
+
+ // 3. Collection referenced by schedule cannot be deleted
+ const {id:schedColId}=await post({action:"group",name:"Scheduled"});
+ await post({action:"schedule",schedule:{...plan,collection_id:schedColId,is_enabled:0}});
+ await post({action:"deleteGroup",id:schedColId,confirm:true},409);
+});

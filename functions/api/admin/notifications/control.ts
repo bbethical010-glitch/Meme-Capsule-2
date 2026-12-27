@@ -167,6 +167,15 @@ async function write(env:Env,p:Record<string,any>,request:Request){
     check(p.confirm===true && !plans.some(s=>s.collection_id===id || s.fallback_collection===id),"Resolve associated schedules and confirm archive.",409);
     check(!await db.prepare("SELECT 1 FROM notification_messages WHERE collection_id=? AND archived=0 LIMIT 1").bind(id).first(),"Move or archive messages first.",409);
     writes.push(db.prepare("UPDATE notification_collections SET archived=1,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(id));
+  }else if(op==="deleteGroup"){
+    check(p.confirm===true,"Confirm permanent collection deletion.");
+    const target=await db.prepare("SELECT id FROM notification_collections WHERE id=?").bind(id).first();
+    check(target,"Collection missing.",404);
+    check(!await db.prepare("SELECT 1 FROM notification_messages WHERE collection_id=? LIMIT 1").bind(id).first(),"Move all messages (including archived) out of this collection before deleting.",409);
+    check(!await db.prepare("SELECT 1 FROM notification_schedules WHERE collection_id=? OR fallback_collection=? LIMIT 1").bind(id,id).first(),"Reassign or remove schedules referencing this collection before deleting.",409);
+    check(!await db.prepare("SELECT 1 FROM notification_cycles WHERE collection_id=? LIMIT 1").bind(id).first() &&
+          !await db.prepare("SELECT 1 FROM notification_dispatches WHERE collection_id=? LIMIT 1").bind(id).first(),"Collection has rotation or dispatch history; archive it instead.",409);
+    writes.push(db.prepare("DELETE FROM notification_collections WHERE id=?").bind(id));
   }else if(op==="schedule"){
     const r=p.schedule as Schedule;
     check(r && [0,1].includes(r.is_enabled) && [0,1].includes(r.repeats),"Invalid schedule flags.");
