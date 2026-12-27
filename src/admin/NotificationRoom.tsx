@@ -265,7 +265,8 @@ export default function NotificationRoom({adminToken}:{adminToken:string}){
  {panel==="Collection"&&<><label>Name<input maxLength={64} value={editGroup.name} onChange={e=>setEditGroup({...editGroup,name:e.target.value})}/></label>
  <label><input type="checkbox" disabled={!!editGroup.id} checked={editGroup.manual} onChange={e=>setEditGroup({...editGroup,manual:e.target.checked})}/>Manual only</label>
  <div className="nc-actions"><button className="nc-yellow" onClick={()=>mutate("group",editGroup)}>{editGroup.id&&current?.archived?"Restore":"Save collection"}</button>
- {editGroup.id&&!current?.archived&&<button onClick={()=>{if(confirm("Archive this collection?"))mutate("archiveGroup",{id:editGroup.id,confirm:true})}}>Archive</button>}</div></>}
+ {editGroup.id&&!current?.archived&&<button onClick={()=>{if(confirm("Archive this collection?"))mutate("archiveGroup",{id:editGroup.id,confirm:true})}}>Archive</button>}
+ {editGroup.id&&<button className="nc-stop" onClick={()=>{if(confirm("Permanently delete this collection? Only empty, unreferenced collections can be deleted."))mutate("deleteGroup",{id:editGroup.id,confirm:true},()=>{if(group===editGroup.id)setGroup("")})}}>Delete collection</button>}</div></>}
  {panel==="Composer"&&<>
  <details><summary>Quick paste</summary><label>First line is the title<textarea value={paste} onChange={e=>setPaste(e.target.value)}/></label><button onClick={()=>{const [title,...body]=paste.split("\n");setDraft({...draft,title,body:body.join("\n")})}}>Use copy</button></details>
  <div className="nc-over"><div>
