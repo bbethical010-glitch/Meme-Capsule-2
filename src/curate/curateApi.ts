@@ -240,6 +240,26 @@ export function getExportUrl(format: "json" | "csv"): string {
   return `/api/curate/export?format=${format}`;
 }
 
+export async function downloadCurationExport(format: "json" | "csv"): Promise<void> {
+  const res = await fetch(getExportUrl(format), {
+    headers: getAuthHeaders(),
+    cache: "no-store"
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error((err as { error?: string }).error || `Export failed (HTTP ${res.status})`);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `meme_capsule_curated.${format}`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
 export async function fetchCurationList(
   page: number = 1,
   perPage: number = 24,

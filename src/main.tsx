@@ -1,4 +1,4 @@
-import { StrictMode, useState, useEffect } from "react";
+import { StrictMode, Suspense, useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import AdminApp from "./admin/AdminApp";
 import AdminGate from "./admin/AdminGate";
@@ -6,6 +6,7 @@ import CatApp from "./categorise/CatApp";
 import CurateApp from "./curate/CurateApp";
 import AiJudgeApp from "./ai-judge/AiJudgeApp";
 import LandingPage from "./LandingPage";
+import { AppErrorBoundary, NotFoundPage, RouteLoadingState } from "./components/RouteStates";
 import "./base.css";
 
 function RootRouter() {
@@ -52,12 +53,20 @@ function RootRouter() {
     return <CatApp />;
   }
 
-  return <LandingPage />;
+  if (route.pathname === "/" || route.pathname === "/index.html") {
+    return <LandingPage />;
+  }
+
+  return <NotFoundPage path={route.pathname} />;
 }
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <RootRouter />
+    <AppErrorBoundary>
+      <Suspense fallback={<RouteLoadingState />}>
+        <RootRouter />
+      </Suspense>
+    </AppErrorBoundary>
   </StrictMode>
 );
 
