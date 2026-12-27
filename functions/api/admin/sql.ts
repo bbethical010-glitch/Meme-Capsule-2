@@ -10,6 +10,76 @@ import type { PagesFunction } from "../../_shared/pages";
 import { json, requireAdmin, type Env } from "../../_shared/d1r2";
 import { validateSession } from "../../_shared/catAuth";
 
+function triggerDepthBalanced(triggerSql: string): boolean {
+  const withoutStrings = triggerSql.replace(/'(?:''|[^'])*'|"(?:""|[^"])*"/g, " ");
+  const begins = (withoutStrings.match(/\b(?:BEGIN|CASE)\b/gi) || []).length;
+  const ends = (withoutStrings.match(/\bEND\b/gi) || []).length;
+  return begins > 0 && ends >= begins;
+}
+
+export function splitSqlStatements(sql: string): string[] {
+  const statements: string[] = [];
+  let current = "";
+  let inSingle = false;
+  let inDouble = false;
+  let inTriggerBody = false;
+
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+
+    if (!inDouble && ch === "'") {
+      if (inSingle && next === "'") {
+        current += "''";
+        i++;
+        continue;
+      }
+      inSingle = !inSingle;
+      current += ch;
+      continue;
+    }
+
+    if (!inSingle && ch === '"') {
+      if (inDouble && next === '"') {
+        current += '""';
+        i++;
+        continue;
+      }
+      inDouble = !inDouble;
+      current += ch;
+      continue;
+    }
+
+    if (!inSingle && !inDouble) {
+      if (!inTriggerBody && /\bCREATE\s+(?:TEMP\s+|TEMPORARY\s+)?TRIGGER\b/i.test(current) && /\bBEGIN\b/i.test(current + ch)) {
+        inTriggerBody = true;
+      }
+
+      if (ch === ";") {
+        if (inTriggerBody && /\bEND\s*$/i.test(current.trim()) && triggerDepthBalanced(current)) {
+          inTriggerBody = false;
+          const stmt = current.trim();
+          if (stmt) statements.push(stmt);
+          current = "";
+          continue;
+        }
+        if (!inTriggerBody) {
+          const stmt = current.trim();
+          if (stmt) statements.push(stmt);
+          current = "";
+          continue;
+        }
+      }
+    }
+
+    current += ch;
+  }
+
+  const tail = current.trim();
+  if (tail) statements.push(tail);
+  return statements;
+}
+
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const authError = requireAdmin(request, env);
   const sessionUser = authError ? await validateSession(request, env) : null;
@@ -40,11 +110,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       .replace(/--.*$/gm, "")
       .trim();
 
-    // Check if query contains multiple statements
-    const statements = cleanedQuery
-      .split(";")
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
+    // Check if query contains multiple statements (preserving CREATE TRIGGER BEGIN...END blocks)
+    const statements = splitSqlStatements(cleanedQuery);
 
     if (statements.length === 0) {
       return json({ success: false, error: "Query cannot be empty after stripping comments." }, { status: 400 });

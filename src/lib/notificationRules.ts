@@ -31,7 +31,7 @@ export function copyError(row: Copy) {
 const validDate = (s: string) => /^\d{4}-\d\d-\d\d$/.test(s) && Number.isFinite(at(s,"12:00")) && dayOf(at(s,"12:00")) === s;
 export function applies(s: Schedule, day: string) {
   return (!s.starts || day >= s.starts) && (!s.ends || day <= s.ends)
-    && s.days_of_week.split(",").includes(String(new Date(day).getUTCDay()));
+    && String(s.days_of_week || "").split(",").includes(String(new Date(day).getUTCDay()));
 }
 export function nextRun(s: Schedule, now: number) {
   const start = s.starts && s.starts > dayOf(now) ? s.starts : dayOf(now);

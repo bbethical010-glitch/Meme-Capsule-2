@@ -8,7 +8,8 @@ import { type Copy, type Schedule, at, capacity, copyError, dayOf, local, maxRow
 function handle(error:unknown) {
   if(error instanceof RoomError) return json({error:error.message},{status:error.status});
   if(/Refresh before editing|UNIQUE constraint/.test(String(error)))return json({error:"A name or entry already exists, or the library changed. Refresh and retry."},{status:409});
-  return json({error:"Control Room unavailable. Check migration 043 and database access."},{status:503});
+  const detail = error instanceof Error ? error.message : String(error || "");
+  return json({error:"Control Room unavailable. Check migration 043 and database access.", ...(detail ? {detail: detail.slice(0, 300)} : {})},{status:503});
 }
 function text(value:unknown,max=100) {
   check(typeof value==="string" && value.trim() && value.length<=max,"Invalid or missing field.");

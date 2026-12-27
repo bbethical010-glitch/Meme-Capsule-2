@@ -8,6 +8,7 @@ import {sendFcmMessage} from "../functions/api/notifications/_fcm";
 import worker from "../workers/notificationScheduler";
 import {onRequest as middleware} from "../functions/api/admin/notifications/_middleware";
 import {onRequestPost as legacySendPush} from "../functions/api/admin/send-push";
+import {splitSqlStatements} from "../functions/api/admin/sql";
 vi.mock("../functions/_shared/fcmAuth",()=>({getFcmAuth:async()=>({accessToken:"dummy",projectId:"test"})}));
 vi.mock("../functions/api/notifications/_fcm",()=>({sendFcmMessage:vi.fn()}));
 const send=vi.mocked(sendFcmMessage);
@@ -181,4 +182,21 @@ it("blocks reconciliation when legacy rotation is corrupt unless explicitly appr
  const approved=await post({action:"reconcile",dryRun:false,forceResetCorruptRotation:true});
  expect(approved.rotationsReset).toBe(1);
  expect(get("SELECT migrated FROM notification_settings WHERE id=1").migrated).toBe(1);
+});
+
+it("splits 043 migration statements in SQL Playground without breaking triggers and surfaces 503 diagnostic detail",async()=>{
+ const raw=fs.readFileSync("d1/migrations/043_notification_control_room.sql","utf8").replace(/\r\n/g,"\n").replace(/--.*$/gm,"");
+ const stmts=splitSqlStatements(raw);
+ const triggers=stmts.filter(s=>/^CREATE TRIGGER/i.test(s));
+ expect(triggers).toHaveLength(3);
+ expect(triggers.every(t=>/\bBEGIN\b[\s\S]*;\s*\bEND$/i.test(t))).toBe(true);
+
+ const missingDb=new DatabaseSync(":memory:");
+ const missingEnv={DB:{prepare:(q:string)=>({bind:()=>({all:async()=>missingDb.prepare(q).all(),first:async()=>missingDb.prepare(q).get()}),all:async()=>missingDb.prepare(q).all(),first:async()=>missingDb.prepare(q).get()})},ADMIN_API_TOKEN:"test"};
+ const res=await onRequestGet({env:missingEnv,request:new Request(base,{headers:{Authorization:"Bearer test"}})} as any);
+ expect(res.status).toBe(503);
+ const body=await res.json() as any;
+ expect(body.error).toContain("Control Room unavailable");
+ expect(body.detail).toContain("no such table:");
+ missingDb.close();
 });
