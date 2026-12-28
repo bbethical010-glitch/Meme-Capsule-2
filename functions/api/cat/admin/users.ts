@@ -19,27 +19,28 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   try {
     await requireAuth(request, env, "superadmin");
 
-    const totalMemesRes = await env.DB.prepare(
-      "SELECT COUNT(*) as cnt FROM memes WHERE is_active = 1 AND is_nsfw = 0"
-    ).first<{ cnt: number }>();
-    const totalMemes = totalMemesRes?.cnt ?? 0;
+    const [totalBatch, usersBatch] = await env.DB.batch([
+      env.DB.prepare("SELECT COUNT(*) as cnt FROM memes WHERE is_active = 1 AND is_nsfw = 0"),
+      env.DB.prepare(`
+        SELECT 
+          u.id,
+          u.username,
+          u.display_name,
+          u.role,
+          u.is_active,
+          u.created_at,
+          u.last_login_at,
+          COALESCE(SUM(CASE WHEN d.skipped = 0 THEN 1 ELSE 0 END), 0) as categorised,
+          COALESCE(SUM(CASE WHEN d.skipped = 1 THEN 1 ELSE 0 END), 0) as skipped
+        FROM cat_users u
+        LEFT JOIN cat_decisions d ON u.id = d.user_id
+        GROUP BY u.id, u.username, u.display_name, u.role, u.is_active, u.created_at, u.last_login_at
+        ORDER BY u.created_at ASC
+      `)
+    ]);
 
-    const { results } = await env.DB.prepare(`
-      SELECT 
-        u.id,
-        u.username,
-        u.display_name,
-        u.role,
-        u.is_active,
-        u.created_at,
-        u.last_login_at,
-        COALESCE(SUM(CASE WHEN d.skipped = 0 THEN 1 ELSE 0 END), 0) as categorised,
-        COALESCE(SUM(CASE WHEN d.skipped = 1 THEN 1 ELSE 0 END), 0) as skipped
-      FROM cat_users u
-      LEFT JOIN cat_decisions d ON u.id = d.user_id
-      GROUP BY u.id, u.username, u.display_name, u.role, u.is_active, u.created_at, u.last_login_at
-      ORDER BY u.created_at ASC
-    `).all<{
+    const totalMemes = (totalBatch.results?.[0] as { cnt?: number } | undefined)?.cnt ?? 0;
+    const results = (usersBatch.results || []) as Array<{
       id: string;
       username: string;
       display_name: string;
@@ -49,7 +50,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
       last_login_at: string | null;
       categorised: number;
       skipped: number;
-    }>();
+    }>;
 
     const users = (results || []).map((u) => {
       const decided = u.categorised + u.skipped;

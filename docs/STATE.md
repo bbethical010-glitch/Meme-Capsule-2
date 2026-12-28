@@ -871,3 +871,19 @@ The single source of truth across all 3 codebases lives in `docs/MEME_CAPSULE_KN
   - **Live 5-State Corpus Breakdown**: `draft: 956` (`943` hash-verified + `13` duplicate-flagged), `archive: 873` (all `873` `human_ready`), `active: 778`, `conflict: 0`, `excluded: 563`, **`total: 3,170`** (`integrity.ok: true`).
   - **Verified Queues**: Live `/api/curate/next?filter=draft&include_stats=true` as `ai-judge` (`user-judge4`) now serves verified `draft` memes (`remaining: 938`, `reviewed: 873`, `unverified_drafts: 13`), while Human Judge 1 (`/api/curate/next?filter=unreviewed`) serves `archive` memes (`remaining: 832`).
   - **Automated Verification**: `npm run build` (`tsc` + `tsconfig.functions.json` + `vite build`), `check-state-writers.ts` (0 violations), `tests/pipelineAuditFixes.test.ts`, and complete `npm test` suite (**12 test files / 97 Vitest tests + 9 Node consensus tests = 106/106 passing**).
+
+## 23. Targeted Backend, D1 & Workbench Performance Pass (December 28, 2026)
+
+- **1. Eliminated N+1 Queries & Sequential D1 Round-Trips**:
+  - `functions/api/cat/admin/reset.ts`: Replaced per-meme `cat_decisions` query loop on user reset with chunked `WHERE meme_id IN (...)` selects grouped in memory and batched consensus writes via `env.DB.batch`.
+  - `functions/api/cat/analytics/overview.ts`: Collapsed 10 sequential D1 queries into a single `env.DB.batch([...])` round-trip.
+  - `functions/api/cat/{me,next,meme/[memeId],admin/users}.ts`: Combined independent read queries into single `env.DB.batch([...])` calls.
+  - `functions/api/curate/{next,super/memes,advisory-save}.ts`: Parallelized AI-judge stats counts (`Promise.all`), removed redundant `sqlite_master` table checks in favor of parallel review/AI fetches, and batched dual `ingestion_ai_evaluations` + `meme_curation` writes.
+  - `functions/api/admin/intake/{verify,backfill,run-ai}.ts`, `functions/api/admin/ingestion/{batches,retry,drive-bridge}.ts`, and `functions/_shared/ghosts.ts`: Batched D1 writes with `env.DB.batch(...)`, parallelized independent batch/preflight queries and R2 `head()`/`get()` checks in bounded concurrency chunks.
+- **2. Additive D1 Index Migration (`d1/migrations/047_performance_indexes.sql`)**:
+  - Verified live column schemas locally across `000`–`046` and added idempotent `CREATE INDEX IF NOT EXISTS` statements covering `memes(is_active, is_nsfw, random_key, id)`, `memes(corpus_status, is_nsfw, uploaded_at DESC, id)`, `memes(is_nsfw, uploaded_at DESC, id)`, `meme_analytics` (likes, shares, downloads, avg_time, skip_rate/count, views+engagement, views+last_seen), `meme_events`, `meme_reports(device_id, meme_id, meme_url, created_at DESC)`, `cat_decisions`, and `cat_consensus`.
+  - Skipped non-existent `analytics_events` table and retired/dropped `android_analytics_events` composite indexes (migration `040`).
+- **3. Caching, Lazy Loading & Optimistic UI**:
+  - Preserved strict `Cache-Control: no-store, no-cache, must-revalidate` on `/api/random-meme` and `/api/memes/random` plus `/api/app-config` KV read-through/write-through (`public:app_config:v1`, 300s TTL); added `Cache-Control: public, max-age=300, s-maxage=900` to `/api/daily-meme`.
+  - Added `loading="lazy" decoding="async"` across below-the-fold thumbnails in `BulkIngestionWorkspace.tsx`, `DuplicateConflictModal.tsx`, `AiJudgeApp.tsx`, `MemeComparisonTable.tsx`, `CurateApp.tsx` (failures list), and `functions/reports.ts`.
+  - Implemented optimistic UI updates with automatic rollback + error notice/toast in `CurateApp.tsx` (`handleApproveAndAdvance` rollback on failure, `handleToggleNsfw`), `AdminApp.tsx` (`handleToggleNsfw`, `handleSaveCuration`, `deleteMeme` archive toggle), and `functions/reports.ts` (`updateReport` non-destructive moderation actions).

@@ -125,7 +125,7 @@ export default function MemeComparisonTable({
                         style={{ width: "52px", height: "52px", background: "#111", border: "1px solid #444", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden" }}
                       >
                         {m.image_url ? (
-                          <img src={m.image_url} alt="" style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "cover" }} />
+                          <img src={m.image_url} alt="" loading="lazy" decoding="async" style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "cover" }} />
                         ) : (
                           <span style={{ fontSize: "10px", color: "#666" }}>N/A</span>
                         )}

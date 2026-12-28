@@ -242,54 +242,54 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
       if (isAiJudge) {
         if (hasBatch) {
           try {
-            const batchPendingRes = await env.DB.prepare(`
-              SELECT COUNT(DISTINCT m.id) as cnt
-              ${AI_QUERY_FROM}
-            `).bind(...(ingestionReady ? [userId, judgeKey, batchId] : [userId])).first<{ cnt: number }>();
-            remaining = batchPendingRes?.cnt ?? 0;
-
-            const batchFailedRes = ingestionReady
-              ? await env.DB.prepare(`
-                  SELECT COUNT(DISTINCT m.id) as cnt
-                  FROM memes m
-                  JOIN ingestion_jobs ij ON m.id = ij.meme_id
-                  LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
-                  WHERE ij.batch_id = ?
-                    AND m.corpus_status = 'draft'
-                    AND fr.meme_id IS NULL
-                    AND (
-                      m.content_hash IS NULL
-                      OR ij.state = 'failed'
-                      OR ij.upload_state = 'failed'
-                      OR EXISTS (
-                        SELECT 1 FROM ingestion_ai_evaluations aie
-                        WHERE aie.meme_id = m.id AND aie.judge_key = ? AND aie.state = 'failed'
+            const [batchPendingRes, batchFailedRes, batchUnverifiedRes, batchRevRes] = await Promise.all([
+              env.DB.prepare(`
+                SELECT COUNT(DISTINCT m.id) as cnt
+                ${AI_QUERY_FROM}
+              `).bind(...(ingestionReady ? [userId, judgeKey, batchId] : [userId])).first<{ cnt: number }>(),
+              ingestionReady
+                ? env.DB.prepare(`
+                    SELECT COUNT(DISTINCT m.id) as cnt
+                    FROM memes m
+                    JOIN ingestion_jobs ij ON m.id = ij.meme_id
+                    LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
+                    WHERE ij.batch_id = ?
+                      AND m.corpus_status = 'draft'
+                      AND fr.meme_id IS NULL
+                      AND (
+                        m.content_hash IS NULL
+                        OR ij.state = 'failed'
+                        OR ij.upload_state = 'failed'
+                        OR EXISTS (
+                          SELECT 1 FROM ingestion_ai_evaluations aie
+                          WHERE aie.meme_id = m.id AND aie.judge_key = ? AND aie.state = 'failed'
+                        )
                       )
-                    )
-                `).bind(batchId, judgeKey).first<{ cnt: number }>()
-              : null;
+                  `).bind(batchId, judgeKey).first<{ cnt: number }>()
+                : Promise.resolve(null),
+              env.DB.prepare(`
+                SELECT COUNT(DISTINCT m.id) as cnt
+                FROM memes m
+                JOIN ingestion_jobs ij ON m.id = ij.meme_id
+                LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
+                WHERE ij.batch_id = ?
+                  AND m.corpus_status = 'draft'
+                  AND m.content_hash IS NULL
+                  AND fr.meme_id IS NULL
+              `).bind(batchId).first<{ cnt: number }>(),
+              ingestionReady
+                ? env.DB.prepare(`
+                    SELECT COUNT(DISTINCT aie.meme_id) as cnt
+                    FROM ingestion_ai_evaluations aie
+                    JOIN ingestion_jobs ij ON aie.job_id = ij.job_id
+                    WHERE ij.batch_id = ? AND aie.judge_key = ? AND aie.state = 'succeeded'
+                  `).bind(batchId, judgeKey).first<{ cnt: number }>()
+                : Promise.resolve(null)
+            ]);
+
+            remaining = batchPendingRes?.cnt ?? 0;
             failedCount = batchFailedRes?.cnt ?? 0;
-
-            const batchUnverifiedRes = await env.DB.prepare(`
-              SELECT COUNT(DISTINCT m.id) as cnt
-              FROM memes m
-              JOIN ingestion_jobs ij ON m.id = ij.meme_id
-              LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
-              WHERE ij.batch_id = ?
-                AND m.corpus_status = 'draft'
-                AND m.content_hash IS NULL
-                AND fr.meme_id IS NULL
-            `).bind(batchId).first<{ cnt: number }>();
             unverifiedDrafts = batchUnverifiedRes?.cnt ?? 0;
-
-            const batchRevRes = ingestionReady
-              ? await env.DB.prepare(`
-                  SELECT COUNT(DISTINCT aie.meme_id) as cnt
-                  FROM ingestion_ai_evaluations aie
-                  JOIN ingestion_jobs ij ON aie.job_id = ij.job_id
-                  WHERE ij.batch_id = ? AND aie.judge_key = ? AND aie.state = 'succeeded'
-                `).bind(batchId, judgeKey).first<{ cnt: number }>()
-              : null;
             lifetimeReviewed = batchRevRes?.cnt ?? 0;
             reviewed = lifetimeReviewed;
             poolTotal = remaining;
@@ -303,51 +303,51 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
         } else {
           try {
             const pendingBindParams: any[] = ingestionReady ? [userId, judgeKey] : [userId];
-            const draftPendingRes = await env.DB.prepare(`
-              SELECT COUNT(DISTINCT m.id) as cnt
-              ${AI_QUERY_FROM}
-            `).bind(...pendingBindParams).first<{ cnt: number }>();
-            remaining = draftPendingRes?.cnt ?? 0;
-
-            const unverifiedRes = await env.DB.prepare(`
-              SELECT COUNT(1) as cnt FROM memes m
-              LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
-              WHERE m.corpus_status = 'draft'
-                AND m.content_hash IS NULL
-                AND fr.meme_id IS NULL
-            `).first<{ cnt: number }>();
-            unverifiedDrafts = unverifiedRes?.cnt ?? 0;
-
-            const draftFailedRes = ingestionReady
-              ? await env.DB.prepare(`
-                  SELECT COUNT(DISTINCT m.id) as cnt
-                  FROM memes m
-                  LEFT JOIN ingestion_jobs ij ON m.id = ij.meme_id
-                  LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
-                  WHERE m.corpus_status = 'draft'
-                    AND fr.meme_id IS NULL
-                    AND (
-                      m.content_hash IS NULL
-                      OR ij.state = 'failed'
-                      OR ij.upload_state = 'failed'
-                      OR EXISTS (
-                        SELECT 1 FROM ingestion_ai_evaluations aie
-                        WHERE aie.meme_id = m.id AND aie.judge_key = ? AND aie.state = 'failed'
+            const [draftPendingRes, unverifiedRes, draftFailedRes, draftRevRes] = await Promise.all([
+              env.DB.prepare(`
+                SELECT COUNT(DISTINCT m.id) as cnt
+                ${AI_QUERY_FROM}
+              `).bind(...pendingBindParams).first<{ cnt: number }>(),
+              env.DB.prepare(`
+                SELECT COUNT(1) as cnt FROM memes m
+                LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
+                WHERE m.corpus_status = 'draft'
+                  AND m.content_hash IS NULL
+                  AND fr.meme_id IS NULL
+              `).first<{ cnt: number }>(),
+              ingestionReady
+                ? env.DB.prepare(`
+                    SELECT COUNT(DISTINCT m.id) as cnt
+                    FROM memes m
+                    LEFT JOIN ingestion_jobs ij ON m.id = ij.meme_id
+                    LEFT JOIN meme_force_removals fr ON m.id = fr.meme_id
+                    WHERE m.corpus_status = 'draft'
+                      AND fr.meme_id IS NULL
+                      AND (
+                        m.content_hash IS NULL
+                        OR ij.state = 'failed'
+                        OR ij.upload_state = 'failed'
+                        OR EXISTS (
+                          SELECT 1 FROM ingestion_ai_evaluations aie
+                          WHERE aie.meme_id = m.id AND aie.judge_key = ? AND aie.state = 'failed'
+                        )
                       )
-                    )
-                `).bind(judgeKey).first<{ cnt: number }>()
-              : null;
-            failedCount = draftFailedRes?.cnt ?? unverifiedDrafts;
+                  `).bind(judgeKey).first<{ cnt: number }>()
+                : Promise.resolve(null),
+              ingestionReady
+                ? env.DB.prepare(`
+                    SELECT COUNT(DISTINCT meme_id) as cnt FROM ingestion_ai_evaluations aie
+                    WHERE aie.judge_key = ? AND aie.state = 'succeeded'
+                  `).bind(judgeKey).first<{ cnt: number }>()
+                : env.DB.prepare(`
+                    SELECT COUNT(1) as cnt FROM meme_curation
+                    WHERE user_id = ? AND corpus_status IS NOT NULL
+                  `).bind(userId).first<{ cnt: number }>()
+            ]);
 
-            const draftRevRes = ingestionReady
-              ? await env.DB.prepare(`
-                  SELECT COUNT(DISTINCT meme_id) as cnt FROM ingestion_ai_evaluations aie
-                  WHERE aie.judge_key = ? AND aie.state = 'succeeded'
-                `).bind(judgeKey).first<{ cnt: number }>()
-              : await env.DB.prepare(`
-                  SELECT COUNT(1) as cnt FROM meme_curation
-                  WHERE user_id = ? AND corpus_status IS NOT NULL
-                `).bind(userId).first<{ cnt: number }>();
+            remaining = draftPendingRes?.cnt ?? 0;
+            unverifiedDrafts = unverifiedRes?.cnt ?? 0;
+            failedCount = draftFailedRes?.cnt ?? unverifiedDrafts;
             lifetimeReviewed = draftRevRes?.cnt ?? 0;
             reviewed = 0;
             poolTotal = remaining;

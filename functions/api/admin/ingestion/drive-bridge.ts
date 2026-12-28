@@ -566,9 +566,9 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     for (const it of items) {
       if (it.batch_id) batchIdsToRefresh.add(it.batch_id);
     }
-    for (const bId of batchIdsToRefresh) {
-      await refreshBatchStatus(env.DB, bId).catch(() => undefined);
-    }
+    await Promise.all(
+      Array.from(batchIdsToRefresh).map((bId) => refreshBatchStatus(env.DB, bId).catch(() => undefined))
+    );
     return json({ success: true, confirmed_count: items.length });
   }
 

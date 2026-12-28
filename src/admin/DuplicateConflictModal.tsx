@@ -221,6 +221,8 @@ export default function DuplicateConflictModal({
                             <img
                               src={item.previewUrl}
                               alt={item.fileName}
+                              loading="lazy"
+                              decoding="async"
                               style={{ width: "100%", height: "100%", objectFit: "contain" }}
                             />
                           ) : (
@@ -264,6 +266,8 @@ export default function DuplicateConflictModal({
                             <img
                               src={conflict.existingUrl}
                               alt={conflict.existingTitle}
+                              loading="lazy"
+                              decoding="async"
                               style={{ width: "100%", height: "100%", objectFit: "contain" }}
                             />
                           ) : (

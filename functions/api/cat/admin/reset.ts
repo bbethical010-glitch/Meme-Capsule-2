@@ -47,18 +47,32 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       // Delete the user's decisions
       await env.DB.prepare("DELETE FROM cat_decisions WHERE user_id = ?").bind(targetId).run();
 
-      // Recalculate consensus for affected memes
+      // Recalculate consensus for affected memes using chunked IN queries instead of N+1 reads
+      const affectedIds = (affectedMemes || []).map((m) => m.meme_id);
+      const votesByMeme = new Map<string, Array<{ category_id: number | null; skipped: number }>>();
+      for (const id of affectedIds) votesByMeme.set(id, []);
+
+      for (let i = 0; i < affectedIds.length; i += 45) {
+        const chunk = affectedIds.slice(i, i + 45);
+        const placeholders = chunk.map(() => "?").join(",");
+        const { results: voteRows } = await env.DB.prepare(
+          `SELECT meme_id, category_id, skipped FROM cat_decisions WHERE meme_id IN (${placeholders})`
+        ).bind(...chunk).all<{ meme_id: string; category_id: number | null; skipped: number }>();
+        for (const row of voteRows || []) {
+          votesByMeme.get(row.meme_id)?.push({
+            category_id: row.category_id,
+            skipped: row.skipped
+          });
+        }
+      }
+
       const now = new Date().toISOString();
-      const updates = [];
+      const updates: D1PreparedStatement[] = [];
 
-      for (const m of affectedMemes || []) {
-        const { results: remainingVotes } = await env.DB.prepare(
-          "SELECT category_id, skipped FROM cat_decisions WHERE meme_id = ?"
-        ).bind(m.meme_id).all<{ category_id: number | null; skipped: number }>();
-
-        const votes = remainingVotes || [];
+      for (const memeId of affectedIds) {
+        const votes = votesByMeme.get(memeId) || [];
         if (votes.length === 0) {
-          updates.push(env.DB.prepare("DELETE FROM cat_consensus WHERE meme_id = ?").bind(m.meme_id));
+          updates.push(env.DB.prepare("DELETE FROM cat_consensus WHERE meme_id = ?").bind(memeId));
         } else {
           const consensus = computeConsensus(votes);
           updates.push(
@@ -73,7 +87,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
                 is_resolved = excluded.is_resolved,
                 last_updated = excluded.last_updated
             `).bind(
-              m.meme_id,
+              memeId,
               consensus.consensus_category,
               consensus.confidence_score,
               votes.length,

@@ -14,6 +14,11 @@ export const onRequestOptions: PagesFunction<Env> = async () => {
   });
 };
 
+const CACHE_HEADERS = {
+  ...CORS_HEADERS,
+  "Cache-Control": "public, max-age=300, s-maxage=900",
+};
+
 export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   const url = new URL(request.url);
   const nsfwParam = url.searchParams.get("nsfw");
@@ -23,7 +28,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   return json(
     { meme, date: today },
     {
-      headers: CORS_HEADERS,
+      headers: CACHE_HEADERS,
     }
   );
 };

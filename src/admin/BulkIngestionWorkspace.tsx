@@ -1078,6 +1078,8 @@ export default function BulkIngestionWorkspace({
                   <img
                     src={item.previewUrl}
                     alt=""
+                    loading="lazy"
+                    decoding="async"
                     onError={() => setBrokenPreviews((prev) => new Set(prev).add(item.clientItemId))}
                   />
                 ) : (

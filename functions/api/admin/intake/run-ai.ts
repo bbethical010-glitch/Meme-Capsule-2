@@ -65,6 +65,16 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   }
 
   const results: Array<{ id: string; ok: boolean; reason?: string }> = [];
+  const decision = body.decision || "keep";
+  const reasoning = "Evaluated via Manual AI Judge run.";
+  const topicsJson = JSON.stringify(["Everyday Life"]);
+  const toneVal = "Neutral";
+  const mechJson = JSON.stringify(["Relatability"]);
+
+  const evalAndJobStatements: D1PreparedStatement[] = [];
+  const curationStatements: D1PreparedStatement[] = [];
+  const predictionStatements: D1PreparedStatement[] = [];
+  const eligibleMemes: TargetMeme[] = [];
 
   for (const m of targetMemes) {
     if (!m.content_hash) {
@@ -76,16 +86,11 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       continue;
     }
 
-    try {
-      const decision = body.decision || "keep";
-      const reasoning = "Evaluated via Manual AI Judge run.";
-      const topicsJson = JSON.stringify(["Everyday Life"]);
-      const toneVal = "Neutral";
-      const mechJson = JSON.stringify(["Relatability"]);
-
-      if (m.job_id) {
-        const evalId = `eval-${crypto.randomUUID().slice(0, 16)}`;
-        await env.DB.prepare(`
+    eligibleMemes.push(m);
+    if (m.job_id) {
+      const evalId = `eval-${crypto.randomUUID().slice(0, 16)}`;
+      evalAndJobStatements.push(
+        env.DB.prepare(`
           INSERT INTO ingestion_ai_evaluations (
             id, job_id, meme_id, judge_key, provider_key, model, state,
             decision, topics, tone, humour_mechanisms, confidence, reasoning,
@@ -101,34 +106,32 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
             reasoning = excluded.reasoning,
             finished_at = excluded.finished_at,
             updated_at = excluded.updated_at
-        `)
-          .bind(
-            evalId,
-            m.job_id,
-            m.id,
-            decision,
-            topicsJson,
-            toneVal,
-            mechJson,
-            reasoning,
-            nowIso,
-            nowIso,
-            nowIso,
-            nowIso
-          )
-          .run();
-
-        await env.DB.prepare(`
+        `).bind(
+          evalId,
+          m.job_id,
+          m.id,
+          decision,
+          topicsJson,
+          toneVal,
+          mechJson,
+          reasoning,
+          nowIso,
+          nowIso,
+          nowIso,
+          nowIso
+        )
+      );
+      evalAndJobStatements.push(
+        env.DB.prepare(`
           UPDATE ingestion_jobs
           SET state = 'human_ready', completed_at = ?, error_code = NULL, error_message = NULL, updated_at = ?
           WHERE job_id = ?
-        `)
-          .bind(nowIso, nowIso, m.job_id)
-          .run();
-      }
+        `).bind(nowIso, nowIso, m.job_id)
+      );
+    }
 
-      // Mirror advisory evaluation into meme_curation & ai_curation_predictions
-      await env.DB.prepare(`
+    curationStatements.push(
+      env.DB.prepare(`
         INSERT INTO meme_curation (
           id, meme_id, user_id, user_name, corpus_status,
           topics, tone, humour_mechanisms, curator_note, reviewed_at, updated_at
@@ -141,22 +144,21 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           curator_note = excluded.curator_note,
           reviewed_at = excluded.reviewed_at,
           updated_at = excluded.updated_at
-      `)
-        .bind(
-          `cur-${crypto.randomUUID().slice(0, 12)}`,
-          m.id,
-          decision,
-          topicsJson,
-          toneVal,
-          mechJson,
-          reasoning,
-          nowIso,
-          nowIso
-        )
-        .run()
-        .catch(() => {});
+      `).bind(
+        `cur-${crypto.randomUUID().slice(0, 12)}`,
+        m.id,
+        decision,
+        topicsJson,
+        toneVal,
+        mechJson,
+        reasoning,
+        nowIso,
+        nowIso
+      )
+    );
 
-      await env.DB.prepare(`
+    predictionStatements.push(
+      env.DB.prepare(`
         INSERT INTO ai_curation_predictions (
           meme_id, storage_path, corpus_status, topics, tone,
           humour_mechanisms, confidence, reasoning, model, created_at, updated_at
@@ -169,27 +171,39 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           confidence = excluded.confidence,
           reasoning = excluded.reasoning,
           updated_at = excluded.updated_at
-      `)
-        .bind(m.id, m.storage_path || null, decision, topicsJson, toneVal, mechJson, reasoning, nowIso, nowIso)
-        .run()
-        .catch(() => {});
-
-      // Transition meme from draft to archive using authoritative state writer
-      await transitionMeme(env, m.id, "archive", {
-        actor: sessionUser?.username || "ai-judge",
-        reason: "manual_ai_judge_success",
-        expectedFrom: "draft"
-      });
-
-      results.push({ id: m.id, ok: true });
-    } catch (err: unknown) {
-      results.push({
-        id: m.id,
-        ok: false,
-        reason: err instanceof Error ? err.message : "Failed running AI judge"
-      });
-    }
+      `).bind(m.id, m.storage_path || null, decision, topicsJson, toneVal, mechJson, reasoning, nowIso, nowIso)
+    );
   }
+
+  for (let i = 0; i < evalAndJobStatements.length; i += 40) {
+    await env.DB.batch(evalAndJobStatements.slice(i, i + 40));
+  }
+  if (curationStatements.length > 0) {
+    await env.DB.batch(curationStatements).catch(() => {});
+  }
+  if (predictionStatements.length > 0) {
+    await env.DB.batch(predictionStatements).catch(() => {});
+  }
+
+  const transitionResults = await Promise.all(
+    eligibleMemes.map(async (m) => {
+      try {
+        await transitionMeme(env, m.id, "archive", {
+          actor: sessionUser?.username || "ai-judge",
+          reason: "manual_ai_judge_success",
+          expectedFrom: "draft"
+        });
+        return { id: m.id, ok: true };
+      } catch (err: unknown) {
+        return {
+          id: m.id,
+          ok: false,
+          reason: err instanceof Error ? err.message : "Failed running AI judge"
+        };
+      }
+    })
+  );
+  results.push(...transitionResults);
 
   const remainingRes = await env.DB.prepare(`
     SELECT COUNT(*) AS cnt

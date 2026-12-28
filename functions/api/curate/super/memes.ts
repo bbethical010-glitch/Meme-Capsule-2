@@ -331,57 +331,49 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
 
     if (memeIds.length > 0) {
       const placeholders = memeIds.map(() => "?").join(",");
-      const { results: reviewResults } = await env.DB.prepare(`
-        SELECT 
-          c.meme_id, c.user_id, c.user_name, c.corpus_status, c.duplicate_of,
-          c.topics, c.tone, c.humour_mechanisms, c.curator_note, c.reviewed_at,
-          u.username, u.display_name
-        FROM meme_curation c
-        LEFT JOIN cat_users u ON u.id = c.user_id
-        WHERE c.meme_id IN (${placeholders})
-          AND (
-            u.username IN ('judge1', 'judge2', 'judge3', 'judge4', 'ai-judge')
-            OR c.user_id IN ('user-judge1', 'user-judge2', 'user-judge3', 'user-judge4')
-          )
-        ORDER BY 
-          CASE COALESCE(u.username, CASE c.user_id
-            WHEN 'user-judge1' THEN 'judge1'
-            WHEN 'user-judge2' THEN 'judge2'
-            WHEN 'user-judge3' THEN 'judge3'
-            WHEN 'user-judge4' THEN 'judge4'
-            ELSE ''
-          END)
-            WHEN 'judge1' THEN 1
-            WHEN 'judge2' THEN 2
-            WHEN 'judge3' THEN 3
-            WHEN 'judge4' THEN 4
-            WHEN 'ai-judge' THEN 4
-            ELSE 5
-          END ASC
-      `).bind(...memeIds).all<JudgeReviewRow>();
-      reviews = reviewResults || [];
+      const [reviewRes, aiRes] = await Promise.all([
+        env.DB.prepare(`
+          SELECT 
+            c.meme_id, c.user_id, c.user_name, c.corpus_status, c.duplicate_of,
+            c.topics, c.tone, c.humour_mechanisms, c.curator_note, c.reviewed_at,
+            u.username, u.display_name
+          FROM meme_curation c
+          LEFT JOIN cat_users u ON u.id = c.user_id
+          WHERE c.meme_id IN (${placeholders})
+            AND (
+              u.username IN ('judge1', 'judge2', 'judge3', 'judge4', 'ai-judge')
+              OR c.user_id IN ('user-judge1', 'user-judge2', 'user-judge3', 'user-judge4')
+            )
+          ORDER BY 
+            CASE COALESCE(u.username, CASE c.user_id
+              WHEN 'user-judge1' THEN 'judge1'
+              WHEN 'user-judge2' THEN 'judge2'
+              WHEN 'user-judge3' THEN 'judge3'
+              WHEN 'user-judge4' THEN 'judge4'
+              ELSE ''
+            END)
+              WHEN 'judge1' THEN 1
+              WHEN 'judge2' THEN 2
+              WHEN 'judge3' THEN 3
+              WHEN 'judge4' THEN 4
+              WHEN 'ai-judge' THEN 4
+              ELSE 5
+            END ASC
+        `).bind(...memeIds).all<JudgeReviewRow>(),
+        env.DB.prepare(`
+          SELECT meme_id, state, decision, topics, tone, humour_mechanisms, confidence, reasoning, model, error_message, updated_at
+          FROM ingestion_ai_evaluations
+          WHERE meme_id IN (${placeholders})
+            AND judge_key = 'judge4'
+          ORDER BY updated_at DESC
+        `).bind(...memeIds).all<AiEvalRow>().catch(() => ({ results: [] as AiEvalRow[] }))
+      ]);
 
-      // Also fetch structured AI pre-evaluations from ingestion_ai_evaluations if available
-      try {
-        const hasAiTbl = await env.DB.prepare(
-          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'ingestion_ai_evaluations'"
-        ).first<{ name: string }>();
-        if (hasAiTbl) {
-          const { results: aiRows } = await env.DB.prepare(`
-            SELECT meme_id, state, decision, topics, tone, humour_mechanisms, confidence, reasoning, model, error_message, updated_at
-            FROM ingestion_ai_evaluations
-            WHERE meme_id IN (${placeholders})
-              AND judge_key = 'judge4'
-            ORDER BY updated_at DESC
-          `).bind(...memeIds).all<AiEvalRow>();
-          for (const row of aiRows || []) {
-            if (!aiEvalsByMeme.has(row.meme_id)) {
-              aiEvalsByMeme.set(row.meme_id, row);
-            }
-          }
+      reviews = reviewRes.results || [];
+      for (const row of aiRes.results || []) {
+        if (!aiEvalsByMeme.has(row.meme_id)) {
+          aiEvalsByMeme.set(row.meme_id, row);
         }
-      } catch {
-        // Ignore if table not present in isolated schemas
       }
     }
 
