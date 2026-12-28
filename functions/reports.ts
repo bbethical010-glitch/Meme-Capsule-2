@@ -316,7 +316,7 @@ const dashboardHtml = String.raw`<!doctype html>
       return (!url?'<div class="empty">NO VERIFIED PREVIEW</div>':report.media_type==="video"?
             '<video controls preload="none" width="250" src="'+escapeHtml(url)+'"></video>':
           '<button class="preview-button" type="button" data-preview="'+escapeHtml(url)+'" data-title="'+escapeHtml(report.meme_title||"UNTITLED")+'">'+
-            '<img loading="lazy" referrerpolicy="no-referrer" src="'+escapeHtml(url)+'" alt="'+escapeHtml(report.meme_title||"UNTITLED")+'" data-fallback="'+escapeHtml(placeholder(report))+'">'+
+            '<img loading="lazy" decoding="async" referrerpolicy="no-referrer" src="'+escapeHtml(url)+'" alt="'+escapeHtml(report.meme_title||"UNTITLED")+'" data-fallback="'+escapeHtml(placeholder(report))+'">'+
           '</button>');
     };
     const copyRow=url=>(url?'<div class="copy-row"><span class="path">FILE: '+escapeHtml(storagePath(url))+'</span><button class="copy-button secondary" type="button" data-copy="'+escapeHtml(url)+'">Copy URL</button></div>':'');
@@ -536,7 +536,30 @@ const dashboardHtml = String.raw`<!doctype html>
       if(action==="retry_cleanup"&&!window.confirm("Recheck this job and delete the stored object if its version matches?"))return;
       if(action==="redact"&&!window.confirm("Permanently clear the submitted URL, title, author, source, device ID, comment and legacy note on report #"+id+"? The report link, category, status and decision history remain. This cannot be undone."))return;
       const destructive=action==="archive_meme"||action==="blacklist_meme";
-      button.disabled=true;button.textContent="Updating...";
+      const optimisticActions=new Set(["pending","resolved","dismissed","quarantine","restore","mark_nsfw"]);
+      const canOptimisticallyUpdate=Boolean(report&&optimisticActions.has(action));
+      let rollbackSnapshot=null;
+      const messages={redact:"Report metadata redacted. Decision history retained.",quarantine:"Hidden from delivery. Report status unchanged.",restore:"Hold lifted. Normal delivery rules apply.",retry_cleanup:"Storage cleanup completed."};
+      if(canOptimisticallyUpdate){
+        rollbackSnapshot={
+          reports:state.reports.map(r=>({...r})),
+          counts:state.counts?{...state.counts}:null
+        };
+        if(action==="quarantine"||action==="restore"){
+          report.hold_id=action==="quarantine"?1:null;
+        }else{
+          const nextStatus=action==="mark_nsfw"?"resolved":action;
+          const prevStatus=report.status;
+          report.status=nextStatus;
+          if(state.counts&&prevStatus&&prevStatus!==nextStatus){
+            if(typeof state.counts[prevStatus]==="number")state.counts[prevStatus]=Math.max(0,state.counts[prevStatus]-1);
+            if(typeof state.counts[nextStatus]==="number")state.counts[nextStatus]=state.counts[nextStatus]+1;
+          }
+        }
+        render();
+      }else{
+        button.disabled=true;button.textContent="Updating...";
+      }
       try{
         const revision=destructive?await confirmRemoval(report,action,session):undefined;
         if(session!==state.session)return;
@@ -546,11 +569,15 @@ const dashboardHtml = String.raw`<!doctype html>
         if(!response.ok){const raw=await response.text();let message=raw;try{message=JSON.parse(raw).error||raw}catch{}throw new Error(message||"Update failed ("+response.status+").")}
         const result=await response.json();
         if(session!==state.session)return;
-        if(result.cleanup_pending){showToast("Storage cleanup is unfinished. See Storage cleanup for details.");await reload(state.pages);return}
-        const messages={redact:"Report metadata redacted. Decision history retained.",quarantine:"Hidden from delivery. Report status unchanged.",restore:"Hold lifted. Normal delivery rules apply.",retry_cleanup:"Storage cleanup completed."};
+        if(result.cleanup_pending){if(rollbackSnapshot){state.reports=rollbackSnapshot.reports;state.counts=rollbackSnapshot.counts;render()}showToast("Storage cleanup is unfinished. See Storage cleanup for details.");await reload(state.pages);return}
         if(messages[action]){showToast(messages[action],"success");await reload(state.pages);return}
         showToast(action==="archive_meme"?"Meme removed and report resolved.":action==="blacklist_meme"?"Meme blacklisted, removed, and report resolved.":action==="mark_nsfw"?"Meme marked NSFW and report resolved.":"Report #"+id+" marked "+action+".","success");await reload(state.pages);
-      }catch(error){if(session!==state.session)return;button.disabled=false;button.textContent=original;showToast(error instanceof Error?error.message:"Unable to update report.")}
+      }catch(error){
+        if(session!==state.session)return;
+        if(rollbackSnapshot){state.reports=rollbackSnapshot.reports;state.counts=rollbackSnapshot.counts;render()}
+        else{button.disabled=false;button.textContent=original}
+        showToast(error instanceof Error?error.message:"Unable to update report.");
+      }
     };
     $("unlock").addEventListener("click",async()=>{
       if($("unlock").disabled)return;

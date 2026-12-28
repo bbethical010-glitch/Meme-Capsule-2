@@ -296,31 +296,32 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     }
 
     const existingMemesSet = new Set<string>();
-    for (const chunk of chunkArray(normalizedItems.map((item) => item.memeId), 40)) {
-      const placeholders = chunk.map(() => "?").join(",");
-      const res = await env.DB.prepare(
-        `SELECT id FROM memes WHERE id IN (${placeholders})`
-      ).bind(...chunk).all<{ id: string }>();
-      for (const row of res.results || []) existingMemesSet.add(row.id);
-    }
-
     const existingKeysSet = new Set<string>();
-    for (const chunk of chunkArray(normalizedItems.map((item) => item.idempotencyKey), 40)) {
-      const placeholders = chunk.map(() => "?").join(",");
-      const res = await env.DB.prepare(
-        `SELECT idempotency_key FROM ingestion_jobs WHERE idempotency_key IN (${placeholders})`
-      ).bind(...chunk).all<{ idempotency_key: string }>();
-      for (const row of res.results || []) existingKeysSet.add(row.idempotency_key);
-    }
-
     const existingHashJobs = new Map<string, string>();
-    for (const chunk of chunkArray(normalizedItems.map((item) => item.contentHash), 40)) {
-      const placeholders = chunk.map(() => "?").join(",");
-      const res = await env.DB.prepare(
-        `SELECT job_id, content_hash FROM ingestion_jobs WHERE content_hash IN (${placeholders})`
-      ).bind(...chunk).all<{ job_id: string; content_hash: string }>();
-      for (const row of res.results || []) existingHashJobs.set(row.content_hash, row.job_id);
-    }
+
+    await Promise.all([
+      ...chunkArray(normalizedItems.map((item) => item.memeId), 40).map(async (chunk) => {
+        const placeholders = chunk.map(() => "?").join(",");
+        const res = await env.DB.prepare(
+          `SELECT id FROM memes WHERE id IN (${placeholders})`
+        ).bind(...chunk).all<{ id: string }>();
+        for (const row of res.results || []) existingMemesSet.add(row.id);
+      }),
+      ...chunkArray(normalizedItems.map((item) => item.idempotencyKey), 40).map(async (chunk) => {
+        const placeholders = chunk.map(() => "?").join(",");
+        const res = await env.DB.prepare(
+          `SELECT idempotency_key FROM ingestion_jobs WHERE idempotency_key IN (${placeholders})`
+        ).bind(...chunk).all<{ idempotency_key: string }>();
+        for (const row of res.results || []) existingKeysSet.add(row.idempotency_key);
+      }),
+      ...chunkArray(normalizedItems.map((item) => item.contentHash), 40).map(async (chunk) => {
+        const placeholders = chunk.map(() => "?").join(",");
+        const res = await env.DB.prepare(
+          `SELECT job_id, content_hash FROM ingestion_jobs WHERE content_hash IN (${placeholders})`
+        ).bind(...chunk).all<{ job_id: string; content_hash: string }>();
+        for (const row of res.results || []) existingHashJobs.set(row.content_hash, row.job_id);
+      })
+    ]);
 
     // STRICT CONFLICT GATE: If any item matches an existing content hash in D1 and is not marked as replace, block!
     const unresolvedConflicts: string[] = [];

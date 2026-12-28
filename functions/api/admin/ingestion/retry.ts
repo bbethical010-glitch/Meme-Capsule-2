@@ -47,11 +47,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     if (statements.length > 0) await env.DB.batch(statements);
 
     const batchIds = [...new Set((jobs.results || []).map((job) => job.batch_id))];
-    const batches = [];
-    for (const batchId of batchIds) {
-      const status = await getBatchStatus(env, batchId);
-      if (status) batches.push(status);
-    }
+    const statuses = await Promise.all(batchIds.map((batchId) => getBatchStatus(env, batchId)));
+    const batches = statuses.filter((s): s is NonNullable<typeof s> => Boolean(s));
     return json({ success: true, reset_jobs: jobIds.length, batches });
   } catch (error) {
     return json({ error: error instanceof Error ? error.message : "Unable to reset ingestion jobs." }, { status: 400 });

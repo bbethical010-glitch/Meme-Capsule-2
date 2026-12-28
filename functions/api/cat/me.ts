@@ -12,18 +12,19 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   try {
     const user = await requireAuth(request, env);
 
-    const totalResult = await env.DB.prepare(
-      "SELECT COUNT(*) as cnt FROM memes WHERE is_active = 1 AND is_nsfw = 0"
-    ).first<{ cnt: number }>();
-    const totalMemes = totalResult?.cnt ?? 0;
+    const [totalBatch, statsBatch] = await env.DB.batch([
+      env.DB.prepare("SELECT COUNT(*) as cnt FROM memes WHERE is_active = 1 AND is_nsfw = 0"),
+      env.DB.prepare(`
+        SELECT 
+          SUM(CASE WHEN skipped = 0 THEN 1 ELSE 0 END) as categorised,
+          SUM(CASE WHEN skipped = 1 THEN 1 ELSE 0 END) as skipped
+        FROM cat_decisions
+        WHERE user_id = ?
+      `).bind(user.id)
+    ]);
 
-    const statsResult = await env.DB.prepare(`
-      SELECT 
-        SUM(CASE WHEN skipped = 0 THEN 1 ELSE 0 END) as categorised,
-        SUM(CASE WHEN skipped = 1 THEN 1 ELSE 0 END) as skipped
-      FROM cat_decisions
-      WHERE user_id = ?
-    `).bind(user.id).first<{ categorised: number | null; skipped: number | null }>();
+    const totalMemes = (totalBatch.results?.[0] as { cnt?: number } | undefined)?.cnt ?? 0;
+    const statsResult = statsBatch.results?.[0] as { categorised: number | null; skipped: number | null } | undefined;
 
     const categorised = statsResult?.categorised ?? 0;
     const skipped = statsResult?.skipped ?? 0;

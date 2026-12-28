@@ -15,19 +15,9 @@
 > **Official App Email (User Support & Marketing):** `support@memecapsule.wtf`  
 > **Official Social Media:**  
 > Instagram: https://www.instagram.com/capsule.meme/ | X: https://x.com/memecapsule_ | Threads: https://www.threads.com/@capsule.meme  
-> **Last Master Synchronization:** December 15, 2026   
+> **Last Master Synchronization:** December 13, 2026   
 
 ---
-
-## Current backend candidate · 22 December 2026
-
-**Release hold.** The [post-retirement audit](BACKEND_POST_ANALYTICS_AUDIT.md) found discrepancies in storage ownership, public eligibility, cache freshness and bulk removal. Retained Android events still affect cleanup costs. No production changes were made in the audit.
-
-[Analytics retirement and Drive release instructions](ANALYTICS_RETIREMENT.md) supersede the collection, dashboard and aggregation plans below. Application telemetry is absent from the release. Old clients receive a terminal disabled response. Historical deletion, category work and shared cache bindings remain. Retire the old standalone Worker separately after arranging historical expiry. The Android client repository and running services have not been changed. Drive checks follow NOCASE filename pages with a bounded overflow budget. The archived feed follows up to three pages per poll.
-
-## Earlier backend release candidate · 22 December 2026
-
-[Local safety fixes](BACKEND_P0_P1_P2_PREDEPLOYMENT_AUDIT.md) require [migrations 041 and 042](DATABASE.md#cleanup-and-history-migrations-041-and-042). Cleanup claims and receipts commit before deleting version-checked, unshared media. Keep the original FK-backed judge history frozen. New manual force removals retain the judge record and purge receipt. Never treat missing parents as evidence that these records are disposable. Quota, minute increments and incoming Android events commit together. LIVE rebuilds use UTC event time. Legacy ranks and completion markers publish together. Deployment and production verification remain pending.
 
 ## TABLE OF CONTENTS
 
@@ -163,7 +153,7 @@ Modern internet culture is trapped inside social media feeds (Instagram, TikTok,
 - **Pro Tier In-App Purchase:** One-time upgrade (`remove_ads_forever` via `@capgo/native-purchases`) unlocking Zero Ads, Unlimited Vault, and permanent Triple Drop access.
 - **Multi-Judge Consensus & SuperAdmin Arbitration:** Three-human majority consensus (`Judges 1–3`) in `/curate` backed by sole advisory AI Judge (`ai-judge` / `user-judge4`), inspectable `/curate/failures` retry modal, and binding SuperAdmin arbitration on splits.
 - **5-State Corpus Restructure v2 (Migrations 029–033):** Strictly enforced mutually exclusive lifecycle (`draft`, `archive`, `active`, `conflict`, `excluded`) governed by `functions/_shared/corpus.ts::transitionMeme()` and `functions/_shared/intake.ts::intakeMeme()`, plus Machine 7 R2 ghost-row reconciliation.
-- **Admin Control Panel & SQL Runner (`/admin`):** Grouped Collection/Curation/Operations navigation, unified 5-state corpus breakdown cards (`CorpusCategoryCards`), dedicated `[EXCLUDED]` filter tab, R2-to-D1 pagination sync, SQL Playground, Push Notifications, rolling 1,000-meme batch Google Drive intake & AI Curator controls (persisted KV+D1 **`⏸ Pause All` / `▶ Resume All`** toggles; paused by default in live D1 with `0` D1 reads on paused polling), Batch Ledger source/purge attribution, and Live Notifications & Automation Logs.
+- **Admin Control Panel & SQL Runner (`/admin`):** Grouped Collection/Curation/Operations navigation, unified 5-state corpus breakdown cards (`CorpusCategoryCards`), dedicated `[EXCLUDED]` filter tab, R2-to-D1 pagination sync, SQL Playground, Push Notifications, rolling 1,000-meme batch Google Drive intake & AI Curator controls (**currently globally hard-paused via `AUTOMATIONS_GLOBALLY_PAUSED = true`**), and Live Notifications & Automation Logs.
 - **Token-Gated Safety Moderation (`/reports`):** Ingestion of user-flagged content (`POST /api/report`) with moderator review, NSFW marking and explicit permanent removal.
 - **Multimodal AI Pre-Curator Loop (`/ai-judge`):** Gemini Vision and Python NVIDIA NIM Llama 3.2 11B Vision pipeline categorizing humor mechanisms, topics, and safety.
 
@@ -505,6 +495,19 @@ To drive organic Google Play Store reviews while honoring the app's Neo-Brutalis
   - Once the user rates the app or registers feedback, `meme_capsule_rating_completed` is set to `'true'` in `localStorage`. The rating prompt will NEVER display automatically again.
 - **On-Demand Settings Action:**
   - Users can manually access the rating modal at any time via the "RATE ON PLAY STORE" button on the Settings screen.
+
+### 3.11.1 Force Update & Remote Version Gate (`ForceUpdateModal.tsx` & `src/services/appUpdate.ts`)
+- **Native Version Bridge (`MainActivity.java`):** `MemeCapsuleDownloads` exposes `getVersionCode()` (`BuildConfig.VERSION_CODE`) and `getVersionName()` (`BuildConfig.VERSION_NAME`) to `window.MemeCapsuleAndroid`.
+- **Remote Check (`src/services/appUpdate.ts`):** Queries `GET https://meme-capsule-eww.pages.dev/api/app-config` on app mount and foreground resume (`visibilitychange` / `focus`, throttled to 30s unless currently forced), with `CapacitorHttp.get` native fallback. Fails open (`null`) when offline or on web preview without the native bridge so users are never locked out by network failures.
+- **Update Evaluation (`evaluateAndroidUpdate`):**
+  - **Force (`mode: 'force'`):** Triggered when `installedVersionCode < minVersionCode` OR (`forceUpdate === true && installedVersionCode < latestVersionCode`). Renders a full-screen non-dismissible `ForceUpdateModal` (`z-[2000]`), traps `Escape`, suppresses `RatingModal`, and prevents dismissal via Android hardware Back (`__memeCapsuleHandleBack` returns `false` to let system exit/minimize without dismissing the gate).
+  - **Optional (`mode: 'optional'`):** Triggered when `installedVersionCode >= minVersionCode` and `< latestVersionCode` with `forceUpdate: false`. Renders a dismissible prompt (`[X]`, `MAYBE LATER`, hardware Back).
+  - **Store Dispatch:** Tapping `UPDATE ON GOOGLE PLAY` calls `openPlayStoreListing()` (`market://details?id=com.meme.capsule` with Play Store HTTPS fallback) or opens a sanitized custom HTTPS/market `storeUrl`.
+
+### 3.11.2 Continuous 10-Meme Sliding-Window Prefetch Buffer (`src/utils/prefetchPolicy.ts` & `src/App.tsx`)
+- Replaced the legacy 60%-consumption refill threshold (`FIFO_REFILL_TRIGGER_SIZE = 4`) and blocking `Promise.allSettled` wave runner with a continuous sliding-window refill engine capped strictly at `PIPELINE_TARGET_SIZE = STACK_BATCH_SIZE = 10` ready unseen memes ahead of the active card.
+- Every single consumed meme (`10 -> 9`) immediately triggers 1 replacement fetch (`queueLength + activeWorkers <= 10`). Fast scrolling scales smoothly up to `MAX_PREFETCH_CONCURRENCY = 4` independent workers with zero wave barrier (as soon as any worker finishes, it immediately updates `memeQueueRef.current` synchronously and tops up the next slot).
+- Includes a `MAX_CONSECUTIVE_PREFETCH_FAILURES = 4` circuit breaker (reset on user swipe or foreground return) and skips burning duplicates / overflow candidates in `seenMemeUrlsRef`. Settings label updated to `10-MEME ROLLING PREFETCH BUFFER`. Unit tested in `tests/prefetchPolicy.test.ts`.
 
 ### 3.12 Critical Engineering Guardrails & Styling Gotchas (Tailwind v4)
 1. **Tailwind CSS v4 `@theme` Spacing Token Gotcha (`src/index.css`):**
@@ -859,6 +862,19 @@ Settings was refactored from an ephemeral popup modal into an authentic first-cl
 - **Updated Binaries (`builds/`):**
   - Rebuilt debug APK, release APK, and release AAB (`meme-capsule-debug.apk`, `app-release.apk`, `meme-capsule-latest.apk`, `meme-capsule-v3.9.apk`, `app-release.aab`, `meme-capsule-v3.9.aab`).
 
+### 3.29 Google Play Store Listing Images & Feature Graphic (`design/play-store/`)
+- **Deliverables:**
+  - `design/play-store/upload/`: 8 RGB PNG phone screenshots (`1080 × 1920`, zero transparency) + `banner-1024x500.png` (`1024 × 500`, RGB PNG, zero transparency) built deterministically via HTML/SVG + headless Chrome using `Anton` headlines and `Space Grotesk` subtitles on rotating app-palette flat backgrounds (`#9B30FF`, `#F4C300`, `#DD0061`, `#00E5FF`, `#131313`, `#ADFF2F`, `#FFB1C0`, `#FF5722`).
+  - `design/play-store/app-screens/`: 11 real app captures (`1170 × 2400`, `390 × 800 @ 3×`) taken from the unmodified Vite dev server with mocked endpoints and 12 original copyright-free vector meme fixtures (Meme card, `HIT ME` home, reactions dock, Meme Vault grid, Vault Preview Sheet, Mood Boards `ALL PINS (9)`, Create Mood Board modal, Settings themes, Cyber Cyan home, Acid Green card, Share sheet).
+  - `design/play-store/source/`: Reproducible scripts (`generate-sample-memes.mjs`, `capture-screens.mjs`, `render-store-assets.mjs`), local font files (`Anton-Regular.ttf`, `SpaceGrotesk.ttf`), `sample-memes/`, and `contact-sheet-200px.png`.
+- **Store set order:** (1) `ONE TAP. ONE MEME.`, (2) `TAP FOR A DROP`, (3) `REACT YOUR WAY`, (4) `SAVE YOUR FAVORITES`, (5) `SWIPE YOUR VAULT`, (6) `GROUP BY MOOD`, (7) `PICK ANY COLOR`, (8) `SWITCH YOUR THEME` (showing the live Cyber Cyan theme; all 5 color kits are free in `ThemePicker.tsx`). No third-party logos, prices, store badges, or invented features. Zero app source files modified.
+
+### 3.30 Client Performance Pass: App-Config Caching & Image Lazy-Loading
+- **Caching rarely-changing remote config (`src/services/appUpdate.ts`, `src/App.tsx`, `tests/appUpdate.test.ts`):** Added a 15-minute `localStorage` TTL cache (`meme_capsule_app_config_cache_v1`, keyed by endpoint) inside `checkAndroidAppUpdate()` with `clearAppConfigCache()` and `{ forceRefresh }` bypass. Cached `force` states are never reused so lifting a force-update gate takes effect immediately. `App.tsx` passes `forceRefresh: forceNow || isCurrentlyForced`.
+- **Lazy-loading & async decoding across images (`src/components/VaultPreviewSheet.tsx`, `src/components/RewardPacks.tsx`, `src/RedditInfoModal.tsx`, `src/UnpinModal.tsx`, `src/ShareModal.tsx`, `src/components/MemeCard.tsx`, `src/App.tsx`):** Updated `VaultPreviewSheet` filmstrip thumbnails to `loading={Math.abs(idx - activeIndex) <= 3 ? 'eager' : 'lazy'}` so up to 100 saved items no longer load all at once; added `loading="lazy" decoding="async"` to `RewardPacks`, `RedditInfoModal`, `UnpinModal`, and `ShareModal` previews; added `decoding="async"` to Vault grid, Mood Boards masonry, `MemeCard`, pin target thumbnail, and active deck preloader.
+- **Optimistic UI audit:** Confirmed `toggleLike`, `toggleFavorite`, `toggleMemeOnBoard`, `removeMoodBoard`, `handleReaction`, and content reporting (`ReportModal.tsx` + `reportDelivery.ts`) already update UI state locally before background network delivery.
+- **Verification:** `npm run lint` passed, `npm run test:monetization` passed (7 files, 109 tests including new cache/bypass test), `npm run build` succeeded in 1.73s.
+
 ---
 
 ## 4. PART B: PROMOTIONAL, PRESS & WEB PLATFORM (`memecapsule.wtf`)
@@ -916,7 +932,7 @@ Located in `src/pages/LiveDropPage.tsx`, `src/components/demo/DemoAppShell.tsx`,
     - **Authentic App Screen Carousel:** Auto-cycling showcase cycling through authentic WebP captures (Home Drop, Meme Loaded, Liked Reaction, Offline Vault, Mood Boards) with pause-on-hover, direct switcher chips (`01` through `05`), and play/pause controls.
     - **Zero-Lag RAF Parallax Tilt:** Compositor-driven `requestAnimationFrame` lerp loop manipulating `mockupRef.current.style.transform` directly, generating buttery smooth 60fps/120fps 3D mouse parallax with zero React re-renders on mousemove.
 - **Screenshot Carousel & Lightbox (`src/components/Screenshots.tsx`):**
-  - **9 Authentic Android App Screenshots:** High-density WebP + JPEG captures of the actual Android app.
+  - **7 Authentic v3.9 Android App Screenshots (`public/screenshots/`):** Curated `1080x2220` WebP + JPEG captures (`aspect-[1080/2220]`, EXIF/XMP/ICC metadata stripped) cropped to remove the Android top notification bar (`y=0..87`), bottom 3-button / gesture navigation bar (`y=2679..2800` and `10_vault_preview` gesture pill), and right-edge Smart Sidebar handle from live ADB captures of `com.meme.capsule` v3.9 (clean cropped `1080x2220` PNGs stored in gitignored `uploads/v3.9-captures/` as `01_home.png`–`07_moodboards.png`), showcasing Home Screen, Meme Loaded, Share Meme, Pin to Mood Board, Meme Vault, Vault Gallery Viewer, and Mood Boards. `PhoneMockup` places the camera punch-hole in a dedicated `#131313` top bezel strip above the screen so app headers stay unobstructed.
   - **Zero-Lag Direct DOM Tilt:** Optimized `PhoneMockup` to update transform via DOM ref directly rather than triggering component state updates on every mousemove, ensuring zero lag, zero frame drops, and rapid responsiveness across all devices.
   - **Fullscreen Lightbox Zoom:** Clicking any mockup opens a fullscreen lightbox zoom modal with keyboard arrow navigation, escape-key dismiss, and backdrop blur.
 
@@ -947,10 +963,7 @@ The platform implements full client-side routing and static build prerendering a
 - **How It Works (`/how-it-works`):** Standalone route featuring detailed system architecture and anti-algorithm delivery philosophy.
 - **FAQ (`/faq`):** Standalone route housing an accordion grid (`src/constants/faq.ts`) with quick back-navigation and direct app download banners. Streamlined to remove the internal algorithm philosophy and rolling FIFO prefetch engine items.
 - **About (`/about`):** Dedicated route titled *"About Us — The Chaos. The App. The Tale."*, structured into responsive Neo-Brutalist hierarchy blocks (`01` two-column desktop / stacked mobile Origin Story & Core Loop cards with the `"Pratham, Faraz & Anmol"` founders credit linked to `/team`, `02` *"THERE'S MORE TO THIS THAN MEMES."* pink manifesto card, `03` *"THAT'S ABOUT IT. FOR NOW."* banner + *"Information for NERDS:"* 6-card spec grid, `04` `AboutOfficialChannels`, framed Google Play CTA, and bottom nav). Global `:root` color tokens in `src/index.css` drive `.channel-card` and footer `.chaos-btn` accents consistently across all routes. The Press Kit section remains completely removed for future redesign.
-- **Meet the Team (`/team`):** Dedicated team page attributing core engineering leadership:
-  - **Pratham Pandey:** Lead Frontend Developer & Original Ideator
-  - **Anmol Verma:** Lead Backend Developer
-  - **Faraz Ahmed:** Social Media & Marketing Lead
+- **Meet the Team (`/team`):** Implemented in `src/pages/Team.tsx` using a portrait-first responsive Neo-Brutalist grid (`1/2/3` columns for founders & co-founders, `1/2/4` columns for future contributors) with square portrait/initials frames, centered identity & social icon strip, expandable `<details>` dossiers (keeping full responsibilities, built highlights, story, background, skills, fun facts, favourite meme, and quotes inside prerendered HTML), and `motion/react` (`MotionConfig reducedMotion="user"`) entrance motion. Backed by `src/constants/team.ts` (`approved: boolean` per member; all three founder/co-founder profiles — **Pratham Pandey**, **Faraz Ahmad**, and **Anmol Verma** — are approved and live, with Anmol's city, education, social links, and personal email strictly omitted and defaulting to `support@memecapsule.wtf`). Unapproved future additions render only in `import.meta.env.DEV` and are pruned at build/prerender time via `teamApprovalGatePlugin` in `vite.config.ts` from production HTML, JS bundles, JSON-LD, and `llms.txt` / `llms-full.txt` (`TEAM_REVIEW.md` tracks verification items, omitted/private fields, and the `"How Meme Capsule started"` section; `team/process-photos.sh` handles EXIF-stripped 800x800 and 400x400 square WebP portrait exports). `Team.tsx` initializes `useScrollReveal()` for Footer `[data-rv]` visibility, memoizes `visibleMembers`, and restricts `window.scrollTo(0, 0)` to initial mount so `useNavbarScroll` re-renders never reset scroll position. Footer `FOLLOW THE CHAOS` label (`src/components/SocialConnect.tsx`) uses `<p>` for sequential heading order across pages.
 - **Terms of Service (`/terms`):** Store and ad-network compliant terms governing web usage, intellectual property, digital folklore fair use, disclaimers, liability limits, and dispute resolution.
 - **Privacy Policy (`/privacy`):** Store-compliant disclosures covering Google Analytics 4, mandatory Google AdSense and DoubleClick cookie disclosures (including opt-outs via `google.com/settings/ads` and `aboutads.info`), AdMob identifiers, zero personal data collection, and local storage data deletion. Includes a canonical link referencing `https://memecapsule.wtf/privacy` to prevent crawler duplicate URL warnings against `public/privacy.html`.
 
@@ -973,12 +986,13 @@ Located in `functions/api/contact.ts` and `src/components/ContactForm.tsx`:
 ### 4.10 Search, Generative & AI Engine Optimization (SEO, GEO & AEO)
 1. **Schema.org Structured Data (JSON-LD):**
    - `WebSite` (`@id: #website`): Canonical entity definition and site search actions.
-   - `Organization` (`@id: #organization`): Canonical engineering team attribution linking to verified GitHub and Google Play profiles.
-   - `MobileApplication` (`@id: #app`): Directly linked to Google Play package `com.meme.capsule`, free price rating ($0), and Android OS.
+   - `Organization` (`@id: #organization`): Canonical organization entity linking dynamically to approved founders (`founder`) when published.
+   - `Person` (`/team#<member-id>`): Emitted dynamically on `/team` for approved members (`name`, `jobTitle`, `description`, `sameAs`, `worksFor -> #organization`; never includes emails).
+   - `MobileApplication` (`@id: #app`): Directly linked to Google Play package `com.meme.capsule`, `softwareVersion: "3.9"`, free price rating ($0), Android OS, and the 7 public v3.9 `screenshot` URLs (`https://memecapsule.wtf/screenshots/page_*.jpg`).
    - `FAQPage`: Formats all 15 FAQ questions into Google SERP rich snippet expandable accordions.
 2. **Generative Engine Optimization (GEO):**
-   - `public/llms.txt`: Concise executive summary and manifest for AI engines.
-   - `public/llms-full.txt`: Deep architectural context for AI search engines (ChatGPT Search, Perplexity, Claude, Gemini).
+   - `public/llms.txt`: Concise executive summary, manifest, and dynamically synced `## Team` section for AI engines.
+   - `public/llms-full.txt`: Deep architectural context and dynamically synced `## Team` section for AI search engines (ChatGPT Search, Perplexity, Claude, Gemini).
    - `public/robots.txt`: Explicitly whitelists frontier AI scrapers (`GPTBot`, `ClaudeBot`, `PerplexityBot`, `Google-Extended`).
 3. **Google Search Console & Indexing Hygiene:**
    - `public/sitemap.xml`: Cleaned of fragment URLs (e.g. `/#features`), listing exclusively 200 OK standalone prerendered URLs (`/`, `/how-it-works`, `/faq`, `/about`, `/team`, `/privacy`) with accurate `<lastmod>` timestamps.
@@ -990,24 +1004,42 @@ Located in `functions/api/contact.ts` and `src/components/ContactForm.tsx`:
 - **Sources:** real memes from `/api/random-meme` (2 crude ones excluded); UI rebuilt in HTML from the APK's `App.tsx`, `ShareModal.tsx` (icons/colours), `VaultPreviewSheet.tsx` and `shareBrandedImage.ts` tokens, cross-checked against the 2026-12-06 captures; Anton throughout. Music: bundled ende.app "Business Moves vol. 9". One Kokoro `af_heart` VO line on the hook: "Your feed never ends. This one does." ("does" lands on the HIT ME press).
 - **Claims:** no library-size numbers, no "no ads", no version text on screen; "what's new" lives in the caption.
 
+### 4.12 Targeted Frontend Performance Pass (2026-12-28)
+- **Lazy-Loading & Explicit Dimensions Across All 9 Routes:**
+  - Verified all `<img>` / `<picture>` tags across `/`, `/live-drop/`, `/about/`, `/team/`, `/faq/`, `/how-it-works/`, `/privacy/`, `/terms/`, and `/guidelines/` (zero missing `width`/`height` attributes in prerendered `dist/` HTML).
+  - Kept above-the-fold logo/preloader/hero badge eager (`decoding="async"` added to `Hero.tsx` Play Store badge); added explicit `loading={isFirst ? 'eager' : 'lazy'}` + `fetchPriority={isFirst ? 'high' : undefined}` to `Team.tsx` portraits.
+  - Added explicit `width`/`height` to `MemeCard.tsx` and all three dynamic `<img>` renders inside `DemoAppShell.tsx` (Vault grid, Mood Boards grid, and lightbox preview).
+- **Caching & Freshness (`public/_headers`, `src/utils/memeDimensions.ts`):**
+  - Confirmed immutable 1-year caching on Vite hashed `/assets/*` and `/*.woff2`, and 30-day SWR caching on `/screenshots/*` and static media; added `/live-drop/` trailing-slash Early Hints rule in `public/_headers`.
+  - Upgraded `memeDimensionCache` in `src/utils/memeDimensions.ts` to persist valid sniffed dimensions in `sessionStorage` (`mc_meme_dims_cache_v1`) with a 30-minute TTL and 200-entry cap (never caching timeout/error fallbacks).
+  - Explicitly passed `{ cache: 'no-store' }` to `/api/random-meme` in both `DemoAppShell.tsx` and `MemePreview.tsx` so random drops remain fresh.
+- **Eliminating Duplicate / N+1 Image Fetches (`DemoAppShell.tsx`, `MemePreview.tsx`, `MemeCard.tsx`):**
+  - Removed the eager 10-fallback `new Image()` preload storm on mount and the duplicate post-`Promise.all` `new Image()` preload loop (dimension sniffing already warms each chosen image once), plus skipped `sniffImageDimensions` when API payloads include `width`/`height`.
+  - Added `AbortController` cleanup on unmount (ignoring `AbortError` instead of triggering fallback fetches) and deduplicated fallback selection via `seenIds`.
+  - Removed duplicate `new Image()` probing in `MemeCard.tsx` (relying on the card `<img>` element's `onLoad`/`onError` and existing watchdog timer).
+- **Optimistic UI & Failure Safety (`DemoAppShell.tsx`, `ContactForm.tsx`):**
+  - Fixed stale-closure & double-click race in `DemoAppShell.tsx` `handleDownloadMeme` using `downloadsUsedRef`/`downloadingRef`, immediate `DOWNLOADING...` toast feedback, and rollback when both `fetch` and tab-open fallback fail.
+  - Hardened `ContactForm.tsx` with a 12s `AbortController` timeout, `aria-busy`, and `role="alert" aria-live="assertive"` error rollback banner while preserving user input.
+- **Verification:** `oxlint src` passed (0 errors, 3 pre-existing warnings in untouched files), `tsc --noEmit` passed, `npm run build` (including static SSR prerendering for all 9 routes) succeeded in 801ms.
+
 ---
 
 ## 5. PART C: DEVELOPER / INTERNAL BACKEND & EDGE INFRASTRUCTURE
 
 ### 5.1 Serverless Edge Infrastructure (Cloudflare Pages Functions)
 The backend is completely serverless, deployed on Cloudflare Pages (`https://meme-capsule-eww.pages.dev`):
-- **`GET /api/random-meme`**: Fetches a random approved meme record from D1 with strict CORS headers (`Access-Control-Allow-Origin: *`).
-- **`GET /api/daily-meme`**: Deterministically selects the curated daily meme based on the current UTC date.
-- **`GET /api/app-config`**: Public remote Android version-gate configuration (`minVersionCode`, `latestVersionCode`, `latestVersionName`, `forceUpdate`, `title`, `message`, `storeUrl`) returning `Cache-Control: no-store, no-cache, must-revalidate` and standard CORS headers (`GET, OPTIONS`). Reads through `ANALYTICS_KV` (`public:app_config:v1`, 300s TTL, 0 D1 reads when warm) backed by D1 `app_config` with a fail-open fallback to `versionCode: 31` / `"3.9"` if the table is missing or D1 is unavailable.
+- **`GET /api/random-meme`** & **`GET /api/memes/random`**: Fetch a random approved meme record from D1 with strict CORS headers (`Access-Control-Allow-Origin: *`) and `Cache-Control: no-store, no-cache, must-revalidate`.
+- **`GET /api/daily-meme`**: Deterministically selects the curated daily meme based on the current UTC date via KV read-through cache (`corpusCache.ts`) with `Cache-Control: public, max-age=300, s-maxage=900`.
+- **`GET /api/app-config`**: Public remote Android version-gate configuration (`minVersionCode`, `latestVersionCode`, `latestVersionName`, `forceUpdate`, `title`, `message`, `storeUrl`) returning `Cache-Control: no-store, no-cache, must-revalidate` and standard CORS headers (`GET, OPTIONS`). Reads through `ANALYTICS_KV` (`public:app_config:v1`, 300s TTL, 0 D1 reads when warm, invalidated/written-through on admin update) backed by D1 `app_config` with a fail-open fallback to `versionCode: 31` / `"3.9"` if the table is missing or D1 is unavailable.
 - **`POST /api/like`**: Atomically increments `likes_count` for a given meme ID in D1.
-- **`POST /api/events`**: Ingests batched telemetry events into the D1 event queue.
+- **`POST /api/events`**: Retired/terminal stub (`no-store`).
 - **`POST /api/report`**: Receives user safety reports and logs them in `meme_reports`.
-- **`/reports`**: Serves the standalone HTML/CSS moderation dashboard for reviewing flagged content.
-- **`/api/cat/*` & `/api/curate/*`**: Authenticated endpoints serving the multi-judge curation system.
-- **`/api/admin/*`**: Token-protected administrative endpoints for storage syncing, SQL execution, retained analytics management, and durable bulk intake (`/api/admin/ingestion/*`).
+- **`/reports`**: Serves the standalone HTML/CSS moderation dashboard for reviewing flagged content, with lazy thumbnails and optimistic status/quarantine updates with rollback on server rejection.
+- **`/api/cat/*` & `/api/curate/*`**: Authenticated endpoints serving the multi-judge curation system, using batched D1 reads (`env.DB.batch` / `Promise.all`) and chunked `WHERE meme_id IN (...)` lookups.
+- **`/api/admin/*`**: Token-protected administrative endpoints for storage syncing, SQL execution, and durable bulk intake (`/api/admin/ingestion/*`), with batched D1 writes (`verify`, `backfill`, `run-ai`) and bounded R2 ghost scans (`ghosts.ts`).
 
-### 5.2 Cloudflare D1 Database Schemas & 5-State Mutually Exclusive Corpus (Migrations 000–034)
-Meme Capsule uses Cloudflare D1 (serverless SQLite). The repository schema has evolved through additive migrations up to `034` (`000_complete_setup.sql` through `034_optimization_indexes.sql`), establishing a strictly mutually exclusive **5-State Corpus Architecture** (`Migration 029`), Single-AI-Judge transition (`Migration 027`), durable rolling batch ingestion (`Migrations 025, 028, 031–033`), Android analytics (`Migrations 015–021`), notification rotation snapshots (`Migrations 021–024, 026, 030`), and covering/partial query optimization indexes (`Migration 034`).
+### 5.2 Cloudflare D1 Database Schemas & 5-State Mutually Exclusive Corpus (Migrations 000–047)
+Meme Capsule uses Cloudflare D1 (serverless SQLite). The repository schema has evolved through additive migrations up to `047` (`000_complete_setup.sql` through `047_performance_indexes.sql`), establishing a strictly mutually exclusive **5-State Corpus Architecture** (`Migration 029`), Single-AI-Judge transition (`Migration 027`), durable rolling batch ingestion (`Migrations 025, 028, 031–033`), retired app analytics tables (`Migrations 015–021`, `040`), notification Control Room tables (`Migrations 021–024, 026, 030, 043`), `app_config` (`Migrations 044–045`), and covering performance indexes (`Migrations 046–047`: `memes`, `meme_analytics`, `meme_events`, `meme_reports`, `cat_decisions`, `cat_consensus`).
 
 #### The 5-State Mutually Exclusive Corpus (`corpus_status`):
 All transitions must execute through the single authoritative state writer (`functions/_shared/corpus.ts::transitionMeme`) and intake entrypoint (`functions/_shared/intake.ts::intakeMeme`), statically verified by `scripts/check-state-writers.ts` (`TOTAL = draft + archive + active + conflict + excluded`):
@@ -1030,7 +1062,7 @@ All transitions must execute through the single authoritative state writer (`fun
 5. **`ingestion_batches`, `ingestion_jobs`, `ingestion_ai_evaluations` (Durable Rolling Batches & AI Queue):**
    - Tracks idempotent uploads, rolling `1,000`-meme Drive batches (`batch_kind = 'rolling_drive'`, `max_items = 1000`, `batch_sealed`), single-AI `judge4` evaluation results/errors, and `human_ready` promotion.
 6. **`drive_ingestion_config`, `drive_file_ledger`, `bot_schedules`, `admin_notifications`, `system_event_logs` (Migrations 026, 031–033):**
-   - Stores Drive source folder config, shortcode/SHA-256 ledger (`_Uploaded_Memes` / `_Duplicates_Skipped`), non-overlapping bot lease locks & countdowns, and structured admin alerts. (**Note:** Pause/resume state is persisted in D1 `bot_schedules` + `ANALYTICS_KV` key `automation:pause_state_v1`, consuming `0` D1 reads on paused `check_only` pollers until resumed in `/admin`.)
+   - Stores Drive source folder config, shortcode/SHA-256 ledger (`_Uploaded_Memes` / `_Duplicates_Skipped`), non-overlapping bot lease locks & countdowns, and structured admin alerts. (**Note:** Automated intake, Drive bridge, and AI Curator triggers are currently globally hard-paused via `AUTOMATIONS_GLOBALLY_PAUSED = true` so pollers consume `0` D1 reads/writes until re-enabled by the owner.)
 7. **`meme_force_removals`, `meme_purge_log`, `meme_state_log`, `corpus_maintenance_runs` (Immutable Audit & Purge Logs):**
    - Records every state transition, irreversible Force Remove / Machine 7 R2 ghost purge, and scheduled maintenance run.
 8. **`meme_reports` & `content_blacklist` (Safety Moderation):**
@@ -1050,7 +1082,7 @@ Designed for rapid, high-volume evaluation. Human curators (Judges 1, 2, 3) revi
 **AI-Judgement Advisory Workflow for Human Judges (Judges 1, 2, 3):**
 - **Unified AI Advisory Adoption:** When `judge4` (`ai-judge`) has pre-evaluated an `archive` meme, human judges press `Space` / `Enter` on desktop (or swipe left/right on mobile) to adopt the recommendation, or press `O` / `[OVERRIDE]` to enter manual Layer 0 classification.
 - **Strict Role Division:** `ai-judge` provides advisory pre-evaluations on `draft` queues only (`Draft Queue` & `Batches Queue`) and promotes passing memes cleanly into `archive`. It **never** pushes conflicts or blockers onto the SuperAdmin dashboard. Failed AI evaluations are captured in `ingestion_ai_evaluations` and inspected/retried via `GET/POST /api/curate/failures`.
-- **Three-Human Majority Consensus (`POST /api/curate/approve` & `functions/_shared/corpus.ts`):** Human Judges 1–3 (`judge1`, `judge2`, `judge3` matched via `isDesignatedHumanVote()` on `cat_users.username` or legacy IDs) cast blind independent ballots; `2:1` / `3:0` consensus finalizes into `meme_curation_final` (`'keep'` for active) and transitions `memes.corpus_status` to `active` or `excluded` via `transitionMeme()` (`3:0` Exclude triggers `purgeMeme()`). `1:1:1` splits and differing `duplicate_of` targets (`D >= 2`) transition to `conflict` for SuperAdmin resolution; `/api/curate/approve` and `/api/curate/save` enforce `401` auth and `403` AI Judge write blocks.
+- **Three-Human Majority Consensus (`POST /api/curate/approve`):** Human Judges 1–3 cast blind independent ballots; `2:1` / `3:0` consensus finalizes into `meme_curation_final` and transitions `memes.corpus_status` to `active` or `excluded` via `transitionMeme()`. True `1:1:1` splits transition to `conflict` for SuperAdmin resolution.
 - **Force Remove (`Shift+Delete` / `Shift+X` / `POST /api/curate/force-remove`):** Permanently purges the R2 object, cascades deletions across dependent D1 child tables via `purgeMeme()`, and logs an immutable audit row in `meme_force_removals` and `meme_purge_log`.
 - **Layer 0 Keyboard Curation (Override Mode `[O]`):**
   - `K`: **Keep** (Approve for consensus).
@@ -1063,27 +1095,23 @@ Designed for rapid, high-volume evaluation. Human curators (Judges 1, 2, 3) revi
   - `Esc`: Return from manual override to AI review view.
   - `Cmd/Ctrl + Z` or `U`: Instant undo last curation decision.
 
-### 5.5 SuperAdmin Arbitration, 4-Judge Matrix & Hold-to-Resolve Overview
-When Judges 1–3 reach a `1:1:1` split or diverging duplicate targets, the meme surfaces in the **SuperAdmin Command Center** (`corpus_status = 'conflict'`), while `Archive (Voting Queue)` renders all **4 configured judge slots** cleanly:
-- **4-Judge Separation (`super/memes.ts`, `CuratorComparisonTable.tsx`):** `judges[]` / `human_votes_count` strictly contain Human Judges 1–3 (`Judge One`, `Judge Two`, `Judge Three`, showing `PENDING` when unvoted), sorted most-human-votes-first on Archive, with `ai_judge` rendered separately as an `AI ADVISORY` card (`meme_curation` + `ingestion_ai_evaluations` fallback) so AI evaluations never inflate human vote counts.
-- **Consensus Breakdown & Hold-to-Confirm (`corpus.ts`, `bulk-resolve.ts`, `HoldToConfirmButton.tsx`, `CurateSuperDashboard.tsx`, `workers/curationMaintenance.ts`):** `getCorpusSummary()` computes cached `consensus_breakdown` buckets (`2:0 Keep Ready`, `2:0 Excl Lead`, `2:0 Dup Lead`, `1:1 Split`, `1/3 Votes`, `0/3 AI-Only`, `3/3 Backlog`). SuperAdmin can filter any bucket or hold (`1.4s` / `Shift+B`) to bulk-promote qualifying `2:0`/`2:1` Keep majorities to `ACTIVE` (`<=50`/chunk) or settle `3/3` backlogs while keeping `0:2` Exclude (`3:0` Purge vs `2:1` Soft Exclude) and `1:1` Splits waiting for Judge 3; `curationMaintenance.ts` also auto-settles `>=7d` stale `2:0 Keep` leads safely.
-- **Full Metadata Arbitration & Judge Vote Editing (`super/resolve.ts`, `super/bulk-resolve.ts`, `CuratorResolveModal.tsx`):** Arbitration saves SuperAdmin taxonomy (`topics`, `tone`, `humour_mechanisms`), `duplicate_of`, and `curator_note` into `meme_curation_final`/`memes`; inline vote edits work across `archive`, `conflict`, and `excluded` and re-run `applyConsensus()`; both `resolve` and `bulk-resolve` invalidate `corpus:epoch:v1`.
+### 5.5 SuperAdmin Arbitration & Authoritative Active Synchronization
+When Judges 1–3 reach a `1:1:1` split or diverging duplicate targets, the meme surfaces in the **SuperAdmin Command Center** (`corpus_status = 'conflict'`):
 - **Shared Canonical Counters (`CorpusCategoryCards` / `useCorpusSummary`):** Displays identical live 5-state counts (`DRAFT`, `ARCHIVE`, `ACTIVE`, `CONFLICT`, `EXCLUDED`) across both Admin Console and SuperAdmin Dashboard, tracking all 4 configured judges (`Judges 1–3` + `ai-judge`), Exclude votes, and Force Removals.
 - **Public Spawn Gating:** Public delivery APIs (`/api/random-meme`, `/api/memes/random`, `/api/daily-meme`, `/api/catalog`) strictly enforce `corpus_status = 'active'`, `is_active = 1`, and `INNER JOIN meme_curation_final f ON m.id = f.meme_id WHERE f.corpus_status = 'keep'`.
 
 ### 5.6 Admin Console, Unified Corpus Summary & Drive Control (`/admin`)
 Token-protected control center (`ADMIN_API_TOKEN`):
-- **Grouped Navigation:** Collection (`Meme Vault`, `Add Memes`), Curation links (`Human Curation`, `AI Judge Workflow`, `Reports / Moderation`), and Operations (`Push Notifications`, `App Version Gate`, `Scheduled Drops`, `Notifications & Logs`, `SQL Playground`, local drafts, and R2 sync).
+- **Grouped Navigation:** Collection (`Meme Vault`, `Add Memes`), Curation links (`Human Curation`, `AI Judge Workflow`, `Reports / Moderation`), and Operations (`Notifications & Logs`, `Push Notifications`, `App Version Gate`, `SQL Playground`, local drafts, and R2 sync).
 - **App Version Gate (`AppConfigPanel.tsx`, `GET/PUT /api/admin/app-config`, `POST /api/admin/app-config/sync-play`):** Token-protected panel to inspect and update `app_config` (`minVersionCode`, `latestVersionCode`, `latestVersionName`, `forceUpdate`, modal copy, and `storeUrl`), immediately refreshing `ANALYTICS_KV` (`public:app_config:v1`). Also supports Google Play Console `production` track auto-sync (`.github/workflows/play-console-sync.yml` every 30m via `GOOGLE_PLAY_SERVICE_ACCOUNT`) with a 24-hour crash-testing stability buffer (`bufferHours = 24`, auto-cancelled if `halted`) before sending a once-per-version FCM update push via the existing `getFcmAuth`/`sendFcmMessage`/`notification_tokens` pipeline.
 - **Add Memes — Drive Automation Control & Manual Bulk Intake (`DriveAutomationPanel.tsx`, `BulkIngestionWorkspace.tsx`):**
   - Supports automated Google Drive collection via Google Apps Script Bridge (`drive-bridge.ts`) packing validated new memes into rolling `1,000`-meme batches (`rollingBatch.ts`) and GitHub Actions AI Judge runner (`autonomous-curator.yml`), plus manual drag/drop bulk upload (up to 50 files per browser batch, IndexedDB blob recovery).
-  - **Persisted Admin Pause/Resume & KV Fast-Path:** Pause/resume controls toggle D1 `bot_schedules` + `ANALYTICS_KV` (`automation:pause_state_v1`) directly from `/admin` (`0` D1 reads when paused); live production remains paused (`enabled = 0`) at rest until resumed by the owner (optional `AUTOMATIONS_PAUSED = "true"` emergency env override available).
-  - **Resource Audit & Pending Optimizations:** See [`CLOUDFLARE_RESOURCE_AUDIT.md`](./CLOUDFLARE_RESOURCE_AUDIT.md) and [`OPTIMIZATION_PROPOSALS.md`](./OPTIMIZATION_PROPOSALS.md) (9 proposals awaiting owner approval).
+  - **Currently Hard-Paused:** Scheduled cron, Apps Script bridge uploads, and automatic AI Curator triggers are globally hard-paused (`AUTOMATIONS_GLOBALLY_PAUSED = true`, returning `paused: true` / `HTTP 423` before touching D1) until explicitly re-enabled by the owner.
 - **Machine 7 Ghost Row Purge & Paginated R2 Sync:** Full R2 cursor pagination (`/api/admin/sync-r2`) with unhashed draft verification and `[🔥 PURGE GHOST ROWS]` (`/api/admin/corpus/reconcile-r2`) to cascade-clean missing-media rows cleanly.
 - **SQL Runner & Live Telemetry Logs:** Token-protected raw SQLite execution (`POST /api/admin/sql`) plus centralized `system_event_logs` and `admin_notifications` tabs.
 
 ### 5.7 Token-Gated Safety Moderation & Blacklisting (`/reports`)
-**Report release fixes verified locally on 2026-12-21.** A disposable Android emulator replayed a lost receipt across cold starts into local Pages and D1 with one persisted report. Four local scheduled dispatches verified bounded cleanup and recovery. The live schema, bindings and hosted staging checks are pending. All twelve release checks now pass under `npm test`. Removal and blacklisting require individual media review, reject public URL and storage conflicts, preserve prior judge evidence by refusing the purge and check the stored version on cleanup. New Drive writes and bulk retry uploads allocate fresh keys. See the backend `docs/REPORTS_PREDEPLOYMENT_AUDIT.md` and `docs/DATABASE.md`. Verify live D1, matching `R2_PUBLIC_URL` on Pages and the maintenance Worker, external writer behavior and staging recovery before deployment. No production change occurred.
+**Report release fixes verified locally on 2026-12-21.** All twelve release checks now pass under `npm test`. Removal and blacklisting require individual media review, reject public URL and storage conflicts, preserve prior judge evidence by refusing the purge and check the stored version on cleanup. New Drive writes and bulk retry uploads allocate fresh keys. See the backend `docs/REPORTS_PREDEPLOYMENT_AUDIT.md` and `docs/DATABASE.md`. Verify live D1, matching `R2_PUBLIC_URL` on Pages and the maintenance Worker, external writer behavior and staging recovery before deployment. No production change occurred.
 
 - Phase 6 keeps the desk token in memory, removes the legacy session-storage entry and locks on reload, page exit, unauthorized responses or 15 idle minutes. A fresh CSP nonce protects the desk. Queue summaries include the oldest pending time and counts aged at least 24 hours and seven days. Structured ingestion and moderation logs use fixed outcomes and HTTP status.
 - Redaction review requires a resolved or dismissed report at least 24 hours past creation and last update with no active meme hold. General search excludes device IDs. Admins can filter the privacy view by exact X-Report-Device-Hash header. Explicit confirmation and the displayed updated_at guard each irreversible redaction. Submitted metadata is cleared and a decision appended in the same transaction. The category, report and meme IDs, status, timestamps and immutable history remain. There is no automatic deletion or migration beyond 038.
@@ -1186,7 +1214,7 @@ All three codebases share a unified **Neo-Brutalist Cyber-Arcade** design langua
 | **Edge Backend** | Multi-Judge Consensus Portal (`/curate`) | `[IMPLEMENTED]` | `src/curate/CurateApp.tsx` (3 Human Judges + 1 AI Judge `ai-judge`) |
 | **Edge Backend** | SuperAdmin Arbitration Dashboard | `[IMPLEMENTED]` | `src/curate/super/CurateSuperDashboard.tsx` |
 | **Edge Backend** | Admin Console, Shared 5-State Cards & Notifications (`/admin`)| `[IMPLEMENTED]` | `src/admin/AdminApp.tsx`, `CorpusCategoryCards.tsx`, `AutomationLogsTab.tsx` |
-| **Edge Backend** | Durable Rolling 1k Batches, Drive Bridge & AI Bot | `[IMPLEMENTED · PAUSED BY DEFAULT]` | `drive-bridge.ts`, `bot-status.ts`, `autonomous-curator.yml` (KV+D1 Pause/Resume; `0` D1 reads paused) |
+| **Edge Backend** | Durable Rolling 1k Batches, Drive Bridge & AI Bot | `[PAUSED BY OWNER]` | `drive-bridge.ts`, `bot-status.ts`, `autonomous-curator.yml` (`AUTOMATIONS_GLOBALLY_PAUSED = true`) |
 | **Edge Backend** | Analytics D1 Read Budget Optimization (PR #24) | `[IMPLEMENTED]` | Direct `received_at` indexes, rollup today totals, 300s `ANALYTICS_KV` TTL |
 | **Edge Backend** | Token-Gated Moderation Dashboard (`/reports`)| `[IMPLEMENTED]` | `functions/reports.ts` (permanent removal and blacklist actions) |
 | **Edge Backend** | Multimodal AI Pre-Curator Loop (`/ai-judge` & `/curate`)| `[IMPLEMENTED]` | Gemini / NVIDIA NIM Vision via `judge4` + `/api/curate/failures` retry modal |
@@ -1306,15 +1334,12 @@ ECOSYSTEM STRUCTURE:
    - Core Features: Live Drop Simulator (upfront 10-meme FIFO prefetch buffer + lockout bumper with Play Store UTM tracking), 3D interactive phone mockups (5 authentic WebP captures + lightbox zoom), Kage atmospheric UI (Preloader, CustomCursor, GrainOverlay, Vignette, ScrollRail), Section 04.5 Under the Hood, /about (entity overview, quick facts & official channels; Press Kit removed), /privacy policy, Resend edge contact form, Google AdSense unit meme1 (slot 6291908699, ca-pub-2093403233028868), and SEO/GEO (llms.txt, Schema.org).
 
 3. SERVERLESS EDGE BACKEND & INTERNAL WORKBENCHES (meme-capsule-eww.pages.dev - This Repo):
-   - Tech: Cloudflare Pages Functions + Standalone Cron Workers (`workers/`) + Google Apps Script Bridge + GitHub Actions Curator, Cloudflare D1 (SQLite with additive migrations through 034), Cloudflare R2 (bucket memes bound as `MEMES_BUCKET`, $0.00 egress).
+   - Tech: Cloudflare Pages Functions + Standalone Cron Workers (`workers/`) + Google Apps Script Bridge + GitHub Actions Curator, Cloudflare D1 (SQLite with additive migrations through 033), Cloudflare R2 (bucket memes bound as `MEMES_BUCKET`, $0.00 egress).
    - 5-State Mutually Exclusive Corpus (`draft`, `archive`, `active`, `conflict`, `excluded`):
      * Strictly managed through single authoritative state writer (`functions/_shared/corpus.ts::transitionMeme`) and single intake entry (`functions/_shared/intake.ts::intakeMeme`). Judge 5 permanently retired in Migration 027; 3 Human Judges + 1 active AI Judge (`ai-judge` / `user-judge4`).
-   - Autonomous Apps Script + GitHub Actions Pipeline (Persisted KV+D1 Pause/Resume, paused by default at rest):
+   - Autonomous Apps Script + GitHub Actions Pipeline (CURRENTLY HARD-PAUSED BY OWNER):
      * `functions/_shared/rollingBatch.ts`, `driveDedup.ts`, `aiVisionEvaluator.ts`, `drive-bridge.ts`, `bot-status.ts`, `scripts/apps-script/meme-capsule-drive-sync.gs`, `.github/workflows/autonomous-curator.yml`.
-     * PERSISTED PAUSE FAST-PATH (`ANALYTICS_KV` key `automation:pause_state_v1` + D1 `bot_schedules`): Paused scheduled/script checks exit cleanly with 0 D1 reads/writes while `/admin` Resume/Pause controls work without code edits (`AUTOMATIONS_PAUSED="true"` optional emergency env kill-switch).
-   - Free-Tier Resource Optimizations (v1.2.0, 2026-12-15, OPT-01..09):
-     * Migration 034 partial/covering indexes eliminate full-table scans on sync-r2, Admin NSFW counts, consolidated judge tallies, and random delivery TEMP B-TREE sorts (`idx_memes_delivery_random`).
-     * O(1) `corpus:epoch:v1` + `analytics:epoch` KV read-through caching (`corpusCache.ts`, `analyticsCache.ts`), isolate-memory rate limits (`rateLimitMemory.ts`), zero-R2-GET server intake (`verifyMediaBytes`), `/api/catalog` `ETag` `304`, `/api/daily-meme` KV cache, and `notificationScheduler` `*/5` + KV schedule cache.
+     * HARD PAUSE ACTIVE (`AUTOMATIONS_GLOBALLY_PAUSED = true`): Scheduled cron (`autonomous-curator.yml` `if: false`), Apps Script bridge (`423`), and auto AI loops short-circuit BEFORE any D1 query (0 D1 reads/writes) until explicitly re-enabled by the owner.
    - Analytics D1 Read Budget Optimization (PR #24):
      * Live analytics endpoints filter directly on indexed `received_at` and read today's totals from `android_live_minute` / `android_live_presence`; `ANDROID_ANALYTICS_TTL` raised to `300s` and `workers/analyticsAggregator.ts` skips unchanged legacy `meme_events` full scans (max 6h staleness).
    - Internal Tools (Neo-Brutalist dark theme #121212, Anton/Oswald fonts):
@@ -1331,15 +1356,3 @@ CRITICAL RULES & CONSTRAINTS:
 4. CLEAR CODEBASE BOUNDARIES: Maintain strict separation between Mobile APK, Promo Web, and Edge Backend.
 =========================================================
 ```
-
-### Backend D1 P0 · 2026-12-21 · local changes pending deployment
-
-Meme Capsule backend migration 039 adds four Drive lookup indexes. Apply it after 038 before deploying the batched duplicate checks. The bridge returns 503 for unavailable duplicate checks. Retry unchanged files. Indexed Android expiry keeps the existing 90-day default and 10,000-row limit. Daily, hourly, global and ranking writes skip unchanged values. The aggregation run time remains distinct from each row's last material update. No change to APK contracts, judge roles, analytics consent, raw Android indexes or scheduled cadence. The capacity comparison also models later optimizations. Production usage and release state require separate verification.
-
-### Backend D1 P1 · 2026-12-21 · local changes pending deployment
-
-Apply 040_backend_usage_indexes.sql after 039, following the release checks in docs/DATABASE.md. Four redundant timestamp composites retire and two log time indexes are added. The rollback is scripts/rollback-040.sql. The Android upload contract and raw retention stay unchanged. Presence checks are grouped and increments count accepted events. Curation checks use archive-only human tallies and the same seven-day rule for early 2–0 Keep. Hourly maintenance handles at most two settlements and up to 20 expired targets with grouped deletes. Check errors and deferred counts in the existing run log. Bulk resolution continues via has_more in groups of up to four. Private votes and drafts use curation:epoch:v1. Delivery changes use corpus:epoch:v1 and invalidate both scopes. Moderation still bypasses batching and checks D1 delivery revisions. Curation and Drive Worker configs now share the existing Pages KV binding. Cron schedules are unchanged. Local tests passed. Remote schema, staging, quota and release checks remain pending.
-
-### Backend D1 P2 · 2026-12-22 · local changes pending deployment
-
-Internal analytics loads by tab. Calendar windows are UTC including today. The Overview shares KPIs, distinct session funnel and insights. Daily and minute rollups supply chart views. Retention uses first and last retained dates and loads on visibility. LIVE includes insights in the summary and fetches its feed separately. Pausing LIVE or hiding the tab stops automatic requests. Drive combines configuration and bot status on demand. Vault and SuperAdmin reuse numeric page totals briefly. No new migration, bot schedule, APK or public API change. See [local measurements](CLOUDFLARE_RESOURCE_AUDIT.md#12-backend-p2) and [release checks](DATABASE.md#p2-release-checks).
