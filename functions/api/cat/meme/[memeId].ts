@@ -43,9 +43,28 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env, params })
       return json({ error: "memeId parameter is required." }, { status: 400 });
     }
 
-    const meme = await env.DB.prepare(
-      "SELECT id, title, image_url, storage_path FROM memes WHERE id = ?"
-    ).bind(memeId).first<MemeRow>();
+    const [memeBatch, consensusBatch, decisionsBatch] = await env.DB.batch([
+      env.DB.prepare("SELECT id, title, image_url, storage_path FROM memes WHERE id = ?").bind(memeId),
+      env.DB.prepare(
+        "SELECT consensus_category, confidence_score, vote_breakdown, is_resolved, final_category FROM cat_consensus WHERE meme_id = ?"
+      ).bind(memeId),
+      env.DB.prepare(`
+        SELECT 
+          d.user_id,
+          u.display_name,
+          d.category_id,
+          d.confidence,
+          d.skipped,
+          d.notes,
+          d.decided_at
+        FROM cat_decisions d
+        JOIN cat_users u ON d.user_id = u.id
+        WHERE d.meme_id = ?
+        ORDER BY d.decided_at ASC
+      `).bind(memeId)
+    ]);
+
+    const meme = memeBatch.results?.[0] as MemeRow | undefined;
 
     if (!meme) {
       return json({ error: "Meme not found." }, { status: 404 });
@@ -53,9 +72,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env, params })
 
     const fullUrl = meme.image_url || (meme.storage_path && publicBase ? `${publicBase}/${meme.storage_path.replace(/^\/+/, "")}` : "") || "";
 
-    const consensusRow = await env.DB.prepare(
-      "SELECT consensus_category, confidence_score, vote_breakdown, is_resolved, final_category FROM cat_consensus WHERE meme_id = ?"
-    ).bind(memeId).first<ConsensusRow>();
+    const consensusRow = consensusBatch.results?.[0] as ConsensusRow | undefined;
 
     let breakdown: Record<number, number> = {};
     if (consensusRow?.vote_breakdown) {
@@ -66,20 +83,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env, params })
       }
     }
 
-    const { results: decisionRows } = await env.DB.prepare(`
-      SELECT 
-        d.user_id,
-        u.display_name,
-        d.category_id,
-        d.confidence,
-        d.skipped,
-        d.notes,
-        d.decided_at
-      FROM cat_decisions d
-      JOIN cat_users u ON d.user_id = u.id
-      WHERE d.meme_id = ?
-      ORDER BY d.decided_at ASC
-    `).bind(memeId).all<DecisionRow>();
+    const decisionRows = (decisionsBatch.results || []) as DecisionRow[];
 
     return json({
       meme: {

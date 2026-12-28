@@ -31,29 +31,38 @@ export async function scanGhosts(env: Env): Promise<GhostScanReport> {
   let classACount = 0;
   const classASamples: Array<{ id: string; detail?: string }> = [];
 
-  for (const table of DEPENDENT_CHILD_TABLES) {
-    try {
-      const orphanRes = await env.DB.prepare(`
-        SELECT c.meme_id FROM ${table} c
-        LEFT JOIN memes m ON c.meme_id = m.id
-        WHERE m.id IS NULL
-        LIMIT 20
-      `).all<{ meme_id: string }>();
-
-      const countRes = await env.DB.prepare(`
-        SELECT COUNT(*) as count FROM ${table} c
-        LEFT JOIN memes m ON c.meme_id = m.id
-        WHERE m.id IS NULL
-      `).first<{ count: number }>();
-
-      const cnt = countRes?.count || 0;
-      classACount += cnt;
-      for (const row of orphanRes.results || []) {
-        if (classASamples.length < 20) {
-          classASamples.push({ id: row.meme_id, detail: `Orphan in ${table}` });
-        }
+  const tableScanResults = await Promise.all(
+    DEPENDENT_CHILD_TABLES.map(async (table) => {
+      try {
+        const [orphanBatch, countBatch] = await env.DB.batch([
+          env.DB.prepare(`
+            SELECT c.meme_id FROM ${table} c
+            LEFT JOIN memes m ON c.meme_id = m.id
+            WHERE m.id IS NULL
+            LIMIT 20
+          `),
+          env.DB.prepare(`
+            SELECT COUNT(*) as count FROM ${table} c
+            LEFT JOIN memes m ON c.meme_id = m.id
+            WHERE m.id IS NULL
+          `)
+        ]);
+        const orphans = (orphanBatch.results || []) as Array<{ meme_id: string }>;
+        const cnt = (countBatch.results?.[0] as { count?: number } | undefined)?.count || 0;
+        return { table, orphans, cnt };
+      } catch {
+        return { table, orphans: [] as Array<{ meme_id: string }>, cnt: 0 };
       }
-    } catch {}
+    })
+  );
+
+  for (const res of tableScanResults) {
+    classACount += res.cnt;
+    for (const row of res.orphans) {
+      if (classASamples.length < 20) {
+        classASamples.push({ id: row.meme_id, detail: `Orphan in ${res.table}` });
+      }
+    }
   }
 
   classes.push({
@@ -76,15 +85,25 @@ export async function scanGhosts(env: Env): Promise<GhostScanReport> {
       LIMIT 100
     `).all<{ id: string; storage_path: string; uploaded_at: string }>();
 
-    for (const row of candidates.results || []) {
+    const eligibleRows = (candidates.results || []).filter((row) => {
       const uploadedMs = row.uploaded_at ? new Date(row.uploaded_at).getTime() : 0;
-      if (now - uploadedMs > FIFTEEN_MINUTES_MS) {
-        const cleanKey = row.storage_path.replace(/^\/+/, "");
-        const head = await env.MEMES_BUCKET.head(cleanKey);
-        if (!head) {
+      return now - uploadedMs > FIFTEEN_MINUTES_MS;
+    });
+
+    for (let i = 0; i < eligibleRows.length; i += 10) {
+      const chunk = eligibleRows.slice(i, i + 10);
+      const heads = await Promise.all(
+        chunk.map(async (row) => {
+          const cleanKey = row.storage_path.replace(/^\/+/, "");
+          const head = await env.MEMES_BUCKET.head(cleanKey);
+          return { row, cleanKey, missing: !head };
+        })
+      );
+      for (const item of heads) {
+        if (item.missing) {
           classBCount++;
           if (classBSamples.length < 20) {
-            classBSamples.push({ id: row.id, detail: `Missing R2 object: ${cleanKey}` });
+            classBSamples.push({ id: item.row.id, detail: `Missing R2 object: ${item.cleanKey}` });
           }
         }
       }

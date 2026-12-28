@@ -63,26 +63,28 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         job_id: string | null;
       }>();
 
+    const writeStatements: D1PreparedStatement[] = [];
+
     for (const row of results || []) {
       const cleanPath = row.storage_path.replace(/^\/+/, "");
       const res = await verifyObject(env, cleanPath);
 
       if (res.ok) {
-        await env.DB.prepare("UPDATE memes SET content_hash = ? WHERE id = ?")
-          .bind(res.sha256, row.id)
-          .run();
+        writeStatements.push(
+          env.DB.prepare("UPDATE memes SET content_hash = ? WHERE id = ?").bind(res.sha256, row.id)
+        );
 
         if (!row.job_id) {
           const jobId = `job-verify-${crypto.randomUUID().slice(0, 12)}`;
-          await env.DB.prepare(`
-            INSERT OR IGNORE INTO ingestion_jobs (
-              job_id, idempotency_key, batch_id, meme_id, original_filename, title,
-              content_hash, byte_size, mime_type, media_type, upload_state, state,
-              storage_path, source, sniffed_mime, checks_json, verified_at,
-              created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'image', 'uploaded', 'queued', ?, 'r2_sync', ?, ?, ?, ?, ?)
-          `)
-            .bind(
+          writeStatements.push(
+            env.DB.prepare(`
+              INSERT OR IGNORE INTO ingestion_jobs (
+                job_id, idempotency_key, batch_id, meme_id, original_filename, title,
+                content_hash, byte_size, mime_type, media_type, upload_state, state,
+                storage_path, source, sniffed_mime, checks_json, verified_at,
+                created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'image', 'uploaded', 'queued', ?, 'r2_sync', ?, ?, ?, ?, ?)
+            `).bind(
               jobId,
               `verify-${row.id}`,
               batchId,
@@ -99,15 +101,15 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
               row.uploaded_at || nowIso,
               nowIso
             )
-            .run();
+          );
         } else {
-          await env.DB.prepare(`
-            UPDATE ingestion_jobs
-            SET content_hash = ?, byte_size = ?, mime_type = ?, sniffed_mime = ?,
-                checks_json = ?, verified_at = ?, updated_at = ?
-            WHERE job_id = ?
-          `)
-            .bind(
+          writeStatements.push(
+            env.DB.prepare(`
+              UPDATE ingestion_jobs
+              SET content_hash = ?, byte_size = ?, mime_type = ?, sniffed_mime = ?,
+                  checks_json = ?, verified_at = ?, updated_at = ?
+              WHERE job_id = ?
+            `).bind(
               res.sha256,
               res.sizeBytes,
               res.sniffedMime || "image/jpeg",
@@ -117,7 +119,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
               nowIso,
               row.job_id
             )
-            .run();
+          );
         }
 
         verified++;
@@ -129,15 +131,15 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
         if (!row.job_id) {
           const failedJobId = `job-verifyfail-${crypto.randomUUID().slice(0, 12)}`;
-          await env.DB.prepare(`
-            INSERT OR IGNORE INTO ingestion_jobs (
-              job_id, idempotency_key, batch_id, meme_id, original_filename, title,
-              content_hash, byte_size, mime_type, media_type, upload_state, state,
-              storage_path, source, sniffed_mime, checks_json, reject_reason, matched_meme_id,
-              created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'image', 'failed', 'failed', ?, 'r2_sync', ?, ?, ?, ?, ?, ?)
-          `)
-            .bind(
+          writeStatements.push(
+            env.DB.prepare(`
+              INSERT OR IGNORE INTO ingestion_jobs (
+                job_id, idempotency_key, batch_id, meme_id, original_filename, title,
+                content_hash, byte_size, mime_type, media_type, upload_state, state,
+                storage_path, source, sniffed_mime, checks_json, reject_reason, matched_meme_id,
+                created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'image', 'failed', 'failed', ?, 'r2_sync', ?, ?, ?, ?, ?, ?)
+            `).bind(
               failedJobId,
               `verifyfail-${row.id}`,
               batchId,
@@ -155,26 +157,30 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
               row.uploaded_at || nowIso,
               nowIso
             )
-            .run();
+          );
         } else {
-          await env.DB.prepare(`
-            UPDATE ingestion_jobs
-            SET state = 'failed', upload_state = 'failed', reject_reason = ?,
-                matched_meme_id = ?, checks_json = ?, updated_at = ?
-            WHERE job_id = ?
-          `)
-            .bind(
+          writeStatements.push(
+            env.DB.prepare(`
+              UPDATE ingestion_jobs
+              SET state = 'failed', upload_state = 'failed', reject_reason = ?,
+                  matched_meme_id = ?, checks_json = ?, updated_at = ?
+              WHERE job_id = ?
+            `).bind(
               reason,
               res.matchedMemeId || null,
               JSON.stringify(res.checks),
               nowIso,
               row.job_id
             )
-            .run();
+          );
         }
 
         details.push({ memeId: row.id, ok: false, rejectReason: reason });
       }
+    }
+
+    for (let i = 0; i < writeStatements.length; i += 40) {
+      await env.DB.batch(writeStatements.slice(i, i + 40));
     }
   } catch (err: unknown) {
     failed++;

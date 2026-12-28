@@ -16,10 +16,27 @@
 
 ### Bad-Deploy Rollback Plan
 1. **Pages Code/Functions Rollback:** Promote the previous known-good deployment in **Cloudflare Dashboard → Workers & Pages → `meme-capsule` → Deployments → Rollback to this deployment** (instant edge rollback, zero D1 schema loss).
-2. **Index-Only Migration Rollback (`046_summary_query_indexes.sql`):**
+2. **Index-Only Migration Rollback (`046_summary_query_indexes.sql` & `047_performance_indexes.sql`):**
    ```sql
    DROP INDEX IF EXISTS idx_memes_corpus_id;
    DROP INDEX IF EXISTS idx_ingestion_ai_meme_judge_state;
+   DROP INDEX IF EXISTS idx_memes_active_nsfw_random;
+   DROP INDEX IF EXISTS idx_memes_corpus_nsfw_uploaded;
+   DROP INDEX IF EXISTS idx_memes_nsfw_uploaded;
+   DROP INDEX IF EXISTS idx_analytics_likes;
+   DROP INDEX IF EXISTS idx_analytics_shares;
+   DROP INDEX IF EXISTS idx_analytics_downloads;
+   DROP INDEX IF EXISTS idx_analytics_avg_time;
+   DROP INDEX IF EXISTS idx_analytics_skip;
+   DROP INDEX IF EXISTS idx_analytics_views_engagement;
+   DROP INDEX IF EXISTS idx_analytics_views_last_seen;
+   DROP INDEX IF EXISTS idx_meme_events_meme_type_ts;
+   DROP INDEX IF EXISTS idx_meme_events_type_ts;
+   DROP INDEX IF EXISTS idx_reports_device_meme_url_created;
+   DROP INDEX IF EXISTS idx_cat_decisions_user_skipped;
+   DROP INDEX IF EXISTS idx_cat_decisions_decided_at;
+   DROP INDEX IF EXISTS idx_cat_consensus_resolved;
+   DROP INDEX IF EXISTS idx_cat_consensus_disagree;
    ```
 3. **Prior Migration Rollbacks:** Use [`scripts/rollback-040.sql`](../scripts/rollback-040.sql) / [`scripts/rollback-041.sql`](../scripts/rollback-041.sql) per the cutover notes below (never drop `meme_force_removals` / `meme_force_removals_legacy` post-`042`).
 

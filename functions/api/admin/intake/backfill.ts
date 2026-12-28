@@ -82,72 +82,81 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   let updated = 0;
   let skipped = 0;
   const errors: Array<{ memeId: string; error: string }> = [];
+  const writeStatements: D1PreparedStatement[] = [];
+  const rows = results || [];
 
-  for (const row of results || []) {
-    try {
-      const cleanPath = row.storage_path.replace(/^\/+/, "");
-      let hash = row.content_hash;
-      let size = 0;
-      let mime = "image/jpeg";
+  for (let i = 0; i < rows.length; i += 5) {
+    const chunk = rows.slice(i, i + 5);
+    await Promise.all(chunk.map(async (row) => {
+      try {
+        const cleanPath = row.storage_path.replace(/^\/+/, "");
+        let hash = row.content_hash;
+        let size = 0;
+        let mime = "image/jpeg";
 
-      const obj = await env.MEMES_BUCKET.get(cleanPath);
-      if (!obj) {
+        const obj = await env.MEMES_BUCKET.get(cleanPath);
+        if (!obj) {
+          skipped++;
+          errors.push({ memeId: row.id, error: `R2 object not found: ${cleanPath}` });
+          return;
+        }
+
+        size = obj.size;
+        mime = obj.httpMetadata?.contentType || "image/jpeg";
+
+        if (!hash) {
+          const buffer = await obj.arrayBuffer();
+          hash = await computeSha256(new Uint8Array(buffer));
+          writeStatements.push(
+            env.DB.prepare("UPDATE memes SET content_hash = ? WHERE id = ?").bind(hash, row.id)
+          );
+        }
+
+        if (!row.job_id) {
+          const jobId = `job-backfill-${crypto.randomUUID().slice(0, 12)}`;
+          const jobState = row.corpus_status === "draft" ? "queued" : "human_ready";
+          writeStatements.push(
+            env.DB.prepare(`
+              INSERT OR IGNORE INTO ingestion_jobs (
+                job_id, idempotency_key, batch_id, meme_id, original_filename, title,
+                content_hash, byte_size, mime_type, media_type, upload_state, state,
+                storage_path, source, sniffed_mime, checks_json, verified_at,
+                created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'image', 'uploaded', ?, ?, 'legacy_backfill', ?, ?, ?, ?, ?)
+            `).bind(
+              jobId,
+              `backfill-${row.id}`,
+              batchId,
+              row.id,
+              cleanPath.split("/").pop() || row.id,
+              row.title || "Legacy Meme",
+              hash,
+              size,
+              mime,
+              jobState,
+              cleanPath,
+              mime,
+              JSON.stringify(["legacy_backfill:pass"]),
+              row.uploaded_at || nowIso,
+              row.uploaded_at || nowIso,
+              nowIso
+            )
+          );
+        }
+
+        updated++;
+      } catch (err: unknown) {
         skipped++;
-        errors.push({ memeId: row.id, error: `R2 object not found: ${cleanPath}` });
-        continue;
+        errors.push({
+          memeId: row.id,
+          error: err instanceof Error ? err.message : String(err)
+        });
       }
+    }));
+  }
 
-      size = obj.size;
-      mime = obj.httpMetadata?.contentType || "image/jpeg";
-
-      if (!hash) {
-        const buffer = await obj.arrayBuffer();
-        hash = await computeSha256(new Uint8Array(buffer));
-        await env.DB.prepare("UPDATE memes SET content_hash = ? WHERE id = ?")
-          .bind(hash, row.id)
-          .run();
-      }
-
-      if (!row.job_id) {
-        const jobId = `job-backfill-${crypto.randomUUID().slice(0, 12)}`;
-        const jobState = row.corpus_status === "draft" ? "queued" : "human_ready";
-        await env.DB.prepare(`
-          INSERT OR IGNORE INTO ingestion_jobs (
-            job_id, idempotency_key, batch_id, meme_id, original_filename, title,
-            content_hash, byte_size, mime_type, media_type, upload_state, state,
-            storage_path, source, sniffed_mime, checks_json, verified_at,
-            created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'image', 'uploaded', ?, ?, 'legacy_backfill', ?, ?, ?, ?, ?)
-        `)
-          .bind(
-            jobId,
-            `backfill-${row.id}`,
-            batchId,
-            row.id,
-            cleanPath.split("/").pop() || row.id,
-            row.title || "Legacy Meme",
-            hash,
-            size,
-            mime,
-            jobState,
-            cleanPath,
-            mime,
-            JSON.stringify(["legacy_backfill:pass"]),
-            row.uploaded_at || nowIso,
-            row.uploaded_at || nowIso,
-            nowIso
-          )
-          .run();
-      }
-
-      updated++;
-    } catch (err: unknown) {
-      skipped++;
-      errors.push({
-        memeId: row.id,
-        error: err instanceof Error ? err.message : String(err)
-      });
-    }
+  for (let i = 0; i < writeStatements.length; i += 40) {
+    await env.DB.batch(writeStatements.slice(i, i + 40));
   }
 
   const remaining = await env.DB.prepare(`

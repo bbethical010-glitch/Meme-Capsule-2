@@ -831,8 +831,12 @@ export default function CurateApp() {
     };
     setUndoStack((prev) => [...prev.slice(-20), snapshot]);
 
-    // 2. Update current position in history stack
+    // 2. Snapshot current history entry and update optimistically
     const currIdx = historyIndexRef.current;
+    const prevHistoryEntry =
+      currIdx >= 0 && currIdx < historyStackRef.current.length
+        ? { ...historyStackRef.current[currIdx] }
+        : null;
     if (currIdx >= 0 && currIdx < historyStackRef.current.length) {
       historyStackRef.current[currIdx] = {
         meme: completedMeme,
@@ -846,7 +850,7 @@ export default function CurateApp() {
       };
     }
 
-    // 3. Reliable Real-Time Reviewed Count increment (never lost or overwritten!)
+    // 3. Optimistic real-time Reviewed Count increment with clean rollback if API rejects
     setStats((prev) => ({
       ...prev,
       reviewed: prev.reviewed + 1,
@@ -854,7 +858,7 @@ export default function CurateApp() {
       current_index: prev.current_index + 1
     }));
 
-    // 4. Non-blocking asynchronous approval API call
+    // 4. Non-blocking asynchronous approval API call with rollback on failure
     approveCuration({
       meme_id: currentMemeId,
       corpus_status: activeStatus,
@@ -868,8 +872,25 @@ export default function CurateApp() {
       adopted_from: source
     }).catch((err: unknown) => {
       console.error("Failed to approve curation decision:", err);
+      pendingApprovalIdsRef.current.delete(currentMemeId);
+      setStats((prev) => ({
+        ...prev,
+        reviewed: Math.max(0, prev.reviewed - 1),
+        remaining: prev.remaining + 1,
+        current_index: Math.max(0, prev.current_index - 1)
+      }));
+      setUndoStack((prev) => prev.filter((item) => item.meme.id !== currentMemeId));
+      if (prevHistoryEntry && currIdx >= 0 && currIdx < historyStackRef.current.length) {
+        historyStackRef.current[currIdx] = prevHistoryEntry;
+      }
+      if (!stateRef.current.currentMeme) {
+        setCurrentMeme(completedMeme);
+        applyMemeToForm(completedMeme);
+      } else if (!prefetchQueueRef.current.some((m) => m.id === currentMemeId)) {
+        prefetchQueueRef.current.unshift(completedMeme);
+      }
       const errMsg = err instanceof Error ? err.message : "Approval failed";
-      setToast({ message: `Save error: ${errMsg}`, type: "error" });
+      setToast({ message: `Vote rolled back — ${errMsg}`, type: "error" });
     });
 
     // 5. INSTANT 0ms advance to the next buffered meme
@@ -1041,17 +1062,27 @@ export default function CurateApp() {
     const meme = stateRef.current.currentMeme;
     if (!meme || nsfwLoading) return;
 
-    const nextValue = !meme.is_nsfw;
+    const prevIsNsfw = meme.is_nsfw;
+    const prevFlaggedBy = meme.nsfw_flagged_by;
+    const nextValue = !prevIsNsfw;
+
+    // Optimistic UI update before awaiting API
+    setCurrentMeme((current) =>
+      current && current.id === meme.id
+        ? { ...current, is_nsfw: nextValue, nsfw_flagged_by: nextValue ? "curator" : null }
+        : current
+    );
     setNsfwLoading(true);
     try {
       await setMemeNsfw(meme.id, nextValue);
-      setCurrentMeme((current) =>
-        current && current.id === meme.id
-          ? { ...current, is_nsfw: nextValue, nsfw_flagged_by: nextValue ? "curator" : null }
-          : current
-      );
       setToast({ message: nextValue ? "NSFW TAG ADDED" : "NSFW TAG REMOVED", type: "success" });
     } catch (err: unknown) {
+      // Roll back optimistic toggle on server rejection
+      setCurrentMeme((current) =>
+        current && current.id === meme.id
+          ? { ...current, is_nsfw: prevIsNsfw, nsfw_flagged_by: prevFlaggedBy }
+          : current
+      );
       setToast({
         message: err instanceof Error ? err.message : "Failed to update NSFW tag",
         type: "error"
@@ -2824,6 +2855,8 @@ export default function CurateApp() {
                       <img
                         src={item.image_url}
                         alt={item.title}
+                        loading="lazy"
+                        decoding="async"
                         style={{
                           width: "64px",
                           height: "64px",

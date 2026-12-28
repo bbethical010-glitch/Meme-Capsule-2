@@ -20,31 +20,26 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     const user = await requireAuth(request, env);
     const publicBase = (env.R2_PUBLIC_URL || "").replace(/\/+$/, "");
 
-    // Total active memes
-    const totalResult = await env.DB.prepare(
-      "SELECT COUNT(*) as cnt FROM memes WHERE is_active = 1 AND is_nsfw = 0"
-    ).first<{ cnt: number }>();
-    const total = totalResult?.cnt ?? 0;
+    const [totalBatch, decidedBatch, nextBatch] = await env.DB.batch([
+      env.DB.prepare("SELECT COUNT(*) as cnt FROM memes WHERE is_active = 1 AND is_nsfw = 0"),
+      env.DB.prepare("SELECT COUNT(*) as cnt FROM cat_decisions WHERE user_id = ?").bind(user.id),
+      env.DB.prepare(`
+        SELECT m.id, m.image_url, m.title, m.storage_path
+        FROM memes m
+        WHERE m.is_active = 1
+          AND m.is_nsfw = 0
+          AND m.id NOT IN (
+            SELECT meme_id FROM cat_decisions
+            WHERE user_id = ?
+          )
+        ORDER BY m.random_key
+        LIMIT 1
+      `).bind(user.id)
+    ]);
 
-    // How many decided by this user
-    const decidedResult = await env.DB.prepare(
-      "SELECT COUNT(*) as cnt FROM cat_decisions WHERE user_id = ?"
-    ).bind(user.id).first<{ cnt: number }>();
-    const position = (decidedResult?.cnt ?? 0) + 1;
-
-    // Next uncategorised meme
-    const nextMeme = await env.DB.prepare(`
-      SELECT m.id, m.image_url, m.title, m.storage_path
-      FROM memes m
-      WHERE m.is_active = 1
-        AND m.is_nsfw = 0
-        AND m.id NOT IN (
-          SELECT meme_id FROM cat_decisions
-          WHERE user_id = ?
-        )
-      ORDER BY m.random_key
-      LIMIT 1
-    `).bind(user.id).first<NextMemeRow>();
+    const total = (totalBatch.results?.[0] as { cnt?: number } | undefined)?.cnt ?? 0;
+    const position = ((decidedBatch.results?.[0] as { cnt?: number } | undefined)?.cnt ?? 0) + 1;
+    const nextMeme = nextBatch.results?.[0] as NextMemeRow | undefined;
 
     if (!nextMeme) {
       return json({ meme: null });

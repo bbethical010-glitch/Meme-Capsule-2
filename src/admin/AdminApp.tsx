@@ -317,6 +317,12 @@ export default function AdminApp() {
 
   const handleToggleNsfw = async (meme: AdminMeme) => {
     const nextNsfw = !Boolean((meme as any).is_nsfw);
+    const optimisticMeme = { ...meme, is_nsfw: nextNsfw ? 1 : 0 };
+    // Optimistic state update before awaiting server response
+    setCollection((prev) => prev.map((m) => (m.id === meme.id ? optimisticMeme : m)));
+    if (inspectedMeme?.id === meme.id) setInspectedMeme(optimisticMeme);
+    setNotice(`Meme ${meme.id} marked as ${nextNsfw ? "NSFW" : "SAFE"}.`);
+
     try {
       const res = await fetch("/api/curate/nsfw", {
         method: "POST",
@@ -328,12 +334,11 @@ export default function AdminApp() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Failed to update NSFW flag.");
-      const updatedMeme = { ...meme, is_nsfw: nextNsfw ? 1 : 0 };
-      setCollection((prev) => prev.map((m) => (m.id === meme.id ? updatedMeme : m)));
-      if (inspectedMeme?.id === meme.id) setInspectedMeme(updatedMeme);
-      setNotice(`Meme ${meme.id} marked as ${nextNsfw ? "NSFW" : "SAFE"}.`);
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Error toggling NSFW flag.");
+      // Roll back optimistic state on rejection
+      setCollection((prev) => prev.map((m) => (m.id === meme.id ? meme : m)));
+      if (inspectedMeme?.id === meme.id) setInspectedMeme(meme);
+      setNotice(`Error toggling NSFW (reverted): ${err instanceof Error ? err.message : "Request failed."}`);
     }
   };
 
@@ -368,7 +373,19 @@ export default function AdminApp() {
   };
 
   const handleSaveCuration = async (meme: AdminMeme) => {
+    const optimisticMeme = {
+      ...meme,
+      curation_status: curationAction,
+      topics: curationTopics,
+      tone: curationTone,
+      humour_mechanisms: curationMechanisms,
+      duplicate_of: curationDuplicateOf,
+      curator_note: curatorNote
+    };
+    setCollection((prev) => prev.map((m) => (m.id === meme.id ? optimisticMeme : m)));
+    setInspectedMeme(optimisticMeme);
     setIsSavingCuration(true);
+
     try {
       const res = await fetch("/api/curate/save", {
         method: "POST",
@@ -391,14 +408,9 @@ export default function AdminApp() {
       const settled = Boolean(data.consensus?.settled);
       const outcome = data.consensus?.outcome;
       const updatedMeme = {
-        ...meme,
+        ...optimisticMeme,
         final_status: settled ? (outcome === "active" ? "keep" : outcome || curationAction) : meme.final_status,
-        curation_status: settled ? (outcome === "active" ? "keep" : outcome || curationAction) : meme.curation_status,
-        topics: curationTopics,
-        tone: curationTone,
-        humour_mechanisms: curationMechanisms,
-        duplicate_of: curationDuplicateOf,
-        curator_note: curatorNote
+        curation_status: settled ? (outcome === "active" ? "keep" : outcome || curationAction) : meme.curation_status
       };
       setCollection((prev) => prev.map((m) => (m.id === meme.id ? updatedMeme : m)));
       setInspectedMeme(updatedMeme);
@@ -409,7 +421,10 @@ export default function AdminApp() {
         setNotice(`Human judge vote recorded for ${meme.id} (${curationAction.toUpperCase()} — ${data.consensus?.split || "pending"} awaiting remaining judges).`);
       }
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Error saving curation decision.");
+      // Roll back optimistic state on rejection
+      setCollection((prev) => prev.map((m) => (m.id === meme.id ? meme : m)));
+      setInspectedMeme(meme);
+      setNotice(`Error saving curation (reverted): ${err instanceof Error ? err.message : "Request failed."}`);
     } finally {
       setIsSavingCuration(false);
     }
@@ -973,17 +988,22 @@ export default function AdminApp() {
         return;
       }
 
-      setIsSyncing(true);
-      setSyncActionName("Archiving meme...");
+      const prevMeme = collection.find((m) => m.id === id) || null;
+      if (prevMeme) {
+        setCollection((current) =>
+          current.map((meme) => (meme.id === id ? { ...meme, status: "archived", corpus_status: "archive" } : meme))
+        );
+      }
+      setNotice("Archiving meme in Cloudflare...");
       try {
         const archived = normalizeAdminMeme(await archiveBackendMeme(adminToken, id));
         setCollection((current) => current.map((meme) => (meme.id === id ? archived : meme)));
         setNotice("Meme archived in Cloudflare.");
       } catch (error) {
-        setNotice(error instanceof Error ? error.message : "Backend archive failed.");
-      } finally {
-        setIsSyncing(false);
-        setSyncActionName("");
+        if (prevMeme) {
+          setCollection((current) => current.map((meme) => (meme.id === id ? prevMeme : meme)));
+        }
+        setNotice(`Backend archive failed (reverted): ${error instanceof Error ? error.message : "Request failed."}`);
       }
       if (editingOriginalId === id) {
         resetForm();

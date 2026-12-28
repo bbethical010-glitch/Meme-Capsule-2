@@ -138,10 +138,40 @@ export const onRequestPost: PagesFunction<Env> = ({ request, env: bindings }) =>
       });
     }
 
-    // 2. If a durable job exists, record into ingestion_ai_evaluations
+    // 2 & 3. Batch ingestion_ai_evaluations + meme_curation writes together
+    const curId = `cur-${crypto.randomUUID().slice(0, 12)}`;
+    const mirrorCurationStmt = env.DB.prepare(`
+      INSERT INTO meme_curation (
+        id, meme_id, user_id, user_name, corpus_status, duplicate_of,
+        topics, tone, humour_mechanisms, curator_note, reviewed_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(meme_id, user_id) DO UPDATE SET
+        corpus_status = excluded.corpus_status,
+        duplicate_of = excluded.duplicate_of,
+        topics = excluded.topics,
+        tone = excluded.tone,
+        humour_mechanisms = excluded.humour_mechanisms,
+        curator_note = excluded.curator_note,
+        reviewed_at = excluded.reviewed_at,
+        updated_at = excluded.updated_at
+    `).bind(
+      curId,
+      actualMemeId,
+      userId,
+      userName,
+      decisionVal,
+      payload.duplicate_of || null,
+      topicsJson,
+      toneVal,
+      mechanismsJson,
+      reasoningVal,
+      now,
+      now
+    );
+
     if (targetJobId) {
       const evalId = `eval-${crypto.randomUUID()}`;
-      await env.DB.prepare(`
+      const evalStmt = env.DB.prepare(`
         INSERT INTO ingestion_ai_evaluations (
           id, job_id, meme_id, judge_key, provider_key, model, state,
           decision, topics, tone, humour_mechanisms, confidence, reasoning,
@@ -189,39 +219,11 @@ export const onRequestPost: PagesFunction<Env> = ({ request, env: bindings }) =>
         now,
         now,
         now
-      ).run();
+      );
+      await env.DB.batch([evalStmt, mirrorCurationStmt]);
+    } else {
+      await mirrorCurationStmt.run();
     }
-
-    // 3. Mirror the decision into meme_curation for multi-judge visibility
-    const curId = `cur-${crypto.randomUUID().slice(0, 12)}`;
-    await env.DB.prepare(`
-      INSERT INTO meme_curation (
-        id, meme_id, user_id, user_name, corpus_status, duplicate_of,
-        topics, tone, humour_mechanisms, curator_note, reviewed_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(meme_id, user_id) DO UPDATE SET
-        corpus_status = excluded.corpus_status,
-        duplicate_of = excluded.duplicate_of,
-        topics = excluded.topics,
-        tone = excluded.tone,
-        humour_mechanisms = excluded.humour_mechanisms,
-        curator_note = excluded.curator_note,
-        reviewed_at = excluded.reviewed_at,
-        updated_at = excluded.updated_at
-    `).bind(
-      curId,
-      actualMemeId,
-      userId,
-      userName,
-      decisionVal,
-      payload.duplicate_of || null,
-      topicsJson,
-      toneVal,
-      mechanismsJson,
-      reasoningVal,
-      now,
-      now
-    ).run();
 
     // 4. Promote verified draft meme to archive & update AI predictions even if job row was absent
     let allAiCompleted = false;
