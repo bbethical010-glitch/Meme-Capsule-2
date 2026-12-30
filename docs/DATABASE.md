@@ -1,5 +1,9 @@
 # Database and Storage Plan
 
+## Notification exceptions · migration 048 (local)
+
+[048_notification_exceptions.sql](../d1/migrations/048_notification_exceptions.sql) adds `notification_exceptions` with an ID, kind, optional schedule reference, inclusive ISO start/end dates, local time and JSON payload. Partial unique indexes enforce one special event per date, one pause per schedule and one edit or skip per occurrence. A through-day index supports calendar lookup. The capacity trigger protects the special send from routine manual reservations. Existing rows, activation flags, dispatch snapshots and rotation tables are unchanged. See [deployment order](NOTIFICATION_CONTROL_ROOM.md#release-sequence).
+
 ## Backup, Restore & Bad-Deploy Rollback Runbook
 
 ### D1 Backup & Verified Restore

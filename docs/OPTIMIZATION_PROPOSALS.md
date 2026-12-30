@@ -230,3 +230,7 @@ Use the existing summary query for backlog ages. Aggregate the fixed outcome eve
 ### Destructive report review — 2026-12-21
 
 Keep the versioned R2 read on explicit destructive review only. Measure review counts, cancellation rate, bytes streamed and blocked jobs before considering additional caching. Keep fresh storage keys and verify the stored URL and version on every retry. Review orphaned uploads separately before any cleanup.
+
+### Notification calendar · 2026-12-30
+
+[Resource audit](CLOUDFLARE_RESOURCE_AUDIT.md) covers request-scoped rotation projections and indexed exception lookups. Measure queue requests at actual schedule counts before considering batching. Keep eligibility, revision and stop checks intact. No cron change, data retirement or cross-request caching is proposed.
