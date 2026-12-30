@@ -92,7 +92,7 @@ type BoardProps = {
   create: () => void;
   select: (s: Schedule, panel: string, slot?: Slot) => void;
   collection: (id: string) => void;
-  write: Write;
+  scheduleControl: (s: Schedule) => React.ReactNode;
   event: (e?: Assignment) => void;
   events: () => void;
 };
@@ -106,7 +106,7 @@ export function Board({
   label,
   select,
   collection,
-  write,
+  scheduleControl,
   event,
   events,
 }: BoardProps) {
@@ -128,18 +128,11 @@ export function Board({
       <div className="grid">
         {plans.map((s) => {
           const pause = rows.find((r) => r.kind === "pause" && r.schedule_id === s.id);
-          const on = !!s.is_enabled && !(pause && pause.from_day <= today);
           const q = queues[s.id],
             n = q?.slots.find((x) => x.edit?.kind !== "skip");
           const night = s.time_local >= "15:00",
             [hour, period] = clock(s.time_local).split(" ");
           const days = s.days_of_week.split(",");
-          const toggle = () =>
-            !s.is_enabled
-              ? write("schedule", { id: s.id, schedule: { ...s, is_enabled: 1 } })
-              : pause && pause.from_day <= today
-                ? write("removeException", { id: pause.id })
-                : select(s, "Pause automation");
           return (
             <article key={s.id} className={"box schedule " + (night ? "night" : "day")}>
               <div className="art">
@@ -160,12 +153,9 @@ export function Board({
                 {pause && (
                   <div className="between">
                     <small className="warn">
-                      Pause · {date(pause.from_day)}
+                      {pause.from_day > today ? "Scheduled pause" : "Paused"} · {date(pause.from_day)}
                       {pause.through_day !== pause.from_day && " through " + date(pause.through_day)}
                     </small>
-                    <button className="link" onClick={() => write("removeException", { id: pause.id })}>
-                      Clear pause
-                    </button>
                   </div>
                 )}
                 <div className="between">
@@ -215,10 +205,7 @@ export function Board({
                 </div>
               </div>
               <div className="between foot">
-                <button role="switch" aria-checked={on} className="toggle" onClick={toggle}>
-                  <span className="switch" />
-                  {on ? "Active" : s.is_enabled ? "Paused" : "Disabled"}
-                </button>
+                {scheduleControl(s)}
                 <div className="row">
                   {!!s.is_enabled && (
                     <button className="link upcoming" disabled={!q} onClick={() => select(s, "Upcoming")}>

@@ -2,6 +2,8 @@ import React, { useState, useRef, useEffect, useCallback } from "react";
 import {
   Send,
   Workflow,
+  Pause as PauseIcon,
+  Play,
   CalendarDays,
   FolderOpen,
   Sparkles,
@@ -583,27 +585,43 @@ export default function NotificationRoom({ adminToken }: { adminToken: string })
     setHo(0);
     setTab("History");
   };
+  const scheduleControl = (s: Schedule) => {
+    const pause = exceptions.find(e => e.kind === "pause" && e.schedule_id === s.id);
+    const resume = !s.is_enabled || !!pause;
+    return (
+      <button
+        className={resume ? "resume compact" : "compact"}
+        disabled={busy || !state.migrated}
+        onClick={() => {
+          if (!s.is_enabled) return mutate("schedule", { id: s.id, schedule: { ...s, is_enabled: 1 } });
+          if (pause) return mutate("removeException", { id: pause.id });
+          setPlan(s);
+          open("Pause automation");
+        }}
+      >
+        {resume ? <Play /> : <PauseIcon />}
+        {resume ? "Resume" : "Pause"}
+      </button>
+    );
+  };
+  const globalControl = (
+    <button
+      className={muted && !state.stopped ? "resume compact" : "compact"}
+      disabled={!state.migrated || busy}
+      onClick={() => {
+        if (!muted) return mutate("pause");
+        if (confirm(state.stopped
+          ? "Clear the emergency stop? Manual sends will be available. Automation stays paused."
+          : "Resume all enabled automations? Individual pauses and disabled schedules will stay in place."
+        )) mutate(state.stopped ? "unlock" : "resume", { confirm: true });
+      }}
+    >
+      {state.stopped ? "Clear emergency stop" : muted ? <><Play />Resume all</> : <><PauseIcon />Pause all</>}
+    </button>
+  );
   const controls = (
     <div className="nc-actions">
-      {!state.stopped && !state.paused ? (
-        <button onClick={() => mutate("pause")}>Pause automation</button>
-      ) : (
-        <button
-          disabled={!state.migrated || busy}
-          onClick={() => {
-            if (
-              confirm(
-                state.stopped
-                  ? "Clear the emergency stop? Manual sends will be available. Automation stays paused."
-                  : "Resume all enabled schedules?",
-              )
-            )
-              mutate(state.stopped ? "unlock" : "resume", { confirm: true });
-          }}
-        >
-          {state.stopped ? "Clear stop" : "Resume automation"}
-        </button>
-      )}
+      {globalControl}
       <button className="nc-stop" onClick={emergency}>
         <OctagonX />
         Emergency stop
@@ -697,6 +715,7 @@ export default function NotificationRoom({ adminToken }: { adminToken: string })
           <span>Manual broadcast · IST</span>
         )}
         <div className="row">
+          {!muted && globalControl}
           <button
             className="tool"
             aria-label="Refresh"
@@ -723,7 +742,7 @@ export default function NotificationRoom({ adminToken }: { adminToken: string })
               ? "Emergency stop active · all sends blocked"
               : "Automation paused · schedules are previews only"}
           </b>
-          <button onClick={() => open("Settings")}>Settings</button>
+          {globalControl}
         </div>
       )}
       {!calendarReady && (
@@ -823,7 +842,7 @@ export default function NotificationRoom({ adminToken }: { adminToken: string })
               open(name);
             }}
             collection={(id) => enterGroup(id)}
-            write={mutate}
+            scheduleControl={scheduleControl}
             event={showEvent}
             events={() => setTab("Special dates")}
           />
@@ -1269,7 +1288,7 @@ export default function NotificationRoom({ adminToken }: { adminToken: string })
               >
                 View rotation
               </button>
-              {!!plan.is_enabled && <button onClick={() => open("Pause automation")}>Pause automation</button>}
+              {scheduleControl(plan)}
               <button
                 className="danger"
                 onClick={() => {
