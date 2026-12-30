@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="scene" viewBox="0 0 228 152" aria-hidden="true" fill="none" stroke="#101010" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+<defs><path id="startrue" d="M0-14Q2-2 12 0Q2 2 0 14Q-2 2-12 0Q-2-2 0-14Z" stroke-width="2.8"/></defs>
+<g transform="rotate(12 114 76)"><path fill="#141115" d="M130 15A60 60 0 1 0 180 100Q101 115 130 15Z" transform="translate(4 5)"/>
+<path fill="#fff8e7" d="M130 15C71 7 43 64 65 104C93 154 163 138 180 95C130 114 99 61 130 15Z"/>
+<path stroke="#d8b5f5" stroke-width="8" d="M71 93Q85 135 135 124"/>
+<path d="M70 66q6 9 14 1m12-3q7 10 15-1M87 82q6 7 13-1"/>
+<path stroke="#ff807a" d="M69 77l-2 4m8-4-2 4m33-5-2 4m8-4-2 4" stroke-width="3"/>
+</g><g fill="#f4c300"><use href="#startrue" transform="translate(43 32) scale(1.1)"/><use href="#startrue" transform="translate(188 62) scale(1.3)"/><use href="#startrue" transform="translate(48 123) scale(.8)"/></g>
+<path stroke="#fff" d="M138 55h12l-12 14h12m8-42h17l-17 19h17" stroke-width="4.4"/><circle cx="29" cy="78" r="3" fill="#fff" stroke="none"/><circle cx="192" cy="120" r="3" fill="#fff" stroke="none"/></svg>

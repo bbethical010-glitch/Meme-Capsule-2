@@ -222,3 +222,102 @@ it("deletes unreferenced collections safely and blocks deleting collections with
  await post({action:"schedule",schedule:{...plan,collection_id:schedColId,is_enabled:0}});
  await post({action:"deleteGroup",id:schedColId,confirm:true},409);
 });
+
+function installCalendar(){
+ sql.exec(fs.readFileSync("d1/migrations/048_notification_exceptions.sql","utf8"));
+}
+const custom={title:"One time",body:"Only this send"};
+const goTo=(d:string,t="11:00")=>vi.setSystemTime(at(d,t)+30000);
+it("keeps 043 usable and refuses calendar writes until 048 is installed",async()=>{
+ const id=await setup();
+ expect((await read()).calendarReady).toBe(false);
+ await post({action:"exception",kind:"skip",from_day:"2026-12-04",schedule_id:id},503);
+ installCalendar();
+ expect((await read()).calendarReady).toBe(true);
+ expect((await read()).plans[0].id).toBe(id);
+});
+it("isolates overrides by occurrence and schedule, preserves shared copy, and restores projections",async()=>{
+ installCalendar();
+ const id=await setup();
+ const other=(await post({action:"schedule",schedule:{...plan,time_local:"16:30"}})).id;
+ const queue=async(id:string)=>(await read("?view=queue&id="+id)).slots;
+ const original=await queue(id);
+ expect(original.length).toBe(7);
+ expect(original[0].copy.title).not.toBe(original[1].copy.title);
+ const p={action:"exception",schedule_id:id,from_day:"2026-12-04",kind:"replace",copy:custom};
+ const saved=await post(p);
+ expect((await queue(id))[0].copy.title).toBe(custom.title);
+ expect((await queue(other))[0].copy.title).not.toBe(custom.title);
+ await post({...p,id:saved.id,schedule_id:other},400);
+ await post({action:"removeException",id:saved.id});
+ expect(await queue(id)).toEqual(original);
+ await post(p);
+ await create("Gamma");
+ goTo("2026-12-04");await runNotifications(env);await runNotifications(env);
+ expect(send).toHaveBeenCalledTimes(1);
+ expect(send.mock.calls[0][2].title).toBe(custom.title);
+ expect(get("select count(*) n from notification_usage").n).toBe(0);
+ goTo("2026-12-04","16:30");await runNotifications(env);
+ expect(send.mock.calls[1][2].title).not.toBe(custom.title);
+ goTo("2026-12-05");await runNotifications(env);
+ expect(send.mock.calls[2][2].title).not.toBe(custom.title);
+ expect(get("select count(*) n from notification_messages where title='One time'").n).toBe(0);
+});
+it("pauses inclusively, resumes without changing rotation and supports one skip",async()=>{
+ installCalendar();const id=await setup();
+ const pause={action:"exception",kind:"pause",schedule_id:id,from_day:"2026-12-04",through_day:"2026-12-13"};
+ await post(pause);
+ expect((await read()).plans[0].next).toBe(at("2026-12-14","11:00"));
+ for(const d of ["2026-12-04","2026-12-13"]){goTo(d);await runNotifications(env)}
+ expect(send).not.toHaveBeenCalled();
+ goTo("2026-12-14");await runNotifications(env);
+ expect(send).toHaveBeenCalledTimes(1);
+ await post({...pause,once:true,from_day:"2026-12-15",through_day:"2026-12-15"});
+ goTo("2026-12-15");await runNotifications(env);
+ expect(send).toHaveBeenCalledTimes(1);
+ goTo("2026-12-16");await runNotifications(env);
+ expect(send).toHaveBeenCalledTimes(2);
+ expect(get("select count(*) n from notification_usage").n).toBe(2);
+});
+it.each([true,false])("replaces a complete day even if the event fails (success=%s)",async success=>{
+ installCalendar();const id=await setup();
+ await post({action:"schedule",schedule:{...plan,time_local:"16:30"}});
+ sql.exec("INSERT INTO notification_tokens(token,is_active) VALUES ('demo',1)");
+ const e={action:"exception",kind:"special",from_day:"2026-12-04",name:"Exclusive",time_local:"11:00",copy:custom};
+ const saved=await post(e);await post(e,409);
+ await post({...e,from_day:"2026-12-03"},400);
+ expect((await read()).plans.find((p:any)=>p.id===id).next).toBe(at("2026-12-05","11:00"));
+ send.mockResolvedValueOnce(success?{success:true}:{success:false,error:"FCM error"});
+ goTo("2026-12-04");await post({action:"removeException",id:saved.id},409);
+ await runNotifications(env);await runNotifications(env);
+ goTo("2026-12-04","16:30");await runNotifications(env);
+ expect(send).toHaveBeenCalledTimes(1);
+ expect(send.mock.calls[0][2].title).toBe(custom.title);
+ expect((await read("?view=history&kind=special")).rows[0].status).toBe(success?"accepted":"failed");
+ expect((await read("?view=history&status=skipped")).rows).toHaveLength(2);
+ expect(get("select count(*) n from notification_usage").n).toBe(0);
+ goTo("2026-12-05");await runNotifications(env);
+ expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("uses a pinned library entry once in its own rotation and preserves collection-level usage",async()=>{
+ installCalendar();const id=await setup();
+ const m=(await read("?view=library&group=morning")).rows[0];
+ await post({action:"exception",kind:"replace",schedule_id:id,from_day:"2026-12-04",message_id:m.id,collection_id:"morning"});
+ await post({action:"bulk",ids:[m.id],mode:"disable"},409);
+ goTo("2026-12-04");await runNotifications(env);
+ expect(send.mock.calls[0][2].title).toBe(m.title);
+ expect((await read("?view=library&group=morning&filter=used&schedule_id="+id)).rows.map((r:any)=>r.id)).toEqual([m.id]);
+ expect((await read("?view=history&collection_id=morning&from=2026-12-04&until=2026-12-04")).rows[0].message_id).toBe(m.id);
+ goTo("2026-12-05");await runNotifications(env);
+ expect(send.mock.calls[1][2].title).not.toBe(m.title);
+});
+it("protects event capacity from routine manual sends without blocking authorized announcements",async()=>{
+ installCalendar();await setup();
+ await post({action:"exception",kind:"special",from_day:"2026-12-04",name:"Holiday",time_local:"12:00",copy:custom});
+ goTo("2026-12-04","09:00");
+ await post(manual("first"));
+ await post(manual("second",1),409);
+ await post({...manual("urgent",1),kind:"announcement"},200,"test","approval");
+ expect(send).toHaveBeenCalledTimes(2);
+});

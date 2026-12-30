@@ -28,7 +28,7 @@ export function copyError(row: Copy) {
   }
   return "";
 }
-const validDate = (s: string) => /^\d{4}-\d\d-\d\d$/.test(s) && Number.isFinite(at(s,"12:00")) && dayOf(at(s,"12:00")) === s;
+export const validDate = (s: string) => /^\d{4}-\d\d-\d\d$/.test(s) && Number.isFinite(at(s,"12:00")) && dayOf(at(s,"12:00")) === s;
 export function applies(s: Schedule, day: string) {
   return (!s.starts || day >= s.starts) && (!s.ends || day <= s.ends)
     && String(s.days_of_week || "").split(",").includes(String(new Date(day).getUTCDay()));

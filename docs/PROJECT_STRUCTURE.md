@@ -2133,3 +2133,7 @@ Admin clicks "Sync R2 Files to D1"
 | `npm.cmd run build` | Build production bundle to `dist/` |
 | `npm.cmd run preview` | Preview production build locally |
 | `npx wrangler pages dev dist` | Run with D1 + R2 bindings locally |
+
+### Notification calendar · 30 December 2026
+
+`src/admin/NotificationRoom.tsx` mounts the two modes. `src/admin/notifications/` holds the calendar components, dashboard CSS and schedule artwork. `src/lib/notificationCalendar.ts` contains the shared date logic. `functions/_shared/notificationCalendar.ts` checks the schema and manages forecasts and exceptions for the control endpoint and dispatch Worker. See [migration 048](DATABASE.md) and `tests/notificationControl.test.ts`.

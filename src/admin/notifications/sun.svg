@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="scene" viewBox="0 0 228 152" aria-hidden="true" fill="none" stroke="#101010" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+<defs><path id="starfalse" d="M0-14Q2-2 12 0Q2 2 0 14Q-2 2-12 0Q-2-2 0-14Z" stroke-width="2.8"/></defs>
+
+<g transform="rotate(-10 114 76)">
+<path fill="#111" transform="translate(3 5)" d="M114 7L127 29 150 16 151 41 178 39 164 64 185 76 163 88 174 114 150 111 148 138 126 124 113 145 101 124 77 136 77 111 51 112 64 88 43 76 64 62 52 39 78 41 78 16 102 29Z"/>
+<path fill="#fff7dc" d="M114 7L127 29 150 16 151 41 178 39 164 64 185 76 163 88 174 114 150 111 148 138 126 124 113 145 101 124 77 136 77 111 51 112 64 88 43 76 64 62 52 39 78 41 78 16 102 29Z"/>
+<circle cx="114" cy="76" r="46" fill="#ffcf25"/>
+<path d="M68 59H160M111 64q3-4 7 0"/><path fill="#101010" d="M74 59h36q0 23-18 23T74 59m44 0h36q0 23-18 23t-18-23Z"/>
+<path stroke="#fff" stroke-width="3" d="M88 64l-7 8m15-8-10 12m44-12-6 7m14-7-9 11"/>
+<path fill="#fff" d="M92 91Q113 100 136 90Q115 123 92 91Z" stroke-width="3"/>
+</g><g fill="#fff"><use href="#starfalse" transform="translate(32 41)"/><use href="#starfalse" transform="translate(192 115) scale(.9)"/></g>
+<path d="M42 108l-12 9m17-2-5 11m144-87 13-8m-17 0 5-13" stroke-width="3"/></svg>

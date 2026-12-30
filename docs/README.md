@@ -78,7 +78,7 @@ Meme Capsule operates across three decoupled codebases:
   - Meme Vault and Add Memes workspace with local/backend collection editing and CSV/Excel-style JSON exports.
   - Durable bulk image intake with drag/drop review, stable content IDs, duplicate warnings, server-side image validation, bounded uploads, resumable D1 progress, and retry-only-failed processing.
   - Human Curation, AI Judge Workflow, and Reports / Moderation links to their existing protected workbenches.
-  - Push Notifications control room with FCM composer, live Android preview, device stats, target selection, confirmation, and dispatch logs.
+  - [Push Notifications](NOTIFICATION_CONTROL_ROOM.md) with manual broadcasts, automation, collection imports, calendar exceptions and dispatch history. The calendar requires migration 048 and the updated Worker.
   - Scheduled Drops panel with reusable message templates and recurring timezone-aware delivery schedules.
   - Permanent JSON/CSV/TXT content-library upload with random message selection, file-level delete controls, and in-use schedule protection. Catalog TXT files may use section headings, numbered entries, and two lines per entry.
 - App event dashboards and aggregation are retired in this candidate. The category-review console and privacy operations remain available.

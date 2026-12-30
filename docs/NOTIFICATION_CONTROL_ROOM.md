@@ -1,5 +1,23 @@
 # Notification Control Room
 
+## Admin redesign · 30 December 2026 · local, pending deployment
+
+**Admin → Push Notifications** opens Schedules. Send now has a separate unscheduled editor, app destination, topic targeting, test device and final confirmation. Important announcements retain their additional authorization. Settings contains global pause, resumption, activation and recent admin actions. Emergency stop remains accessible from the header.
+
+- **Schedules** shows a seven-occurrence forecast for each enabled automation. It uses a private, in-memory projection of the existing rotation, including expiry, fallback and repeat rules. Unedited forecasts may change after appends, failures or eligibility changes. The pencil saves a replacement for just that schedule, calendar date and IST time. A custom replacement leaves library usage alone. Selecting a library message records usage for that schedule on acceptance or uncertainty. Skip and restore are available under View upcoming, including a date picker for later occurrences. A change to a shared collection message requires removing or replacing affected assignments first.
+- **Pause** supports indefinite disable, one upcoming send, or an inclusive date range. Temporary pauses expire automatically. The schedule menu’s Delete action archives the schedule without removing its records or collection. New schedules start disabled unless Enabled is selected.
+- **Collections** accepts individual additions, file upload and paste using the existing JSON, CSV and text formats. Import preview identifies duplicates and invalid rows. Existing backup and revision checks remain in place. Open a collection for projections, explicit assignments, usage by schedule, bulk actions or export.
+- **Special dates** sends one selected message or custom snapshot to all registered devices. Pick a future date. The event locks at midnight IST. Every regular automation is suppressed for that date, including when delivery of the event fails. A special date takes priority over individual replacements and pauses. Global stop, global pause, quiet hours and the two-routine-send limit still apply. One routine slot is protected until the special dispatch is recorded. No recurring schedule needs reenabling the next morning.
+- **History** lists dispatch snapshots and skipped occurrences, with filters for date range, type, status, schedule, collection and search. Provider acceptance does not prove device display. Older records can lack collection identifiers.
+
+### Release sequence
+
+1. Confirm the correct D1 account and backup, check 043 and the prior reconciliation state. Do not re-run reconciliation or reset rotation for an already migrated installation. The remote schema check failed with Cloudflare 7403 in this workspace.
+2. Apply [048](../d1/migrations/048_notification_exceptions.sql) once after 043. Inspect `PRAGMA table_info(notification_exceptions)` and verify the three unique indexes and `nc_special_capacity` trigger. A missing table leaves 043 operations available with calendar writes disabled. An incomplete table blocks calendar reads.
+3. Deploy the standalone notification Worker **before** the Pages UI/API. An old Worker will ignore exceptions. Check schedule inventory, stop state, calendar controls and a designated test device in staging before enabling any live changes. Retain the existing five-minute trigger. Never run two schedulers. For rollback, pause and verify no outstanding exceptions depend on the new Worker before switching versions. Leave existing data and the additive migration intact.
+
+The following earlier notes describe historical implementation phases.
+
 ## Phase 0 · 22 December 2026
 
 The target main branch merged the audited feature at 9f9e8b1. Its tree matches 6b42b51. The separately configured origin points to another repository. This is a local implementation. Live D1 metadata access returned Cloudflare 7403. No production changes, real FCM requests or live schedule edits are authorized.

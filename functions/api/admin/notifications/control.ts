@@ -1,9 +1,11 @@
+import {calendar,changeCalendar,project} from "../../../_shared/notificationCalendar";
+import {nextSlots} from "../../../../src/lib/notificationCalendar";
 import { json, requireAdmin, type Env } from "../../../_shared/d1r2";
 import type { PagesFunction } from "../../../_shared/pages";
 import { activationCheck, audit, check, groups, list, mutation, RoomError, schedules, selection, settings, validateSchedule } from "../../../_shared/notificationStore";
 import { countToday, deliver, reserve } from "../../../_shared/notificationDispatch";
 import { reconcileLegacyNotifications } from "../../../_shared/notificationMigration";
-import { type Copy, type Schedule, at, capacity, copyError, dayOf, local, maxRows, nextRun, quiet } from "../../../../src/lib/notificationRules";
+import { type Copy, type Schedule, applies, at, capacity, copyError, dayOf, local, maxRows, nextRun, quiet } from "../../../../src/lib/notificationRules";
 
 function handle(error:unknown) {
   if(error instanceof RoomError) return json({error:error.message},{status:error.status});
@@ -27,10 +29,15 @@ async function library(db:D1Database,q:URLSearchParams) {
   if(q.get("group"))where("m.collection_id=?",q.get("group")!);
   if(q.get("search"))where("instr(lower(m.title||' '||m.body),lower(?))>0",q.get("search")!.slice(0,120));
   const filter=q.get("filter");
-  const usage="(SELECT count(*) FROM notification_dispatches d WHERE d.message_id=m.id AND d.accepted>0 AND d.kind<>'test')";
+  const schedule=q.get("schedule_id");
+  const usage="(SELECT count(*) FROM notification_dispatches d WHERE d.message_id=m.id AND d.accepted>0 AND d.kind<>'test'"+(schedule?" AND d.schedule_id=?":"")+")";
   const filters:Record<string,string>={active:"m.archived=0 AND m.is_active=1",disabled:"m.archived=0 AND m.is_active=0",archived:"m.archived=1",
     used:usage+">0",unused:usage+"=0"};
   if(filter && Object.hasOwn(filters,filter))clauses.push(filters[filter]);
+  if(schedule){
+    if(filter==="used"||filter==="unused")values.push(schedule);
+    values.unshift(schedule);
+  }
   const offset=Math.max(0,Number.parseInt(q.get("offset")||"0",10)||0);
   const sort=q.get("sort")==="usage"?"uses DESC,":"";
   const rows=await list(db.prepare(`SELECT m.*, ${usage} uses FROM notification_messages m WHERE ${clauses.join(" AND ")}
@@ -39,9 +46,15 @@ async function library(db:D1Database,q:URLSearchParams) {
 }
 async function history(db:D1Database,q:URLSearchParams) {
   const conditions=["1=1"], values:(string|number)[]=[];
-  for(const field of ["day","status","schedule_id","message_id"]) if(q.get(field)){
+  for(const field of ["day","status","schedule_id","message_id","collection_id"]) if(q.get(field)){
     conditions.push(field+"=?"); values.push(q.get(field)!.slice(0,150));
   }
+  const kind=q.get("kind");
+  if(kind==="special")conditions.push("id LIKE 'special:%'");
+  else if(kind==="scheduled")conditions.push("kind='scheduled' AND id NOT LIKE 'special:%'");
+  else if(kind){conditions.push("kind=?");values.push(kind)}
+  if(q.get("from")){conditions.push("day>=?");values.push(q.get("from")!)}
+  if(q.get("until")){conditions.push("day<=?");values.push(q.get("until")!)}
   if(q.get("search")){conditions.push("instr(lower(title||' '||body||' '||id),lower(?))>0");values.push(q.get("search")!.slice(0,120));}
   const offset=Math.max(0,parseInt(q.get("offset")||"0",10)||0);
   const rows=await list(db.prepare("SELECT * FROM notification_dispatches WHERE "+conditions.join(" AND ")+" ORDER BY scheduled_at DESC,id LIMIT 26 OFFSET ?").bind(...values,offset));
@@ -61,10 +74,11 @@ async function overview(env:Env){
     list(db.prepare("SELECT * FROM notification_dispatches WHERE day=? ORDER BY scheduled_at DESC LIMIT 50").bind(day)),
     countToday(db,day),list(db.prepare("SELECT * FROM notification_audit ORDER BY id DESC LIMIT 15"))
   ]);
-  const next=plans.map(s=>({...s,next:nextRun(s,now)}));
+  const {ready,rows}=await calendar(db,day);
+  const next=plans.map(s=>({...s,next:nextSlots(rows,s,now,1)[0]?.when??null}));
   const first=next.filter(s=>s.is_enabled && s.next).sort((a,b)=>a.next!-b.next!)[0];
   const preview=first && state.migrated?await selection(db,first,first.next!):null;
-  return {state,plans:next,collections,latest,today,count,log,now,preview,first:first?.id,
+  return {calendarReady:ready,exceptions:rows,state,plans:next,collections,latest,today,count,log,now,preview,first:first?.id,
     testReady:!!env.NOTIFICATION_TEST_TOKEN,announcementReady:!!env.NOTIFICATION_ANNOUNCEMENT_TOKEN};
 }
 export const onRequestGet:PagesFunction<Env>=async({request,env})=>{
@@ -74,6 +88,12 @@ export const onRequestGet:PagesFunction<Env>=async({request,env})=>{
     switch(q.get("view")){
       case "history":return json(await history(db,q));
       case "library":return json(await library(db,q));
+      case "queue":{
+        const now=Date.now(),state=await settings(db);
+        const s=(await schedules(db)).find(x=>x.id===q.get("id"));check(s,"Schedule missing.",404);
+        const {rows}=await calendar(db,dayOf(now));
+        return json(await project(db,s,rows,state.revision,now));
+      }
       case "preview":{
         const s=(await schedules(db)).find(x=>x.id===q.get("id"));check(s,"Schedule missing.",404);
         return json(await selection(db,s,nextRun(s,Date.now()) || Date.now()));
@@ -98,10 +118,12 @@ async function send(env:Env,p:Record<string,any>,request:Request){
   const audience=kind==="test"?"test":p.audience;
   check(audience==="all" || (audience==="test" && kind==="test") || (audience==="topic" && typeof p.topic==="string" && /^[\w.%-]{1,128}$/.test(p.topic)),"Invalid audience.");
   const topic=audience==="topic"?p.topic:null;
+  let collectionId:string|null=null;
   if(p.message_id){
     const item=await db.prepare(`SELECT m.*,c.manual FROM notification_messages m JOIN notification_collections c ON c.id=m.collection_id
-       WHERE m.id=? AND m.archived=0 AND c.archived=0 AND m.is_active=1`).bind(text(p.message_id)).first<Copy & {manual:number}>();
+       WHERE m.id=? AND m.archived=0 AND c.archived=0 AND m.is_active=1`).bind(text(p.message_id)).first<Copy & {manual:number;collection_id:string}>();
     check(item && JSON.stringify(clean(item))===JSON.stringify(copy),"Saved copy changed or is unavailable.",409);
+    collectionId=item.collection_id;
   }
   const existing=await db.prepare("SELECT * FROM notification_dispatches WHERE id=?").bind(id).first<any>();
   if(existing){
@@ -109,7 +131,7 @@ async function send(env:Env,p:Record<string,any>,request:Request){
     return existing;
   }
   check(p.count===await countToday(db,dayOf(now)) && p.day===dayOf(now),"Daily count changed. Review before sending.",409);
-  const created=await reserve(db,{...copy,id,kind,audience,topic,scheduled_at:now,message_id:p.message_id||null},state.revision);
+  const created=await reserve(db,{...copy,id,kind,audience,topic,scheduled_at:now,collection_id:collectionId,message_id:p.message_id||null},state.revision);
   if(created) await deliver(env,id);
   const saved=await db.prepare("SELECT * FROM notification_dispatches WHERE id=?").bind(id).first();
   check(saved,"Settings changed, review the send again.",409);
@@ -150,6 +172,14 @@ async function write(env:Env,p:Record<string,any>,request:Request){
   const available=await groups(db);
   const validGroup=(id:string)=>check(available.some(g=>g.id===id),"Choose an active collection.");
   const plans=await schedules(db);
+  if(op==="exception"||op==="removeException")return changeCalendar(db,p,plans,rev);
+  if((op==="save"&&p.id)||(op==="bulk"&&["archive","move","disable"].includes(p.mode))){
+    const targets=op==="save"?[p.id]:p.ids;
+    check(Array.isArray(targets),"Select messages.");
+    const {rows}=await calendar(db,dayOf(Date.now()));
+    check(!rows.some(e=>e.payload.message_id&&targets.includes(e.payload.message_id)&&at(e.from_day,e.time_local)+1800000>Date.now()
+      &&(!e.schedule_id||plans.some(s=>s.id===e.schedule_id))),"A message is assigned to an upcoming send. Replace or restore that assignment first.",409);
+  }
   const writes:D1PreparedStatement[]=[];
   const id=p.id?text(p.id):crypto.randomUUID();
   if(op==="group"){
@@ -182,6 +212,12 @@ async function write(env:Env,p:Record<string,any>,request:Request){
     const s={...r,id};
     check(p.id?plans.some(row=>row.id===id):plans.length<32,"Schedule missing or limit of 32 reached.");
     await validateSchedule(db,s,plans);
+    const prev=plans.find(a=>a.id===id);
+    if(prev&&(prev.time_local!==s.time_local||prev.collection_id!==s.collection_id||prev.target!==s.target||prev.topic!==s.topic||prev.days_of_week!==s.days_of_week||prev.starts!==s.starts||prev.ends!==s.ends)){
+      const {rows}=await calendar(db,dayOf(Date.now()));
+      check(!rows.some(e=>e.schedule_id===id&&e.kind!=="pause"&&at(e.from_day,e.time_local)>Date.now()&&
+        (prev.time_local!==s.time_local||prev.collection_id!==s.collection_id||prev.target!==s.target||prev.topic!==s.topic||!applies(s,e.from_day))),"Restore affected one-time edits before changing this schedule.",409);
+    }
     const args=[s.name.trim(),s.collection_id,s.fallback_collection||null,s.fallback_message||null,s.time_local,s.timezone,
       s.days_of_week,s.target,s.target==="topic"?s.topic:null,s.starts||null,s.ends||null,s.is_enabled,s.repeats,id];
     writes.push(p.id?db.prepare(`UPDATE notification_schedules SET name=?,collection_id=?,fallback_collection=?,fallback_message=?,time_local=?,timezone=?,

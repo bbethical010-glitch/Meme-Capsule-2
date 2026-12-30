@@ -68,3 +68,7 @@ The public end-user mobile experience (Android APK `com.meme.capsule` and promot
 - **Styling:** Vanilla CSS is preferred over complex frameworks (e.g., no Tailwind). Maintain the mobile-first, minimalist design aesthetic.
 - **Documentation:** Primary project documentation is kept in the `docs/` folder. Be sure to reference `./README.md`, `./PROJECT_STRUCTURE.md`, and `./DATABASE.md` for in-depth architectural choices.
 - **Environment Variables:** Backend mode for the admin dashboard requires `ADMIN_API_TOKEN` configured in Cloudflare Pages. It is not bundled into the frontend. D1 and R2 are accessed natively via bindings in `wrangler.toml`.
+
+### Notifications · 30 December 2026 · local
+
+[Admin notification calendar](NOTIFICATION_CONTROL_ROOM.md) uses additive migration 048 after 043. Verify D1, then update the five-minute Worker before releasing the Pages calendar. Preserve existing schedules, rotations and the global stop state.

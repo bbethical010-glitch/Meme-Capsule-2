@@ -38,7 +38,7 @@ function rank(key:string){
 }
 type Candidate=Message & { used_cycle:number|null; outcome:string|null };
 type Cycle={cycle:number;previous:string|null;initial_order:string|null};
-export async function rotation(db:D1Database,s:Schedule,group:string,when:number) {
+async function loadRotation(db:D1Database,s:Schedule,group:string,when:number) {
   const [state,rows]=await Promise.all([
     db.prepare("SELECT * FROM notification_cycles WHERE schedule_id=? AND collection_id=?").bind(s.id,group).first<Cycle>(),
     list<Candidate>(db.prepare(`SELECT m.*, u.cycle used_cycle,u.outcome FROM notification_messages m
@@ -48,6 +48,14 @@ export async function rotation(db:D1Database,s:Schedule,group:string,when:number
       LIMIT ?`).bind(s.id,group,when,capacity+1))
   ]);
   check(rows.length<=capacity,"Collection exceeds the safe rotation limit.",409);
+  return {state,rows};
+}
+// A projection owns its own snapshot. Never persist projected usage.
+export type Projection=Map<string,Awaited<ReturnType<typeof loadRotation>>>;
+export async function rotation(db:D1Database,s:Schedule,group:string,when:number,projection?:Projection,preferred?:string,previewOnly=false) {
+  const snapshot=projection?.get(group) ?? await loadRotation(db,s,group,when);
+  projection?.set(group,snapshot);
+  const state=snapshot.state,rows=snapshot.rows.filter(m=>!m.expires_at||m.expires_at>when);
   let cycle=state?.cycle || 1;
   const usable=rows.filter(m=>m.outcome!=="unknown");
   let remaining=usable.filter(m=>m.used_cycle!==cycle);
@@ -59,13 +67,18 @@ export async function rotation(db:D1Database,s:Schedule,group:string,when:number
   const score=(id:string)=>prior.get(id) ?? (capacity+rank(s.id+":"+cycle+":"+id));
   remaining.sort((a,b)=>score(a.id)-score(b.id)||a.id.localeCompare(b.id));
   if(remaining.length>1 && remaining[0].id===state?.previous && !order.length) remaining.push(remaining.shift()!);
-  return {choice:remaining[0] || null,cycle,used,remaining:remaining.length,total:rows.length,unknown:rows.length-usable.length,exhausted};
+  const choice=preferred?usable.find(m=>m.id===preferred):remaining[0];
+  if(projection && choice && !previewOnly){
+    choice.used_cycle=cycle;
+    snapshot.state={cycle,previous:choice.id,initial_order:state?.cycle===cycle?state.initial_order:null};
+  }
+  return {choice:choice || null,cycle,used,remaining:remaining.length,total:rows.length,unknown:rows.length-usable.length,exhausted};
 }
-export async function selection(db:D1Database,s:Schedule,when:number) {
-  const primary=await rotation(db,s,s.collection_id,when);
+export async function selection(db:D1Database,s:Schedule,when:number,projection?:Projection) {
+  const primary=await rotation(db,s,s.collection_id,when,projection);
   if(primary.choice) return {...primary,source:s.collection_id};
   if(s.fallback_collection){
-    const backup=await rotation(db,s,s.fallback_collection,when);
+    const backup=await rotation(db,s,s.fallback_collection,when,projection);
     if(backup.choice)return {...primary,choice:backup.choice,cycle:backup.cycle,source:s.fallback_collection};
   }
   if(s.fallback_message){

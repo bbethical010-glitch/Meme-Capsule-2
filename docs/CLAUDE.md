@@ -56,3 +56,7 @@ This file provides guidance to Claude Code when working with code in this reposi
 - Multi-bot automation state (`drive_collector` / `ai_curator`) is persisted in D1 `bot_schedules` + `ANALYTICS_KV` (`automation:pause_state_v1`) and toggled via Admin Console; keep bots paused in live D1 by default unless testing/resumed, and use `AUTOMATIONS_PAUSED = "true"` only as an optional emergency env kill-switch.
 - Configure the server-side `ANALYTICS_APP_TOKEN` before enabling Android analytics ingestion.
 - Always verify changes with `npm run build` and `npm test` before considering any task complete.
+
+### Notifications · 30 December 2026 · local
+
+[Admin notification calendar](NOTIFICATION_CONTROL_ROOM.md) uses additive migration 048 after 043. Verify D1, then update the five-minute Worker before releasing the Pages calendar. Preserve existing schedules, rotations and the global stop state.
