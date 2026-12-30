@@ -1,8 +1,10 @@
+import {calendar} from "./notificationCalendar";
+import {exceptionFor} from "../../src/lib/notificationCalendar";
 import { getFcmAuth } from "./fcmAuth";
 import { sendFcmMessage } from "../api/notifications/_fcm";
 import type { Env } from "./d1r2";
 import { applies, at, copyError, dayOf, local, quiet, type Copy, type Schedule } from "../../src/lib/notificationRules";
-import { check, list, RoomError, schedules, selection, settings, type Settings } from "./notificationStore";
+import { check, list, RoomError, schedules, selection, rotation, settings, type Settings } from "./notificationStore";
 
 type Reservation = Copy & {
   id:string; kind:"routine"|"scheduled"|"announcement"|"test"; audience:string; topic?:string|null;
@@ -40,6 +42,7 @@ export async function reserve(db:D1Database,r:Reservation,rev:number) {
     const saved=await insert(skip);
     return !!saved.meta.changes && !skip;
   }catch(err){
+    if(String(err).includes("Reserved for special date"))throw new RoomError("One daily slot is reserved for today's special notification.",409);
     if(!String(err).includes("Routine daily cap reached")) throw err;
     await insert("Routine daily cap reached");
     if(r.kind!=="scheduled") throw new RoomError("Daily cap reached.",409);
@@ -56,7 +59,7 @@ async function finish(db:D1Database,j:Job,status:string,detail:string) {
   const stmts=[db.prepare(`UPDATE notification_dispatches SET status=?,updated=?,detail=?,accepted=?,attempted=?,
     last_recipient=?,uncertain=? WHERE id=? AND attempts=? AND status='dispatching'`)
     .bind(status,now,detail.slice(0,400),j.accepted,j.attempted,j.last_recipient,j.uncertain,j.id,j.attempts)];
-  if(j.schedule_id && j.collection_id && j.message_id && (status==="accepted" || status==="unknown")){
+  if(j.cycle && j.schedule_id && j.collection_id && j.message_id && (status==="accepted" || status==="unknown")){
     stmts.push(db.prepare(`INSERT INTO notification_cycles(schedule_id,collection_id,cycle,previous)
       SELECT schedule_id,collection_id,cycle,message_id FROM notification_dispatches WHERE id=? AND changes()=1
       ON CONFLICT(schedule_id,collection_id) DO UPDATE SET
@@ -69,12 +72,14 @@ async function finish(db:D1Database,j:Job,status:string,detail:string) {
   await db.batch(stmts);
 }
 
-async function allowed(db:D1Database,j:Job) {
+async function allowed(db:D1Database,j:Job,checkPause:boolean) {
   const guard=await db.prepare(`SELECT 1 FROM notification_settings cfg
     JOIN notification_dispatches d ON d.id=? AND d.status='dispatching' AND d.attempts=?
     WHERE cfg.id=1 AND cfg.migrated=1 AND cfg.checked_at>0 AND cfg.stopped=0
-    AND (d.kind<>'scheduled' OR (cfg.paused=0 AND EXISTS(SELECT 1 FROM notification_schedules
-      WHERE id=d.schedule_id AND is_enabled=1 AND archived=0)))
+    AND (d.kind<>'scheduled' OR (cfg.paused=0 AND (d.id LIKE 'special:%' OR EXISTS(SELECT 1 FROM notification_schedules
+      WHERE id=d.schedule_id AND is_enabled=1 AND archived=0))))
+    ${checkPause?`AND NOT EXISTS(SELECT 1 FROM notification_exceptions e WHERE e.schedule_id=d.schedule_id
+        AND e.kind='pause' AND d.day BETWEEN e.from_day AND e.through_day)`:""}
     AND (d.message_id IS NULL OR EXISTS(SELECT 1 FROM notification_messages m
       JOIN notification_collections c ON c.id=m.collection_id AND c.archived=0
       WHERE m.id=d.message_id AND m.is_active=1 AND m.archived=0 AND
@@ -82,7 +87,7 @@ async function allowed(db:D1Database,j:Job) {
   return !!guard && Date.now()<j.deadline && !quiet(local(Date.now()).slice(-5));
 }
 
-export async function deliver(env:Env,id:string) {
+export async function deliver(env:Env,id:string,checkPause=false) {
   const db=env.DB;
   const j=await db.prepare(`UPDATE notification_dispatches SET status='dispatching',attempts=attempts+1,
     attempted_at=coalesce(attempted_at,?),updated=? WHERE id=? AND status='pending' RETURNING *`)
@@ -93,7 +98,7 @@ export async function deliver(env:Env,id:string) {
   let recipients:Recipient[]=[];
   let auth:Awaited<ReturnType<typeof getFcmAuth>>;
   try {
-    if(!await allowed(db,j)) return stop();
+    if(!await allowed(db,j,checkPause)) return stop();
     if(j.audience==="all"){
       recipients=await list<Recipient>(db.prepare(`SELECT rowid rid,token FROM notification_tokens
         WHERE is_active=1 AND rowid>? AND rowid<=? ORDER BY rowid LIMIT ?`).bind(j.last_recipient,j.max_recipient,pageSize+1));
@@ -107,7 +112,7 @@ export async function deliver(env:Env,id:string) {
   let detail=j.detail || "";
   // Bound provider fan-out and check the authoritative stop before each group.
   for(let i=0;i<Math.min(pageSize,recipients.length);i+=4){
-    if(!await allowed(db,j)) return stop();
+    if(!await allowed(db,j,checkPause)) return stop();
     const ttl=Math.floor((j.deadline-Date.now())/1000);
     if(ttl<=0)return finish(db,j,"expired","Delivery window closed");
     const batch=recipients.slice(i,i+4);
@@ -137,7 +142,18 @@ export async function runNotifications(env:Env){
   const stale=await list<Job>(db.prepare("SELECT * FROM notification_dispatches WHERE status='dispatching' AND updated<? ORDER BY updated LIMIT 2").bind(now-600000));
   for(const j of stale) await finish(db,j,"unknown","Worker interrupted. Do not retry.");
   if(!active(state,false))return;
+  const day=dayOf(now);
+  const {ready,rows}=state.paused?{ready:false,rows:[]}:await calendar(db,day,true);
   if(!state.paused){
+    const event=rows.find(x=>x.kind==="special");
+    if(event){
+      const ms=at(day,event.time_local);
+      if(ms<=now&&now-ms<300000){
+        const {copy,message_id,collection_id}=event.payload;
+        await reserve(db,{...copy!,id:"special:"+day,kind:"scheduled",audience:"all",scheduled_at:ms,
+          occurrence:local(ms),message_id,collection_id},state.revision);
+      }
+    }
     const due=(await schedules(db,true)).filter(s=>{
       const day=dayOf(now),ms=at(day,s.time_local);
       return applies(s,day) && ms<=now && now-ms<300000;
@@ -145,14 +161,19 @@ export async function runNotifications(env:Env){
     for(const s of due.slice(0,2)){
       const ms=at(dayOf(now),s.time_local);
       const occurrence=local(ms);
-      const sel=quiet(s.time_local)?null:await selection(db,s,now);
-      const m=sel?.choice;
+      const edit=exceptionFor(rows,s,day);
+      const skip=edit?.kind==="special"?"Replaced by special date":edit?.kind==="pause"?"Automation paused":edit?.kind==="skip"?"Skipped by admin":quiet(s.time_local)?"Quiet hours":undefined;
+      const sel=skip||edit?null:await selection(db,s,now);
+      const replacement=edit?.kind==="replace"?edit.payload:null;
+      const chosen=replacement?.message_id?await rotation(db,s,s.collection_id,now,undefined,replacement.message_id):null;
+      const m=chosen&&!chosen.choice?null:replacement?.copy||sel?.choice;
       await reserve(db,{id:"auto:"+s.id+":"+occurrence,occurrence,kind:"scheduled",schedule_id:s.id,
-        audience:s.target,topic:s.topic,scheduled_at:ms,message_id:m?.id,collection_id:sel?.source,cycle:sel?.cycle,
+        audience:s.target,topic:s.topic,scheduled_at:ms,message_id:sel?.choice?.id??replacement?.message_id,
+        collection_id:sel?.source??replacement?.collection_id,cycle:sel?.cycle??chosen?.cycle,
         title:m?.title||"",body:m?.body||"",screen:m?.screen,deep_link:m?.deep_link,expires_at:m?.expires_at,
-        skip:!sel?"Quiet hours":!m?"No eligible messages":undefined},state.revision);
+        skip:skip||(!m?"No eligible messages":undefined)},state.revision);
     }
   }
   const queued=await db.prepare("SELECT id FROM notification_dispatches WHERE status='pending' ORDER BY updated,id LIMIT 1").first<{id:string}>();
-  if(queued) await deliver(env,queued.id);
+  if(queued) await deliver(env,queued.id,ready);
 }
