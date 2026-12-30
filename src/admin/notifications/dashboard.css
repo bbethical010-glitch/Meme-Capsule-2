@@ -20,7 +20,7 @@
 .notify .between{justify-content:space-between}
 .notify .group{flex-wrap:wrap}
 .notify .stack{display:grid;gap:16px;min-width:0}
-.notify .plain,.notify .link,.notify .tab,.notify .tool,.notify .toggle{box-shadow:none;border:none;background:none;padding:0;border-radius:2px}
+.notify .plain,.notify .link,.notify .tab,.notify .tool{box-shadow:none;border:none;background:none;padding:0;border-radius:2px}
 .notify .tool{width:36px;height:36px;flex:none;color:#d0cfd2}
 .notify .tool:hover,.notify .plain:hover{background:#313131}
 .notify .link{color:var(--yellow);font-size:13px;min-height:32px}
@@ -65,10 +65,9 @@
 .notify .bar{height:5px;background:#424242;margin-top:9px}
 .notify .bar div{background:var(--color);height:100%}
 .notify .foot{border-top:1px solid var(--line);padding:12px 19px 12px 22px}
-.notify .toggle{font-size:13px;gap:8px;min-height:36px}
-.notify .switch{background:#666;border:var(--border);border-radius:30px;width:39px;height:23px;padding:3px;display:flex;align-items:center}
-.notify .switch:after{content:'';width:13px;height:13px;background:#101010;border-radius:50%}
-.notify [aria-checked=true] .switch{background:var(--green);justify-content:flex-end}
+.notify button.resume{background:var(--green);color:#101010}
+.notify .note.between,.notify .foot{flex-wrap:wrap}
+.notify .notify-tools .row{flex-wrap:wrap;padding-block:6px}
 .notify .upcoming{color:var(--paper)}
 .notify .subcard{margin-top:24px;padding:18px 22px}
 .notify .glyph{display:inline-grid;place-items:center;width:46px;height:46px;flex:none;background:#392449;color:#dfb8ff;border-radius:4px}
