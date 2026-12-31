@@ -1,3 +1,4 @@
+import { cacheMode, guardedRead, revision } from "./cacheBudget";
 import type { Env } from "./d1r2";
 
 export const CORPUS_EPOCH_KV_KEY = "corpus:epoch:v1";
@@ -29,8 +30,14 @@ export async function withCorpusInvalidationBatch<T, E extends Partial<Env>>(
 // Public entries depend only on the delivery epoch. Internal entries must also
 // reflect drafts and pending votes. A failed epoch read bypasses the cache.
 export async function getCorpusCacheEpoch(env: Partial<Env>, privateCache = false): Promise<string | null> {
-  const kv = env.ANALYTICS_KV;
-  if (!kv) return "0";
+  if (!env.ANALYTICS_KV) return "0";
+  const mode = await cacheMode(env.DB);
+  if (mode === "bypass") return null;
+  if (mode === "guarded") return revision(env.DB!, privateCache ? "curation" : "delivery");
+  return legacyEpoch(env.ANALYTICS_KV, privateCache);
+}
+
+async function legacyEpoch(kv: KVNamespace, privateCache: boolean): Promise<string | null> {
   try {
     const delivery = (await kv.get(CORPUS_EPOCH_KV_KEY, "text")) || "0";
     if (!privateCache) return delivery;
@@ -46,6 +53,21 @@ export async function invalidateCorpusCaches(env: Partial<Env>, options: Invalid
   // Safety changes always invalidate immediately, even inside an import.
   if (batch && !options.moderation) {
     if (!batch.pending || !options.privateOnly) batch.pending = options;
+    return;
+  }
+  const mode = await cacheMode(env.DB);
+  if (mode === "bypass") return;
+  if (mode === "guarded") {
+    // Triggers cover votes, eligibility and final decisions atomically. Also
+    // invalidate explicitly for operations on auxiliary tables (e.g. batches).
+    try {
+      const scope = options.privateOnly && !options.moderation ? "curation" : "delivery";
+      await env.DB!.prepare(
+        "UPDATE cache_revisions SET token=NULL WHERE scope IN ('curation', ?) AND token IS NOT NULL"
+      ).bind(scope).run();
+    } catch {
+      console.warn("cache_invalidation_failed");
+    }
     return;
   }
   const key = options.privateOnly && !options.moderation ? CURATION_EPOCH_KV_KEY : CORPUS_EPOCH_KV_KEY;
@@ -68,7 +90,7 @@ export async function invalidateCorpusCaches(env: Partial<Env>, options: Invalid
 const inFlightReads = new WeakMap<KVNamespace, Map<string, Promise<unknown>>>();
 
 /**
- * Race-safe KV read-through cache helper:
+ * After 049 use D1 revisions and budgeted KV. Legacy behavior before 049:
  * 1. Captures `epochBefore` prior to running D1 queries.
  * 2. Returns cached data in `0` D1 reads when `!fresh` and cached epoch matches `epochBefore`.
  * 3. Coalesces concurrent cold reads for the same key/epoch inside the isolate (single-flight).
@@ -88,8 +110,14 @@ export async function readThroughCorpusCache<T>(
     return loader();
   }
 
+  const mode = await cacheMode(env.DB);
+  if (mode === "bypass") return loader();
+  if (mode === "guarded") {
+    return guardedRead(env, cacheKey, ttlSeconds, fresh, loader, deliveryRevision);
+  }
+
   const privateCache = !cacheKey.startsWith("public:");
-  const epochBefore = await getCorpusCacheEpoch(env, privateCache);
+  const epochBefore = await legacyEpoch(kv, privateCache);
   if (epochBefore === null) return loader();
   if (!fresh) {
     try {
@@ -111,7 +139,7 @@ export async function readThroughCorpusCache<T>(
       return data;
     }
     try {
-      const epochAfter = await getCorpusCacheEpoch(env, privateCache);
+      const epochAfter = await legacyEpoch(kv, privateCache);
       if (epochAfter === epochBefore) {
         await kv.put(cacheKey, JSON.stringify({ epoch: epochBefore, data, revision: deliveryRevision, freshUntil: Date.now() + ttlSeconds * 1000 }), {
           expirationTtl: Math.max(60, ttlSeconds),

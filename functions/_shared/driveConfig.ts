@@ -1,3 +1,4 @@
+import { allowBotCacheWrite } from "./cacheBudget";
 import type { Env } from "./d1r2";
 import { decryptApiKey, encryptApiKey } from "./crypto";
 import { getDriveServiceAccountInfo } from "./googleDriveAuth";
@@ -660,7 +661,7 @@ export function computeNextRunAtIso(
   return new Date(referenceNowMs + safeCadence * 1000).toISOString();
 }
 
-export async function syncAutomationPauseCache(env: Partial<Env>): Promise<AutomationPauseState> {
+export async function readAutomationPauseState(env: Partial<Env>): Promise<AutomationPauseState> {
   const nowIso = new Date().toISOString();
   if (!env.DB) {
     return {
@@ -683,19 +684,41 @@ export async function syncAutomationPauseCache(env: Partial<Env>): Promise<Autom
     if (r.bot_key === "ai_curator") aiEnabled = Number(r.enabled) !== 0;
   }
 
-  const state: AutomationPauseState = {
+  return {
     drive_collector_enabled: driveEnabled,
     ai_curator_enabled: aiEnabled,
     master_paused: !driveEnabled && !aiEnabled,
     updated_at: nowIso,
-    source: "d1",
+    source: res.results?.some(r => r.bot_key === "drive_collector") &&
+      res.results.some(r => r.bot_key === "ai_curator") ? "d1" : "env",
   };
+}
 
-  if (env.ANALYTICS_KV) {
-    await env.ANALYTICS_KV
-      .put(AUTOMATION_PAUSE_KV_KEY, JSON.stringify(state))
-      .catch(() => undefined);
+function sameFlags(a: Partial<AutomationPauseState> | null, b: AutomationPauseState) {
+  return a?.drive_collector_enabled === b.drive_collector_enabled && a.ai_curator_enabled === b.ai_curator_enabled;
+}
+
+export async function syncAutomationPauseCache(env: Partial<Env>, previous?: AutomationPauseState) {
+  const state = await readAutomationPauseState(env);
+  const kv = env.ANALYTICS_KV;
+  if (!kv || !env.DB || state.source !== "d1") return state;
+
+  // Compare committed flags, not timestamps. Never suppress a rapid reversal
+  // because an eventually consistent KV read still shows the older value.
+  if (previous?.source === "d1" && sameFlags(previous, state)) {
+    const cached = await kv.get<AutomationPauseState>(AUTOMATION_PAUSE_KV_KEY, "json").catch(() => null);
+    if (sameFlags(cached, state)) return state;
   }
+  try {
+    if (await allowBotCacheWrite(env.DB)) {
+      await kv.put(AUTOMATION_PAUSE_KV_KEY, JSON.stringify(state), { expirationTtl: 3600 });
+      return state;
+    }
+  } catch {
+    console.warn("bot_cache_publish_failed");
+  }
+  // A failed or over-budget toggle must not strand an older pause key.
+  if (previous) await kv.delete(AUTOMATION_PAUSE_KV_KEY).catch(() => undefined);
   return state;
 }
 
@@ -737,7 +760,8 @@ export async function getAutomationPauseState(env: Partial<Env>): Promise<Automa
         };
       }
     } catch {
-      // Fall through cleanly to authoritative D1 state
+      // Avoid writing on every ping during a KV read outage.
+      return readAutomationPauseState(env);
     }
   }
 

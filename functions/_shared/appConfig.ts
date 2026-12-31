@@ -1,3 +1,4 @@
+import { cacheMode, guardedRead } from "./cacheBudget";
 import type { Env } from "./d1r2";
 import { getFcmAuth } from "./fcmAuth";
 import { sendFcmMessage } from "../api/notifications/_fcm";
@@ -430,7 +431,8 @@ async function writePublicAppConfigCache(
   env: Partial<Env>,
   android: AndroidAppConfig
 ): Promise<void> {
-  if (!env.ANALYTICS_KV) return;
+  // Migration 049 invalidates in the config transaction. Warm lazily on demand.
+  if (!env.ANALYTICS_KV || await cacheMode(env.DB) !== "legacy") return;
   const cachePayload: AppConfigResponsePayload = { android };
   try {
     await env.ANALYTICS_KV.put(APP_CONFIG_KV_KEY, JSON.stringify(cachePayload), {
@@ -445,14 +447,25 @@ async function writePublicAppConfigCache(
   }
 }
 
-/**
- * Public read path for GET /api/app-config.
- * Checks KV first (0 D1 reads when warm), falls back to D1 app_config if present,
- * and safely returns DEFAULT_ANDROID_APP_CONFIG if D1 is unmigrated or unavailable.
- */
+async function readPublicConfig(db: D1Database): Promise<AppConfigResponsePayload> {
+  const row = await db.prepare(
+    `SELECT min_version_code, latest_version_code, latest_version_name, force_update, title, message, store_url
+     FROM app_config
+     WHERE id = ?
+     LIMIT 1`
+  )
+    .bind(ANDROID_CONFIG_ROW_ID)
+    .first<AppConfigD1Row>();
+
+  return {
+    android: normalizeAndroidAppConfig(row),
+  };
+}
+
 export async function getPublicAppConfig(env: Partial<Env>): Promise<AppConfigResponsePayload> {
   const kv = env.ANALYTICS_KV;
-  if (kv) {
+  const mode = kv ? await cacheMode(env.DB) : "bypass";
+  if (kv && mode === "legacy") {
     try {
       const cachedRaw = await kv.get(APP_CONFIG_KV_KEY, "text");
       if (cachedRaw) {
@@ -471,20 +484,11 @@ export async function getPublicAppConfig(env: Partial<Env>): Promise<AppConfigRe
   }
 
   try {
-    const row = await env.DB.prepare(
-      `SELECT min_version_code, latest_version_code, latest_version_name, force_update, title, message, store_url
-       FROM app_config
-       WHERE id = ?
-       LIMIT 1`
-    )
-      .bind(ANDROID_CONFIG_ROW_ID)
-      .first<AppConfigD1Row>();
+    const load = () => readPublicConfig(env.DB!);
+    if (mode === "guarded") return await guardedRead(env, APP_CONFIG_KV_KEY, 3600, false, load);
+    const payload = await load();
 
-    const payload: AppConfigResponsePayload = {
-      android: normalizeAndroidAppConfig(row),
-    };
-
-    if (kv) {
+    if (kv && mode === "legacy") {
       try {
         await kv.put(APP_CONFIG_KV_KEY, JSON.stringify(payload), {
           expirationTtl: APP_CONFIG_KV_TTL_SECONDS,

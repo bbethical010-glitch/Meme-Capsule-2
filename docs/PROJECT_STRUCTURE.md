@@ -1656,7 +1656,9 @@ meme application/
 │   │   ├── 044_app_config.sql
 │   │   ├── 045_app_config_play_sync.sql
 │   │   ├── 046_summary_query_indexes.sql
-│   │   └── 047_performance_indexes.sql
+│   │   ├── 047_performance_indexes.sql
+│   │   ├── 048_notification_exceptions.sql
+│   │   └── 049_cache_revisions.sql
 │   ├── .DS_Store
 │   ├── schema.sql                                    # SQLite schema for meme metadata
 │   └── seed.sql
@@ -1718,6 +1720,7 @@ meme application/
 │   │   ├── aiVisionEvaluator.ts
 │   │   ├── appConfig.ts
 │   │   ├── botStatus.ts
+│   │   ├── cacheBudget.ts
 │   │   ├── catAuth.ts
 │   │   ├── catConsensus.ts
 │   │   ├── corpus.ts
@@ -1991,6 +1994,7 @@ meme application/
 │   ├── analyticsRetirement.test.ts
 │   ├── appConfig.test.ts
 │   ├── bulkIngestion.test.ts
+│   ├── cacheBudget.test.ts
 │   ├── corpusCache.test.ts
 │   ├── corpusConsensus.test.ts
 │   ├── corpusMigration.test.ts

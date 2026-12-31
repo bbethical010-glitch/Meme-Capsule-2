@@ -2,6 +2,8 @@
 
 > **CRITICAL**: All AI coding agents must read and adhere to [`AGENT_RULES.md`](./AGENT_RULES.md) before making changes.
 
+[Migration 049](DATABASE.md#kv-budget-rollout) enables D1-backed revisions for public delivery, private curation and app config. Keep the moderation revision check and reserve shared KV operations in `functions/_shared/cacheBudget.ts`.
+
 ## Project Overview
 **Meme Capsule** is an anti-algorithm meme discovery platform developed collaboratively by **Anmol Verma** ([@editorav010-dev](https://github.com/editorav010-dev)) as Lead Backend Developer, **Pratham Pandey** ([@bbethical010-glitch](https://github.com/bbethical010-glitch)) as Lead Frontend Developer & Original Ideator, and **Faraz Ahmed** as Social Media & Marketing Lead. Official App Contact: `support@memecapsule.wtf`.
 
