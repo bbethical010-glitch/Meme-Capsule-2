@@ -1,5 +1,22 @@
 # Database and Storage Plan
 
+## KV budget rollout
+
+[049_cache_revisions.sql](../d1/migrations/049_cache_revisions.sql) adds two small metadata tables and twelve triggers. It leaves existing business rows and KV keys intact. A null token marks a dirty scope in `cache_revisions`. The delivery, curation and Android config tokens are independent. The final ready marker enables the new path. A missing table retains legacy caching for up to 30 seconds before another probe. Incomplete or failed schema checks bypass caching. No cron is needed.
+
+1. Verify the target, a restorable backup, prior migrations through 048 and remaining account headroom. Check the tables below before applying 049. Use an isolated staging target first. These production commands are for the approved release window only. Run the migration once and stop if either metadata table already exists.
+   ```sh
+   npx wrangler d1 execute meme-capsule-db --remote --command="PRAGMA table_info(memes); PRAGMA table_info(meme_curation); PRAGMA table_info(meme_curation_final); PRAGMA table_info(app_config); PRAGMA table_info(cache_revisions); PRAGMA table_info(cache_kv_budget);"
+   npx wrangler d1 execute meme-capsule-db --remote --file=d1/migrations/049_cache_revisions.sql
+   npx wrangler d1 execute meme-capsule-db --remote --command="PRAGMA table_info(cache_revisions); PRAGMA table_info(cache_kv_budget); SELECT name FROM sqlite_schema WHERE type='trigger' AND name LIKE 'cache_%'; SELECT scope,token FROM cache_revisions WHERE scope='ready';"
+   ```
+2. Expect columns `scope, token` and `component, day, reads, writes`, twelve cache triggers and marker `049`. Release Pages and all active Workers sharing the database and KV together. Avoid mixed versions. Start near the UTC reset because pre-release KV use is outside the reservations. Verify both catalogue variants, daily delivery, moderation, Android config, vote visibility and bot toggles.
+3. Check the latest reservation day per component. A blank or older day means no reservations today. Compare with account-wide KV totals and D1 rows read/written in Cloudflare. Review [capacity and remaining risks](CLOUDFLARE_RESOURCE_AUDIT.md#18-kv-budgets) when reservations approach a cap. At exhaustion the application continues from memory or D1. Never reset counters to create capacity.
+   ```sh
+   npx wrangler d1 execute meme-capsule-db --remote --command="SELECT component,day,reads,writes FROM cache_kv_budget ORDER BY component"
+   ```
+4. For rollback leave 049 in place. Before returning traffic to legacy readers, rotate both legacy epochs (`corpus:epoch:v1`, `curation:epoch:v1`) to new unique values and evict `public:app_config:v1` or allow old entries to expire with writers quiesced. Verify propagation and bot flags. Keep privacy keys and notifications intact. Recheck account usage before re-enabling budgeted readers after any database restore.
+
 ## Notification exceptions · migration 048 (local)
 
 [048_notification_exceptions.sql](../d1/migrations/048_notification_exceptions.sql) adds `notification_exceptions` with an ID, kind, optional schedule reference, inclusive ISO start/end dates, local time and JSON payload. Partial unique indexes enforce one special event per date, one pause per schedule and one edit or skip per occurrence. A through-day index supports calendar lookup. The capacity trigger protects the special send from routine manual reservations. Existing rows, activation flags, dispatch snapshots and rotation tables are unchanged. See [deployment order](NOTIFICATION_CONTROL_ROOM.md#release-sequence).

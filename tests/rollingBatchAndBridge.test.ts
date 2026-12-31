@@ -6,7 +6,7 @@ import type { Env } from "../functions/_shared/d1r2";
 import { encryptApiKey } from "../functions/_shared/crypto";
 import { claimRollingBatchSlot, getActiveRollingBatchSummary, sealRollingBatch } from "../functions/_shared/rollingBatch";
 import { classifyDriveCandidate, loadCorpusLookupIndex, loadTargetedCorpusLookupIndex } from "../functions/_shared/driveDedup";
-import { ensureDriveAutomationTables, tryAcquireBotLease } from "../functions/_shared/driveConfig";
+import { ensureDriveAutomationTables, getAutomationPauseState, tryAcquireBotLease } from "../functions/_shared/driveConfig";
 import { runAutonomousDrivePulse } from "../functions/_shared/gdrivePipeline";
 import { onRequestPost as upload } from "../functions/api/admin/ingestion/upload";
 import { computeSha256 } from "../functions/_shared/intake";
@@ -789,6 +789,28 @@ describe("Rolling 1,000-Meme Batcher, Apps Script Bridge & Non-Overlapping Bot T
     expect(dbTouched).toBe(false);
   });
 
+  it("uses committed schedule flags if the bot cache cannot be updated", async () => {
+    const { env, adminToken, sqlite } = await createTestHarness();
+    const kv = new MemoryKV();
+    const live = { ...env, UNPAUSE_AUTOMATION_FOR_TEST: undefined, ANALYTICS_KV: kv as unknown as KVNamespace };
+    await ensureDriveAutomationTables(live.DB);
+    await kv.put("automation:pause_state_v1", JSON.stringify({ drive_collector_enabled: true, ai_curator_enabled: true }));
+    const puts = vi.spyOn(kv, "put").mockRejectedValueOnce(new Error("KV offline"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const res = await botStatusPost({
+      request: new Request("https://example.test/api/admin/ingestion/bot-status", {
+        method: "POST", headers: { "X-Admin-Token": adminToken }, body: JSON.stringify({ action: "pause_all" }),
+      }), env: live,
+    } as never);
+    expect(res.status).toBe(200);
+    expect(kv.store.has("automation:pause_state_v1")).toBe(false);
+    vi.spyOn(kv, "get").mockRejectedValueOnce(new Error("KV offline"));
+    expect(await getAutomationPauseState(live)).toMatchObject({ master_paused: true, source: "d1" });
+    expect(puts).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+    sqlite.close();
+  });
+
   it("persists Admin pause_all & resume_all, exposes live telemetry when paused, and aligns GitHub Actions :00/:30 UTC countdowns", async () => {
     const { env, adminToken, sqlite } = await createTestHarness();
     const kv = new MemoryKV();
@@ -800,6 +822,7 @@ describe("Rolling 1,000-Meme Batcher, Apps Script Bridge & Non-Overlapping Bot T
     await ensureDriveAutomationTables(liveEnv.DB);
     sqlite.prepare("UPDATE bot_schedules SET run_count = 77 WHERE bot_key = 'drive_collector'").run();
 
+    const puts = vi.spyOn(kv, "put");
     // Admin pauses all bots cleanly
     const pauseRes = await botStatusPost({
       request: new Request("https://example.test/api/admin/ingestion/bot-status", {
@@ -828,6 +851,16 @@ describe("Rolling 1,000-Meme Batcher, Apps Script Bridge & Non-Overlapping Bot T
     expect(driveBotPaused.run_count).toBe(77);
     expect(driveBotPaused.enabled).toBe(false);
 
+    const unchanged = await botStatusPost({
+      request: new Request("https://example.test/api/admin/ingestion/bot-status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${adminToken}` },
+        body: JSON.stringify({ action: "configure", bot_key: "drive_collector", enabled: false, cadence_seconds: 600 }),
+      }),
+      env: liveEnv,
+    } as any);
+    expect(unchanged.status).toBe(200);
+    expect(puts).toHaveBeenCalledTimes(1);
     // Admin resumes all bots -> enabled=1, aligned :00/:30 UTC next_run_at for github_actions, KV updated
     const resumeRes = await botStatusPost({
       request: new Request("https://example.test/api/admin/ingestion/bot-status", {
@@ -838,6 +871,7 @@ describe("Rolling 1,000-Meme Batcher, Apps Script Bridge & Non-Overlapping Bot T
       env: liveEnv,
     } as any);
     expect(resumeRes.status).toBe(200);
+    expect(puts).toHaveBeenCalledTimes(2);
     const resumeJson = (await resumeRes.json()) as any;
     expect(resumeJson.paused).toBe(false);
     const aiBotResumed = resumeJson.bots.find((b: any) => b.bot_key === "ai_curator");

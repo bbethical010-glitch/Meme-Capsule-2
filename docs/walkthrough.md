@@ -7,6 +7,12 @@
 >
 > **Last updated:** 2026-11-18 22:28:00 +05:30
 
+## KV budgets · 2026-12-31 · local verification
+
+Added migration 049 and `cacheBudget.ts`. Connected `corpusCache.ts` and `appConfig.ts` to D1-backed revisions. Updated `driveConfig.ts` and `bot-status.ts` to skip redundant pause writes and recover from failed publications. Added SQLite budget tests and updated delivery and bridge fixtures.
+
+`npm run build`, `npm test` (381 Vitest, 9 consensus and 12 release checks) and `node --import tsx scripts/check-state-writers.ts` passed. Local Wrangler D1/KV bindings confirmed the migration, catalogue filtering and Android version changes. Vite reported a large bundle warning. [Deployment and monitoring](DATABASE.md#kv-budget-rollout) remain pending.
+
 ## Source-of-truth and current branch state
 
 - The complete Admin Overhaul Phase 0–7 plan is available in the governing task

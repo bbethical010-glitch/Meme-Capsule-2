@@ -6,12 +6,16 @@ architecture: Cloudflare Pages + Functions + D1 (SQLite) + R2 Media CDN + Worker
 deployed_url: https://meme-capsule-eww.pages.dev
 mobile_companion_app: com.meme.capsule (v3.8 / versionCode 29; v3.7 / versionCode 28 on Google Play)
 web_companion_platform: https://memecapsule.wtf
-updated: 2026-12-22
+updated: 2026-12-31
 ---
 
 # Project State: Meme Capsule (Serverless Edge Backend & Curation Engine)
 
 ## 1. Executive Snapshot
+
+### KV usage · 2026-12-31 · local candidate
+
+[Migration 049](DATABASE.md#kv-budget-rollout) enables D1 revision checks and shared cache budgets. The guarded path removes per-vote KV writes, preserves moderation checks and limits public KV reads to 80,000 and total cache puts to 800 per UTC day. [Measured results and exclusions](CLOUDFLARE_RESOURCE_AUDIT.md#18-kv-budgets) include bot reads and privacy actions. Local Wrangler and SQLite passed. Production access remains unverified.
 
 ### Notification redesign · 2026-12-30 · local candidate
 

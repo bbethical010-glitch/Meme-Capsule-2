@@ -1,7 +1,7 @@
 # Cloudflare Free-Tier Resource Audit & Telemetry Reference
 
-> **Version:** `1.2.10`<br>
-> **Prepared / Updated:** `2026-12-22` (UTC)<br>
+> **Version:** `1.3.1`<br>
+> **Prepared / Updated:** `2026-12-31` (UTC)<br>
 > **Baseline Reference:** `Cloudflare_Free_Tier_Report.docx`, `wrangler.toml`, `workers/wrangler.*.toml`, Live Production D1 Telemetry (`2026-12-13` & `2026-12-15`)  
 > **Status:** Authoritative Living Resource Reference (Separate from [`OPTIMIZATION_PROPOSALS.md`](./OPTIMIZATION_PROPOSALS.md))
 
@@ -447,3 +447,23 @@ The internal analytics UI used to fetch seven endpoints for every historical tab
 - [CALCULATED] A fully active day has 288 ticks before and after. Each active tick adds one schema check and one current-day lookup after migration, up to 576 additional D1 statements per day. No extra Worker triggers or continuous admin polling. Previously the overview projected only the first schedule. Schedules now makes one extra queue request per enabled automation (maximum 32) on opening or refreshing the view. Seven dates reuse one candidate load per collection within each projection. At most 500 active messages per collection and 512 current/future exception records. The admin overview also checks calendar metadata and reads upcoming exceptions.
 - [CALCULATED] Each exception mutation adds a revision update, audit insert and insert/delete pair at most, plus index writes. A suppressed due occurrence writes a skipped dispatch. No automatic backlog replay. The special-day capacity guard addresses competition with manual routine sends.
 - [MEASURED] Local SQLite-backed tests exercise old and new schemas, including conflict prevention, stale edits, pauses, event failure and rotation. [UNVERIFIED] Live dashboard traffic, actual billed reads/writes, CPU and production schema. Cloudflare returned 7403. Measure in staging before rollout.
+
+## 18. KV budgets
+
+**v1.3.1 · 2026-12-31 16:47 UTC · local candidate**
+
+Repeated daily exhaustion prompted a review of the shared `ANALYTICS_KV` namespace. The following estimates apply after [migration 049 and coordinated release](DATABASE.md#kv-budget-rollout). No production counters were available.
+
+| Component | Previous behavior | After 049 | Daily reserved reads / writes, maximum |
+| --- | --- | --- | --- |
+| Public catalogue | 300 s per safe or NSFW variant and KV epoch checks | One hour, validated against D1 and moderation | 40,000 / 512 |
+| Daily pick | One hour with KV epoch checks | One hour, day and safety variant isolated | 16,000 / 128 |
+| Android app config | 300 s plus write-through on saves and sync | One hour, refreshed on demand after changes to public fields | 24,000 / 96 |
+| Judge stats, batches, corpus summaries and page counts | Shared epochs and frequent private puts | Bounded isolate memory with a D1 revision | 0 / 0 |
+| Drive and AI pause state | A put on every full status read and active check | Publish changed flags or repair a miss, one-hour expiry | Operational reads outside budget / 64 |
+
+- **[CALCULATED]** With uninterrupted traffic, no invalidations, one fill per expiry and both variants in use, catalogue + daily + app config go from `2 × 288 + 2 × 24 + 288 = 912` to `2 × 24 + 2 × 24 + 24 = 120` puts per day. Cold starts, changes and KV propagation can raise this. Previously 1,000 separate private invalidations could add 1,000 attempted puts. They now add zero. Explicit fresh reads skip KV.
+- **[CALCULATED]** The database admits at most 80,000 public reads and 800 cache writes per UTC day. The [KV free tier](https://developers.cloudflare.com/kv/platform/pricing/) leaves 20,000 reads and 200 writes for operations outside these counters, including bot checks and privacy epoch updates. Legacy notification invalidations and failed bot publications can use the separate delete allowance. No new runtime lists, scheduled requests, R2 operations or client polling. Other projects and older builds share account limits.
+- **[CALCULATED]** D1 reserves 16 reads per block and one write per claim, up to 5,800 successful budget row updates per day. Unused reads expire with the isolate or UTC day. A warm lookup adds a primary-key revision query. Cold bindings check schema and readiness. A mutation clears each populated revision once until read again. A reader claims a dirty revision with a conditional update. Repeated invalidations can still cost reads. Misses, local eviction and exhausted budgets can increase full D1 queries. Track [D1 row usage](https://developers.cloudflare.com/d1/platform/pricing/) separately from statement counts.
+- **[MEASURED — local]** A simulated stable UTC day with one warm isolate and requests every five minutes to all five public cache variants produced 120 KV reads and 120 puts. SQLite recorded 1,000 vote inserts plus one dirty row in a batch with no intervening reader and zero KV operations. Ten concurrent bindings sharing the last catalogue block and write admitted one initial read and one put. Of 100 bot publication claims, 64 succeeded. Local Wrangler D1/KV testing recorded two catalogue writes across an initial load, warm hit and NSFW change, and two app writes across a version change. Tests cover rollback, stale KV, partial migration, racing invalidation, UTC rollover and KV failures.
+- **[UNVERIFIED]** Live D1 inspection returned 7403 and account metrics were unavailable. Confirm actual daily usage, fallback query costs, cache size, propagation delay, isolate reuse and Worker CPU after staging. The counter measures reservations. Cloudflare Analytics measures actual operations. No assertion of account-wide compliance follows from local tests.

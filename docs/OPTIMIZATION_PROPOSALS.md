@@ -9,6 +9,10 @@
 
 ---
 
+## Shared KV limits · 2026-12-31 · implemented locally
+
+[Migration 049](DATABASE.md#kv-budget-rollout) moves curation invalidation to D1, keeps private results local and limits catalogue, daily, Android config and bot publications. Status polling reuses schedule flags. The [resource audit](CLOUDFLARE_RESOURCE_AUDIT.md#18-kv-budgets) supersedes prior KV cost estimates after rollout. Production approval and verification remain pending. Review D1 fallback load and account-wide usage before changing the allowances.
+
 ## Analytics retirement and carousel matching · 2026-12-22 · local only
 
 Following the owner's request, the application collection, reporting and aggregation code is archived. Old upload routes cost a Worker request and ignore payloads. The standalone retirement configuration clears the schedule. Preserve SuperAdmin deletion, shared KV, operational judge review and existing data. Arrange continued expiry before release. Drive matching uses indexed continuation pages. See [cost evidence](CLOUDFLARE_RESOURCE_AUDIT.md#15-drive-and-analytics-retirement) and [cutover steps](ANALYTICS_RETIREMENT.md).

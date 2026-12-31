@@ -17,6 +17,7 @@ import {
   getBotSchedulesStatus,
   releaseBotLease,
   setAllBotsEnabled,
+  readAutomationPauseState,
   syncAutomationPauseCache,
   tryAcquireBotLease,
   writePipelineLog,
@@ -122,9 +123,8 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   }
 
   await ensureDriveAutomationTables(env.DB);
-  const pauseState = await syncAutomationPauseCache(env);
-
-  return json(await buildBotStatus(env, await getDraftsAwaitingAiCount(env), checkOnly, pauseState.master_paused));
+  // The existing schedules read already contains both enable flags.
+  return json(await buildBotStatus(env, await getDraftsAwaitingAiCount(env), checkOnly));
 };
 
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
@@ -163,8 +163,9 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   // Admin Control Actions (`configure`, `pause_all`, `resume_all`, `seal_batch`) ALWAYS work even while paused!
   if (body.action === "pause_all" || body.action === "resume_all") {
     const enableAll = body.action === "resume_all";
+    const previous = await readAutomationPauseState(env);
     const bots = await setAllBotsEnabled(env.DB, enableAll);
-    const pauseState = await syncAutomationPauseCache(env);
+    const pauseState = await syncAutomationPauseCache(env, previous);
     await writePipelineLog(env, {
       workflow: "gdrive_ingestion",
       severity: "info",
@@ -180,6 +181,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   }
 
   if (body.action === "configure") {
+    const previous = await readAutomationPauseState(env);
     const updated = await configureBotSchedule(env.DB, botKey, {
       enabled: body.enabled,
       cadence_seconds: body.cadence_seconds,
@@ -190,7 +192,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     if (!updated) {
       return json({ error: `Unknown bot_key "${botKey}".` }, { status: 404 });
     }
-    const pauseState = await syncAutomationPauseCache(env);
+    const pauseState = await syncAutomationPauseCache(env, previous);
     await writePipelineLog(env, {
       workflow: botKey === "ai_curator" ? "ai_curation" : "gdrive_ingestion",
       severity: "info",

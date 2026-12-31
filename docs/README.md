@@ -4,6 +4,8 @@ A high-performance, minimalist curated meme platform built with **Vite + React +
 
 **GitHub Repo:** [https://github.com/editorav010-dev/Meme-Capsule](https://github.com/editorav010-dev/Meme-Capsule)
 
+See [KV cache rollout](DATABASE.md#kv-budget-rollout) before deploying the backend with migration 049. The [resource audit](CLOUDFLARE_RESOURCE_AUDIT.md#18-kv-budgets) explains per-component limits and D1 fallback costs.
+
 ## Development Team & Engineering Division
 
 Meme Capsule is a collaborative project developed by three individuals with distinct and complementary ownership areas:

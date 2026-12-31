@@ -1102,6 +1102,8 @@ When Judges 1–3 reach a `1:1:1` split or diverging duplicate targets, the meme
 
 ### 5.6 Admin Console, Unified Corpus Summary & Drive Control (`/admin`)
 
+**Backend KV usage · 2026-12-31 local candidate.** Migration 049 enables D1 cache revisions and shared UTC budgets. Judge activity invalidates private memory entries without KV writes. Public catalogue, daily and Android config entries expire after one hour and are checked against D1. Bot status polling reuses schedule flags. Existing privacy, moderation, notification and automation controls remain in place. See the backend repository's `docs/DATABASE.md` and `docs/CLOUDFLARE_RESOURCE_AUDIT.md` for rollout and limits. Local verification only.
+
 **Push Notifications · 2026-12-30 local candidate.** Send now handles confirmed manual and test broadcasts. Automation uses Schedules, Collections, Special dates and History. Migration 048 adds calendar exceptions to the existing 043 notification system. Only explicit edits are fixed to an occurrence. Exclusive IST event dates suppress regular sends without advancing their rotations. The five-minute Worker must be updated before enabling calendar controls in Pages. Existing FCM, quiet hours, routine cap, stop and reconciliation protections remain. Local verification only. Remote D1 returned 7403. See `docs/NOTIFICATION_CONTROL_ROOM.md` in the backend repository.
 
 Token-protected control center (`ADMIN_API_TOKEN`):

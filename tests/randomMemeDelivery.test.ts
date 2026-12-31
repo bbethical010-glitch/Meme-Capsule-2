@@ -50,7 +50,7 @@ const createEnv = (results: Array<D1MemeRow | null>) => {
           };
         },
         all: async <T>() => {
-          if (sql === "PRAGMA table_info(moderation_holds)") return { results: [] };
+          if (sql === "PRAGMA table_info(moderation_holds)" || sql === "PRAGMA table_info(cache_revisions)") return { results: [] };
           calls.push({ sql, values: [] });
           return { results: results as unknown as T[] };
         },
